@@ -188,10 +188,12 @@ async def get_file_tree(
         refresh: bool = Query(False, description="Explicitly rebuild this user's metadata cache from PostgreSQL"),
         username: str = Depends(get_current_username),
 ) -> JSONResponse:
-    """Return the authenticated user's complete file tree from Redis/SQLite.
+    """Return the authenticated user's complete file tree from Redis or Android memory.
 
     Ordinary tree reads use the cache. A valid durable session can recover a
-    missing cache after restart; explicit refresh rebuilds it on demand. The same Redis facade uses SQLiteRedisClient on Android.
+    missing cache after restart; explicit refresh rebuilds it on demand. Android's
+    process-local cache is reconstructed from PostgreSQL on the next authorized
+    request after its embedded API process restarts.
     """
 
     if refresh:
