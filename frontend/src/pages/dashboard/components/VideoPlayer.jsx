@@ -7,7 +7,7 @@ import {getToken} from "../utils.js";
 import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, fullscreenTopEdge, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
 import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
-import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks} from "./browserVideoTracks.js";
+import {attachBrowserMatroskaPlayer, defaultAudioChannelCount, isMatroskaVideo, readNativeAudioChannelCount} from "./browserVideoTracks.js";
 
 /**
  * @typedef {{name: string}} PreviewFile
@@ -110,7 +110,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [buffering, setBuffering] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
     const [showShortcuts, setShowShortcuts] = useState(false);
-    const [browserTracks, setBrowserTracks] = useState({audio: [], video: [], text: []});
+    const [browserAudioChannelCount, setBrowserAudioChannelCount] = useState(0);
     const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
     const browserShakaRef = useRef(null);
     const browserShakaDestroyRef = useRef(null);
@@ -142,14 +142,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [nativeBridge, useMovi]);
     const useBrowserShaka = Boolean(!bridgePlayback && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const nativeStateRef = useRef(null);
-    const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
-        || browserTracks.audio[0]
-        || null;
-    const browserAudioChannelCount = Number(
-        selectedBrowserAudioTrack?.sourceTrack?.channels
-        || selectedBrowserAudioTrack?.playerTrack?.channelsCount
-        || 0
-    );
+
 
     const syncVideoLayout = useCallback(() => {
         const stage = stageRef.current;
@@ -326,7 +319,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
         let cancelled = false;
         let destroyController = null;
-        setBrowserTracks({audio: [], video: [], text: []});
+        setBrowserAudioChannelCount(0);
 
         const initialize = async () => {
             try {
@@ -336,7 +329,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     streamUrl,
                     (tracks) => {
                         if (cancelled) return;
-                        setBrowserTracks(tracks);
+                        setBrowserAudioChannelCount(Math.max(0, Number(tracks) || 0));
                     },
                     (error) => {
                         if (cancelled) return;
@@ -358,7 +351,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 browserShakaRef.current = controller.player;
                 browserShakaDestroyRef.current = destroyController;
                 browserShakaReloadRef.current = controller.reload;
-                controller.refreshTracks();
+                controller.refreshAudioChannels();
                 setPlaybackError("");
                 clearBufferWatchdog();
                 setBuffering(false);
@@ -374,8 +367,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                             // The separate source lifetime guard still permits its diagnostic result.
                             if (browserMatroskaFailureRef.current !== failure) return;
                             failure.tracks = Array.isArray(tracks) ? tracks : [];
-                            const inventory = mapDetectedSourceTracks(failure.tracks);
-                            setBrowserTracks(inventory);
+                            setBrowserAudioChannelCount(defaultAudioChannelCount(failure.tracks));
                             const mediaErrorCode = videoRef.current?.error?.code;
                             if (mediaErrorCode === 3 || mediaErrorCode === 4) {
                                 setPlaybackError(current => current ? describeVideoError(mediaErrorCode, {
@@ -405,7 +397,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 browserShakaDestroyRef.current = null;
                 browserShakaReloadRef.current = null;
                 setBrowserShakaFailedFor(streamUrl);
-                setBrowserTracks({audio: [], video: [], text: []});
+                setBrowserAudioChannelCount(0);
             }
         };
 
@@ -1165,10 +1157,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (browserShakaRef.current) return;
         const sourceFailure = browserMatroskaFailureRef.current;
         if (sourceFailure?.streamUrl === activeSource && Array.isArray(sourceFailure.tracks)) {
-            setBrowserTracks(mapDetectedSourceTracks(sourceFailure.tracks));
+            setBrowserAudioChannelCount(defaultAudioChannelCount(sourceFailure.tracks));
             return;
         }
-        setBrowserTracks(readNativeVideoTracks(videoRef.current));
+        setBrowserAudioChannelCount(readNativeAudioChannelCount(videoRef.current));
     }, [activeSource]);
 
     const handleLoadedMetadata = useCallback((event) => {
