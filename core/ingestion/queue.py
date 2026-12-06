@@ -1,6 +1,7 @@
 """Machine-wide disk admission for all accounts sharing this backend.
 
-The Redis/SQLite registry orders pending jobs. A short admission lock serializes
+The Redis-backed registry orders pending jobs on desktop; Android uses its
+process-local in-memory Redis-compatible store. A short admission lock serializes
 capacity decisions, not transfers. Active leases reserve their future disk
 growth until producers and staging cleanup have finished.
 """
