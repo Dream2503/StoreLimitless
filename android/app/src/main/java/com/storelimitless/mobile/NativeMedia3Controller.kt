@@ -506,10 +506,9 @@ internal class NativeMedia3Controller(
     }
 
     /**
-     * Fit the video and bitmap-subtitle surfaces inside the React player bounds.
-     * The native container stays full-size and black; the two content surfaces
-     * get identical, explicitly centered dimensions so portrait/square videos
-     * have equal blank bars on their left and right instead of hugging an edge.
+     * Fit the video surface inside the React player bounds.
+     * The native container stays full-size and black; the TextureView is
+     * explicitly centered so portrait/square videos have equal side bars.
      */
     private fun updateVideoSurfaceLayout() {
         val container = surfaceContainer ?: return
@@ -530,10 +529,6 @@ internal class NativeMedia3Controller(
         }
 
         textureView?.layoutParams = FrameLayout.LayoutParams(
-            contentWidth,
-            contentHeight,
-            Gravity.CENTER,
-        )
             contentWidth,
             contentHeight,
             Gravity.CENTER,
