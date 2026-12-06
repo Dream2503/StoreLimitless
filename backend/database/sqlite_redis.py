@@ -357,6 +357,22 @@ class SQLiteRedisClient:
                 if key_type is not None and key_type != "hash":
                     raise TypeError("WRONGTYPE Operation against a key holding the wrong kind of value")
 
+            # Older cache snapshots stored chunk links inside each file record
+            # and omitted total_parts. Return control to the Redis facade so it
+            # can rebuild this account's snapshot from PostgreSQL once.
+            stale_snapshot = self._connection.execute(
+                """
+                SELECT 1
+                FROM redis_hashes
+                WHERE key = ?
+                  AND json_type(value, '$.total_parts') IS NULL
+                LIMIT 1
+                """,
+                (file_key,),
+            ).fetchone()
+            if stale_snapshot is not None:
+                return None
+
             rows = self._connection.execute(
                 """
                 SELECT key,
@@ -371,7 +387,7 @@ class SQLiteRedisClient:
                        json_extract(value, '$.deleted_at') AS deleted_at,
                        json_extract(value, '$.username') AS username,
                        json_extract(value, '$.public_slug') AS public_slug,
-                       COALESCE(json_extract(value, '$.total_parts'), json_array_length(value, '$.links'), 0) AS total_parts
+                       json_extract(value, '$.total_parts') AS total_parts
                 FROM redis_hashes
                 WHERE key IN (?, ?)
                 """,
