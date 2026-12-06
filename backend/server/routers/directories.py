@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from backend.database.models import Directory, File, User
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import OAuth2_scheme, get_authenticated_cached_user, get_current_user, get_current_username
-from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
+from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.storage import Database
@@ -788,7 +788,6 @@ async def create_public_link(fid: int, user: User = Depends(get_current_user)) -
         raise HTTPException(status_code=403, detail="Access denied")
 
     share_id = create_public_share_id(file, user.username)
-    legacy_public_token = create_public_stream_token(file=file, username=file.username)
 
     write_log(
         "INFO",
@@ -797,9 +796,7 @@ async def create_public_link(fid: int, user: User = Depends(get_current_user)) -
         user.username,
         f"Created public share link file_id={fid} share_id={share_id} name={file.name!r}",
     )
-    # Keep public_token during the transition so older deployed frontends continue
-    # to work. New clients should use the opaque share_id and /s/{share_id} route.
-    return {"share_id": share_id, "public_token": legacy_public_token}
+    return {"share_id": share_id}
 
 @router.post("/directory/{did}/public-link")
 async def create_public_directory_link(did: int, user: User = Depends(get_current_user)) -> dict[str, str]:
