@@ -1298,12 +1298,6 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun openVideoExternally(streamUrl: String) {
-            // Legacy frontend entry point: use the same virtual-file handoff.
-            openExternalFile(streamUrl, "Video", "video/*", true)
-        }
-
-        @JavascriptInterface
         fun beginTransfer() {
             MobileTransferScheduler.begin(this@MainActivity)
         }
@@ -1381,7 +1375,7 @@ class MainActivity : Activity() {
                     when (result) {
                         "true" -> Unit
                         "false" -> leaveAppFromBack()
-                        else -> fallbackWebViewBack()
+                        else -> leaveAppFromBack()
                     }
                 }
             }
