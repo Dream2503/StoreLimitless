@@ -188,6 +188,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
     const [openWithPending, setOpenWithPending] = useState(false);
     const [previewActions, setPreviewActions] = useState(null);
+    const [androidHeaderVisible, setAndroidHeaderVisible] = useState(true);
     const shareCopyTimer = useRef(null);
     const mobileActionsRef = useRef(null);
     const registerPreviewActions = useCallback((actions) => setPreviewActions(actions), []);
@@ -333,6 +334,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         finally { favoriteBusyRef.current = false; setFavoriteSaving(false); }
     };
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const isAndroidNonVideo = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent) && kind !== "video";
     const description = previewMetadata?.description ?? null;
     const loadingHint = previewLoadingHint(kind, description);
     const canOpenWith = typeof window.AndroidTransfers?.openExternalFile === "function" && Boolean(publicFile || privateFile);
@@ -725,7 +727,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                      visibility: active ? "visible" : "hidden",
                      pointerEvents: active ? "auto" : "none",
                  }}>
-        <header className={`relative z-30 flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5 ${isVideoFullscreen && kind === "video" ? "hidden" : ""}`}>
+        <header className={`${isAndroidNonVideo ? "absolute inset-x-0 top-0 z-30" : "relative z-30"} flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5 ${isVideoFullscreen && kind === "video" || isAndroidNonVideo && !androidHeaderVisible ? "hidden" : ""}`}>
             {canReturnToFolder && <button
                 type="button"
                 onClick={navigateToFolder}
@@ -850,7 +852,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             <ThemeToggle className="ml-auto lg:hidden"/>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-hidden p-0">
+        <main onClick={isAndroidNonVideo ? (event) => {
+            if (event.target.closest("button,a,input,select,textarea,[role=\"button\"],[data-no-header-toggle]")) return;
+            setAndroidHeaderVisible((visible) => !visible);
+        } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
             {fileId && !publicToken && privateFilePending ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>

@@ -283,6 +283,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Android non-video previews keep the viewer header as an overlay instead of reserving vertical space. Tapping the document/content toggles the header without hijacking clicks on interactive controls; video playback and desktop layout retain their existing header behavior. Android device validation pending.
+
 - **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.
 
 - **2026-12-05:** Extend account-synced file activity with validated JSONB resume state for PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Continue where you left off now includes these preview types alongside existing video/audio time checkpoints. Restore only after file metadata and viewer layout are ready; debounce progress, flush on page/viewer exit, serialize writes with the existing per-file checkpoint queue, and keep public previews history-free. Existing file_activity tables get an additive column migration. Real database/device validation pending.
