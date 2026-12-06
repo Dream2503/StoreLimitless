@@ -82,7 +82,7 @@ async def shutdown_upload_workers() -> None:
 
 @asynccontextmanager
 async def upload_operation_lock(key: str):
-    """Bound lock contention for interactive upload operations on Redis or SQLite."""
+    """Bound lock contention for interactive upload operations on Redis or the Android process-local state store."""
 
     # Retain the longer batch lease for the short metadata transaction, while
     # bounding acquisition independently of lease duration.
