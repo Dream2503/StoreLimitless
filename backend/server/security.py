@@ -1,4 +1,4 @@
-"""Password hashing and signed public stream token helpers."""
+"""Password hashing and session-bound private stream token helpers."""
 
 import hmac
 from base64 import urlsafe_b64decode, urlsafe_b64encode
