@@ -21,7 +21,7 @@ from starlette.requests import ClientDisconnect
 from backend.database.models import Directory, File, User
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import resolve_public_share_id, verify_public_stream_token
+from backend.server.security import resolve_public_share_id
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.storage import Database
