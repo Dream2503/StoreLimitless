@@ -48,18 +48,20 @@ _MODES = {
 
 class ActivityUpdate(BaseModel):
     favorite: bool | None = None
-    tags: str | None = None
+    tags: str | list[str] | None = None
     opened: bool = False
     clear_recent: bool = False
     clear_playback: bool = False
+    clear_activity: bool = False
     position_seconds: float | None = None
     duration_seconds: float | None = None
     resume_state: dict[str, Any] | None = None
 
 
-def _normalize_tags(raw: str) -> list[str]:
+def _normalize_tags(raw: str | list[str]) -> list[str]:
     values, seen = [], set()
-    for part in raw.split(","):
+    parts = raw if isinstance(raw, list) else raw.split(",")
+    for part in parts:
         tag = part.strip()
         if tag and tag.casefold() not in seen:
             if len(tag) > 50 or len(values) >= 12:
@@ -168,7 +170,9 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
     tags = _normalize_tags(payload.tags) if payload.tags is not None else None
     position, duration = payload.position_seconds, payload.duration_seconds
     resume_state = _normalize_resume_state(payload.resume_state)
-    if (payload.opened and payload.clear_recent) or (payload.clear_playback and (position is not None or resume_state is not None)):
+    if (payload.opened and payload.clear_recent) or (payload.clear_playback and (position is not None or resume_state is not None)) or (
+            payload.clear_activity and (payload.opened or payload.clear_recent or payload.clear_playback or position is not None or resume_state is not None)
+    ):
         raise HTTPException(422, "Conflicting activity update")
     if (position is None) != (duration is None):
         raise HTTPException(422, "Position and duration must be provided together")
@@ -197,7 +201,9 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             connection.execute("UPDATE public.files SET last_opened = NOW() WHERE username = %s AND id = %s", (username, fid))
         elif payload.clear_recent:
             connection.execute("UPDATE public.files SET last_opened = NULL WHERE username = %s AND id = %s", (username, fid))
-        if payload.clear_playback:
+        if payload.clear_activity:
+            connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb, last_opened = NULL WHERE username = %s AND id = %s", (username, fid))
+        elif payload.clear_playback:
             connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s", (username, fid))
         if position is not None:
             if duration == 0:
