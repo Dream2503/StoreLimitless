@@ -487,9 +487,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 ? (data.share_id ? `/f/${encodeURIComponent(data.share_id)}` : null)
                 : data.share_id
                     ? `/s/${encodeURIComponent(data.share_id)}`
-                    : data.public_token
-                        ? `/view/${encodeURIComponent(data.public_token)}`
-                        : null;
+                    : null;
             if (!sharePath) throw new Error("The server did not return a public link.");
 
             const url = publicShareUrl(sharePath);
