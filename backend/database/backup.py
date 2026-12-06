@@ -208,7 +208,7 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
 
 
 def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
-    """Compact file IDs while preserving known file_links and file_activity references."""
+    """Compact file IDs while preserving the file_links reference."""
 
     mapping_name, changed = _create_id_map(connection, FILE_TABLE)
     if mapping_name is None:
@@ -217,7 +217,6 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
     references = _foreign_keys_referencing(connection, FILE_TABLE)
     allowed = {
         ("public", "file_links", "file_links_file_id_fkey"),
-        ("public", "file_activity", "file_activity_file_id_fkey"),
     }
     unsupported = [
         (schema, child, name) for name, schema, child, _ in references
@@ -285,7 +284,7 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
             )
         )
 
-    print(f"{FILE_TABLE}: compacted {changed} ID(s); file_links and file_activity references preserved.")
+    print(f"{FILE_TABLE}: compacted {changed} ID(s); file_links references preserved.")
     return changed
 
 
@@ -441,8 +440,7 @@ def create_backup() -> Path:
                         public.users,
                         public.directories,
                         public.files,
-                        public.file_links,
-                        public.file_activity
+                        public.file_links
                     IN ACCESS EXCLUSIVE MODE
                     """
                 )

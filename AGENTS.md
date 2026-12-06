@@ -283,13 +283,16 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Consolidate library activity into `public.files`: transactionally backfill favorites, comma-separated tags as ordered JSONB arrays, recent-open timestamps, and video position/duration into `resume_state`, then drop `file_activity`. Library queries and updates now use the file row; `last_opened` remains for the Recent view. Backup ID compaction now preserves only `file_links` as the file foreign-key reference. Production database migration and API validation pending.
+
+
 - **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.
 
 - **2026-12-07:** Android non-video previews keep the viewer header as an overlay instead of reserving vertical space. Tapping the document/content toggles the header without hijacking clicks on interactive controls; video playback and desktop layout retain their existing header behavior. Android device validation pending.
 
 - **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.
 
-- **2026-12-05:** Extend account-synced file activity with validated JSONB resume state for PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Continue where you left off now includes these preview types alongside existing video/audio time checkpoints. Restore only after file metadata and viewer layout are ready; debounce progress, flush on page/viewer exit, serialize writes with the existing per-file checkpoint queue, and keep public previews history-free. Existing file_activity tables get an additive column migration. Real database/device validation pending.
+- **2026-12-05:** Account-synced file resume state covers video/audio time checkpoints, PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Restore after metadata and layout are ready; debounce progress, flush on viewer exit, serialize writes through the per-file checkpoint queue, and keep public previews history-free.
 
 - **2026-12-05:** Android/browser PDF previews read cached storage-part byte ranges directly from disk instead of loading an entire 10 MiB part for each small PDF request. PDF.js now prepares only the current page and its immediate successor, avoids fetching the complete PDF solely for background prefetch, and starts page rendering without an artificial 90 ms delay. Preserve range validation, cache LRU recency, page geometry, zoom and navigation. Device performance validation pending.
 
@@ -298,11 +301,3 @@ Required maintenance procedure:
 - **2026-12-04:** Shared modal Back controller: browser same-route history guard preserves React Router key/index/state; topmost visible overlay consumes Back, Escape and non-editing Backspace; Android delegates before directory history while native fullscreen remains first. Busy mutation dialogs retain safe-close guards. Tray restore/minimize never cancels jobs. Clipboard composer/preview, dashboard dialogs, nested file selection, library/session subpanels and video menus registered. Closed history guards are drained on Forward or on return from a real route, including opening a file from Library; route navigation uses the original push behavior. Browser/device integration validation pending.
 
 - **2026-12-04:** Packaged LOCAL desktop runtime config explicitly exposes HOST_MODE. Show Clear cache on its matching local/LAN frontend and Android localhost only, confirm desktop requests and report reclaimed bytes, reject redirects and CLOUD backend DELETE /auth/cache. Preserve existing cache scope and native Android handling. Source-mode Vite and ordinary hosted clients do not expose the action. Live builds pending.
-
-- **2026-12-04:** Restrict Android Clear cache to localhost mode via the existing isHostedBackend bridge, hide on hosted/ordinary browser clients, guard the native entry and pin its DELETE request to LOCAL_API. Separate library metadata-save errors from pagination-load errors. Browser/APK runtime testing pending.
-
-- **2026-12-04:** Videos library loads successive batches automatically in one continuous scrollable list; preserve loaded rows on request failure, retry the failed batch, deduplicate IDs, and reset on search/tab changes. Library sidebar action now sits directly below Trash in the main navigation group. Other tabs retain manual pagination. Frontend-only; browser/device validation pending.
-
-- **2026-12-04:** Python 3.10 compatibility audit: the bounded binary-stream producer/consumer uses a structured gather/cancel/drain fallback when asyncio.TaskGroup is unavailable. Modern Python keeps TaskGroup. Source closure and acknowledgement draining remain bounded by existing transfer callbacks. Native integration test pending.
-
-- **2026-12-04:** Regression review: guarded Movi controls against bubbling from UI elements, preserved the latest position when a cached canvas viewer is reactivated, prevented resume checkpoints before canvas seek completion, reset stale lookup on inactive views, caught transport/resize errors, and required explicit libpq restore connection fields. No visual design changes. Live media/restore verification pending.
