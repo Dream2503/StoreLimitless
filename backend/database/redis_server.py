@@ -22,25 +22,22 @@ if TYPE_CHECKING:
 
 
 def _normalize_file_links(value: object) -> list[tuple[str, str | None]]:
-    """Read both legacy message-ID strings and the new [message, CDN] pair format."""
+    """Validate the current [Discord message reference, CDN URL] cache format only."""
 
     if not isinstance(value, list):
         raise ValueError("Cached file links must be a list")
 
     normalized: list[tuple[str, str | None]] = []
     for entry in value:
-        if isinstance(entry, str):
-            normalized.append((entry, None))
-            continue
-
         if not isinstance(entry, (list, tuple)) or len(entry) != 2 or not isinstance(entry[0], str):
-            raise ValueError("Cached file link must be a message reference or a two-element pair")
+            raise ValueError("Cached file link must be a two-element message/CDN pair")
 
-        cdn_url = entry[1] if isinstance(entry[1], str) and entry[1] else None
-        normalized.append((entry[0], cdn_url))
+        cdn_url = entry[1]
+        if cdn_url is not None and not isinstance(cdn_url, str):
+            raise ValueError("Cached CDN URL must be a string or null")
+        normalized.append((entry[0], cdn_url or None))
 
     return normalized
-
 
 def _metric_stage(progress: Progress) -> str:
     """Return a stable stage key so changing status text does not reset transfer speed."""
@@ -251,7 +248,11 @@ class Redis:
         async def load() -> list[tuple[str, str | None]]:
             cached = await cls.get_json(key)
             if isinstance(cached, list) and len(cached) == file.part_count:
-                return _normalize_file_links(cached)
+                try:
+                    return _normalize_file_links(cached)
+                except ValueError:
+                    # Discard stale cache encodings and rehydrate from PostgreSQL.
+                    await cls.delete_key(key)
 
             def query() -> list[tuple[str, str | None]]:
                 with POOL.connection() as connection:
@@ -302,6 +303,7 @@ class Redis:
     async def get(cls, key: str, type: ValueTypes) -> Progress | Directory | list[Directory] | File | list[File] | User:
         """Load a supported value from Redis, returning one record or a collection for hash-backed models."""
 
+        original_key = key
         from backend.database.models import User, Directory, File
 
         match type:
@@ -391,9 +393,18 @@ class Redis:
 
                 else:
                     items = []
+                    if any("total_parts" not in record for record in records):
+                        username = str(records[0].get("username") or "")
+                        user = await User.get_from_database(username) if username else None
+                        if user is None:
+                            raise KeyError(username or original_key)
+                        # Rebuild the account snapshot once; the recursive read now
+                        # consumes the current metadata shape with part counts.
+                        await cls.set(f"user:{username}", user)
+                        return await cls.get(original_key, type)
+
                     for record in records:
-                        legacy_links = record.get("links")
-                        count = int(record.get("total_parts", len(legacy_links) if isinstance(legacy_links, list) else 0))
+                        count = int(record["total_parts"])
                         file = File(
                             id=cast("int", record["id"]),
                             directory_id=cast("int", record["directory_id"]),
@@ -462,6 +473,21 @@ class Redis:
             directory_values = directory_hash.values()
             file_values = file_hash.values()
 
+        directory_values = list(directory_values)
+        file_values = list(file_values)
+        stale_file_records = False
+        for encoded in file_values:
+            cached_record = loads(encoded)
+            if isinstance(cached_record, dict) and "total_parts" not in cached_record:
+                stale_file_records = True
+                break
+        if stale_file_records:
+            user = await User.get_from_database(username)
+            if user is None:
+                raise KeyError(username)
+            await cls.set(f"user:{username}", user)
+            return await cls.get_tree_records(username)
+
         directories: list[dict[str, object]] = []
         for encoded in directory_values:
             record = loads(encoded)
@@ -483,7 +509,6 @@ class Redis:
             if not isinstance(record, dict) or record.get("name") == ".clipboard.json":
                 continue
 
-            links = record.get("links")
             files.append({
                 "id": record.get("id"),
                 "directory_id": record.get("directory_id"),
@@ -495,7 +520,7 @@ class Redis:
                 "deleted_at": record.get("deleted_at"),
                 "username": str(record.get("username") or username),
                 "public_slug": str(record.get("public_slug") or ""),
-                "total_parts": int(record.get("total_parts", len(links) if isinstance(links, list) else 0)),
+                "total_parts": int(record["total_parts"]),
                 "is_deleted": bool(record.get("deleted_at")),
             })
 
