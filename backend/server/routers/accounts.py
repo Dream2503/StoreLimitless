@@ -243,14 +243,27 @@ CLIPBOARD_IMAGE_MIME_TYPES = {
 }
 
 
+class ClipboardAttachment(BaseModel):
+    """One independent attachment in a composite clipboard entry."""
+
+    file_data: str
+    mime_type: str | None = None
+    name: str | None = None
+
+
 class ClipboardCreateRequest(BaseModel):
-    """One text, legacy image, or arbitrary small file saved to the account clipboard."""
+    """A composite text/title/attachments entry or a backward-compatible legacy clip."""
 
     content: str | None = None
+    title: str | None = None
+    attachments: list[ClipboardAttachment] | None = None
     image_data: str | None = None
     file_data: str | None = None
     mime_type: str | None = None
     name: str | None = None
+
+
+MAX_CLIPBOARD_ATTACHMENTS = 20
 
 
 def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
@@ -432,6 +445,49 @@ async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
         if not isinstance(item_id, str) or not isinstance(created_at, str):
             continue
 
+        if entry_type == "entry":
+            content = value.get("content")
+            title = value.get("title")
+            raw_attachments = value.get("attachments")
+            if not isinstance(content, str) or not isinstance(raw_attachments, list):
+                continue
+            if title is not None and not isinstance(title, str):
+                continue
+
+            attachments: list[dict[str, object]] = []
+            for attachment in raw_attachments[:MAX_CLIPBOARD_ATTACHMENTS]:
+                if not isinstance(attachment, dict):
+                    continue
+                file_data = attachment.get("file_data")
+                if not isinstance(file_data, str):
+                    continue
+                try:
+                    mime_type, size = _validate_clipboard_file(file_data)
+                except HTTPException:
+                    continue
+                stored_mime_type = str(attachment.get("mime_type") or mime_type).lower()
+                if stored_mime_type != mime_type:
+                    continue
+                attachments.append({
+                    "file_data": file_data,
+                    "mime_type": mime_type,
+                    "size": size,
+                    "name": str(attachment.get("name") or "Clipboard file")[:255],
+                })
+
+            if not content.strip() and not attachments:
+                continue
+            normalized_title = str(title or "").strip()[:255]
+            items.append({
+                "id": item_id,
+                "type": "entry",
+                "title": normalized_title or None,
+                "content": content,
+                "attachments": attachments,
+                "created_at": created_at,
+            })
+            continue
+
         if entry_type == "image":
             image_data = value.get("image_data")
             if not isinstance(image_data, str):
@@ -596,30 +652,66 @@ async def list_clipboard_items(user: User = Depends(get_current_user)) -> dict[s
     return {"items": items}
 
 
-@router.post("/clipboard", status_code=201)
-async def create_clipboard_item(
+def _build_clipboard_entry(
         request: ClipboardCreateRequest,
-        user: User = Depends(get_current_user),
+        item_id: str,
+        created_at: str,
 ) -> dict[str, object]:
-    """Append one text, image, or file entry by rewriting the user's single clipboard file."""
+    """Validate and normalize either a composite entry or a legacy single-item request."""
 
+    is_composite = request.title is not None or request.attachments is not None
     has_text = request.content is not None
     has_image = request.image_data is not None
     has_file = request.file_data is not None
+
+    if is_composite:
+        if has_image or has_file:
+            raise HTTPException(status_code=400, detail="Use attachments for files in a composite clipboard entry")
+        title = str(request.title or "").strip()
+        if len(title) > 255:
+            raise HTTPException(status_code=400, detail="Clipboard titles must be 255 characters or fewer")
+        content = request.content or ""
+        requested_attachments = request.attachments or []
+        if len(requested_attachments) > MAX_CLIPBOARD_ATTACHMENTS:
+            raise HTTPException(
+                status_code=413,
+                detail=f"A clipboard entry can contain at most {MAX_CLIPBOARD_ATTACHMENTS} attachments",
+            )
+
+        attachments: list[dict[str, object]] = []
+        for attachment in requested_attachments:
+            mime_type, size = _validate_clipboard_file(attachment.file_data)
+            if attachment.mime_type and attachment.mime_type.strip().lower() != mime_type:
+                raise HTTPException(status_code=400, detail="Clipboard attachment MIME type does not match its data URL")
+            attachments.append({
+                "file_data": attachment.file_data,
+                "mime_type": mime_type,
+                "size": size,
+                "name": str(attachment.name or "Clipboard file").strip()[:255] or "Clipboard file",
+            })
+
+        if not content.strip() and not attachments:
+            raise HTTPException(status_code=400, detail="Add text or at least one attachment before saving")
+        return {
+            "id": item_id,
+            "type": "entry",
+            "title": title or None,
+            "content": content,
+            "attachments": attachments,
+            "created_at": created_at,
+        }
+
     if sum((has_text, has_image, has_file)) != 1:
         raise HTTPException(status_code=400, detail="Provide exactly one clipboard text, image, or file")
 
-    item_id = str(uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
     if has_image:
         mime_type, image_size = _validate_clipboard_image(request.image_data or "")
-        if image_size >= MAX_CLIPBOARD_FILE_BYTES:
-            raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
         item = {
             "id": item_id,
             "type": "image",
             "image_data": request.image_data or "",
             "mime_type": mime_type,
+            "size": image_size,
             "name": str(request.name or "Clipboard image").strip()[:255] or "Clipboard image",
             "created_at": created_at,
         }
@@ -646,13 +738,65 @@ async def create_clipboard_item(
             "content": content,
             "created_at": created_at,
         }
+    return item
 
+
+@router.post("/clipboard", status_code=201)
+async def create_clipboard_item(
+        request: ClipboardCreateRequest,
+        user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Append one clipboard entry by rewriting the user's single clipboard file."""
+
+    item = _build_clipboard_entry(
+        request,
+        item_id=str(uuid4()),
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
     async with _clipboard_lock(user.username):
         file = await to_thread(_get_clipboard_file_sync, user.username)
         items = await _read_clipboard_document(file) if file is not None else []
         await _write_clipboard_document(user.username, [item, *items], file)
 
     return item
+
+
+@router.put("/clipboard/{item_id}")
+async def update_clipboard_item(
+        item_id: str,
+        request: ClipboardCreateRequest,
+        user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Replace one existing entry while preserving its stable ID and creation time."""
+
+    try:
+        normalized_id = str(UUID(item_id))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise HTTPException(status_code=404, detail="Clipboard entry not found") from error
+
+    async with _clipboard_lock(user.username):
+        file = await to_thread(_get_clipboard_file_sync, user.username)
+        if file is None:
+            raise HTTPException(status_code=404, detail="Clipboard entry not found")
+
+        items = await _read_clipboard_document(file)
+        existing_index = next(
+            (index for index, item in enumerate(items) if item["id"] == normalized_id),
+            None,
+        )
+        if existing_index is None:
+            raise HTTPException(status_code=404, detail="Clipboard entry not found")
+
+        existing = items[existing_index]
+        replacement = _build_clipboard_entry(
+            request,
+            item_id=normalized_id,
+            created_at=str(existing["created_at"]),
+        )
+        items[existing_index] = replacement
+        await _write_clipboard_document(user.username, items, file)
+
+    return replacement
 
 
 @router.delete("/clipboard/{item_id}")
