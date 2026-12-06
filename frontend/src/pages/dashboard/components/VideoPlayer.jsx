@@ -1555,6 +1555,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const isArrowSeekKey = key === "ArrowLeft" || key === "ArrowRight";
         if (!targetInsidePlayer && !focusInsidePlayer && !isArrowSeekKey) return;
         if (showShortcuts && key !== "Escape") return;
+
         revealControls();
         const lower = key.toLowerCase();
         const video = videoRef.current;
@@ -1564,12 +1565,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const liveVolume = bridgePlayback ? volume : video.volume;
         const liveMuted = bridgePlayback ? muted : video.muted;
 
-        if (event.ctrlKey && !event.metaKey && !event.altKey) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
-
         if (key === "Escape") {
-            else if (showShortcuts) { event.preventDefault(); setShowShortcuts(false); }
-            else if (fullscreen || document.fullscreenElement) { event.preventDefault(); void toggleFullscreen(); }
+            if (showShortcuts) {
+                event.preventDefault();
+                setShowShortcuts(false);
+            } else if (fullscreen || document.fullscreenElement) {
+                event.preventDefault();
+                void toggleFullscreen();
+            }
             return;
         }
         if (event.shiftKey && (key === "?" || key === "/")) {
@@ -1598,12 +1602,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             showCenterFeedback("speed", next + "×");
             return;
         }
-            event.preventDefault();
-            return;
-        }
-            event.preventDefault();
-            return;
-        }
         if ((key === " " || event.code === "Space") && target?.closest?.("button")) return;
         if (key === " " || event.code === "Space") {
             event.preventDefault();
@@ -1616,7 +1614,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                         spaceHoldTimerRef.current = null;
                         return;
                     }
-
                     spaceHoldOriginalRateRef.current = bridgePlayback ? playbackRate : currentVideo.playbackRate;
                     spaceHoldActiveRef.current = true;
                     if (bridgePlayback) playbackBridge.setNativeVideoPlaybackRate?.(2);
@@ -1637,9 +1634,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "ArrowDown") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) - 0.05); return; }
         if (lower === "m") { event.preventDefault(); toggleMute(); return; }
         if (lower === "f") { event.preventDefault(); void toggleFullscreen(); return; }
-            event.preventDefault();
-            return;
-        }
+
         let digit = /^[0-9]$/.test(key) ? key : "";
         if (!digit && /^Numpad[0-9]$/.test(event.code)) digit = event.code.slice(-1);
         if (digit) {
@@ -1650,9 +1645,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "Home") { event.preventDefault(); seekTo(0); return; }
         if (key === "End") { event.preventDefault(); seekTo(duration || liveDuration || 0); return; }
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
-        if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
+        if (key === "." && livePaused) { event.preventDefault(); seekBy(1 / 30, false); }
     }, [
-        playbackBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
+        active, changeVolume, duration, fullscreen, bridgePlayback, muted, playbackBridge,
+        playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts,
+        showCenterFeedback, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
 
     useEffect(() => {
