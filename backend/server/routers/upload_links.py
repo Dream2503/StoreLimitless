@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect
 from backend.database.models import Directory, File, User
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user
-from backend.server.security import resolve_public_share_id, verify_public_stream_token
+from backend.server.security import resolve_public_share_id
 from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.storage import Database
@@ -72,7 +72,7 @@ router: APIRouter = APIRouter()
 
 
 def _storelimitless_share_token(raw_link: str) -> str | None:
-    """Extract a token from a StoreLimitless short share, legacy view, or public stream URL."""
+    """Extract an ID from a current short share or public stream URL."""
 
     try:
         parsed = urlsplit(raw_link)
@@ -83,7 +83,7 @@ def _storelimitless_share_token(raw_link: str) -> str | None:
         return None
 
     segments = [segment for segment in parsed.path.split("/") if segment]
-    if len(segments) == 2 and segments[0] in {"s", "view"}:
+    if len(segments) == 2 and segments[0] == "s":
         return unquote(segments[1])
 
     if len(segments) == 3 and segments[0] == "public" and segments[1] in {"stream", "download"}:
@@ -281,12 +281,9 @@ async def upload_link(
         raise HTTPException(status_code=404, detail="Directory not found")
 
     if storelimitless_token:
-        # Resolve the source record through the public share token. The recipient
-        # always receives a new database row owned by their account.
-        try:
-            share_payload: dict[str, str | int] = verify_public_stream_token(storelimitless_token)
-        except ValueError:
-            share_payload = resolve_public_share_id(storelimitless_token) or {}
+        # Resolve the source record through the current database-backed share ID.
+        # The recipient always receives a new database row owned by their account.
+        share_payload = resolve_public_share_id(storelimitless_token) or {}
 
         if not share_payload:
             raise HTTPException(
