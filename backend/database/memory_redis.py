@@ -198,9 +198,11 @@ class MemoryRedisClient:
             return True
 
     async def aclose(self) -> None:
-        """Mark the adapter closed; its transient state is discarded with the instance."""
+        """Close the adapter and release all process-local keys and locks."""
         async with self._guard:
             self._closed = True
+            self._data.clear()
+            self._locks.clear()
 
     async def get(self, name: str) -> str | None:
         async with self._guard:
