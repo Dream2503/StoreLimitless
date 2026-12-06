@@ -177,6 +177,7 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             raise HTTPException(422, "Invalid playback position")
         if position >= duration:
             position = 0
+            duration = 0
     with POOL.connection() as connection:
         owned = connection.execute(
             """SELECT f.id FROM public.files f JOIN public.directories d ON d.id = f.directory_id
