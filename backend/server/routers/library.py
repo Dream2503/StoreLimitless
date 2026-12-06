@@ -17,27 +17,32 @@ router = APIRouter()
 
 _COLUMNS = """
     CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
-    COALESCE(a.favorite, FALSE) AS favorite, COALESCE(a.tags, '') AS tags,
-    a.last_opened, COALESCE(a.position_seconds, 0) AS position_seconds,
-    COALESCE(a.duration_seconds, 0) AS duration_seconds,
-    COALESCE(a.resume_state, '{}'::jsonb) AS resume_state
+    f.favorite, COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
+        FROM jsonb_array_elements_text(f.tags) WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
+    f.last_opened,
+    CASE WHEN f.resume_state->>'kind' = 'video'
+         THEN COALESCE((f.resume_state->>'position_seconds')::double precision, 0)
+         ELSE 0 END AS position_seconds,
+    CASE WHEN f.resume_state->>'kind' = 'video'
+         THEN COALESCE((f.resume_state->>'duration_seconds')::double precision, 0)
+         ELSE 0 END AS duration_seconds,
+    f.resume_state
 """
 _FROM = """
     FROM public.files f JOIN public.directories d ON d.id = f.directory_id
-    LEFT JOIN public.file_activity a ON a.file_id = f.id AND a.username = f.username
     WHERE f.username = %s AND d.username = f.username
       AND f.deleted_at IS NULL AND d.deleted_at IS NULL
       AND f.name NOT IN ('.clipboard.json', '.__folder__')
 """
 _MODES = {
     "all": ("TRUE", "lower(f.name), f.id"),
-    "favorites": ("a.favorite IS TRUE", "lower(f.name), f.id"),
-    "recent": ("a.last_opened IS NOT NULL", "a.last_opened DESC, f.id DESC"),
-    "continue": ("((a.position_seconds > 0 AND a.duration_seconds > 0 AND a.position_seconds < a.duration_seconds) OR a.resume_state <> '{}'::jsonb)", "a.playback_updated DESC NULLS LAST, f.id DESC"),
+    "favorites": ("f.favorite IS TRUE", "lower(f.name), f.id"),
+    "recent": ("f.last_opened IS NOT NULL", "f.last_opened DESC, f.id DESC"),
+    "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' <> 'video' OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.last_opened DESC NULLS LAST, f.id DESC"),
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
-    "tagged": ("a.tags <> ''", "lower(f.name), f.id"),
+    "tagged": ("jsonb_array_length(f.tags) > 0", "lower(f.name), f.id"),
 }
 
 
@@ -52,7 +57,7 @@ class ActivityUpdate(BaseModel):
     resume_state: dict[str, Any] | None = None
 
 
-def _normalize_tags(raw: str) -> str:
+def _normalize_tags(raw: str) -> list[str]:
     values, seen = [], set()
     for part in raw.split(","):
         tag = part.strip()
@@ -64,7 +69,7 @@ def _normalize_tags(raw: str) -> str:
     result = ", ".join(values)
     if len(result) > 500:
         raise HTTPException(422, "Tags are too long")
-    return result
+    return values
 
 
 def _resume_number(state: dict[str, Any], key: str, minimum: float, maximum: float, *, integer: bool = False):
@@ -141,7 +146,7 @@ def _list(username: str, mode: str, query: str, offset: int, limit: int):
     with POOL.connection() as connection:
         return connection.execute(
             "SELECT " + _COLUMNS + _FROM + " AND " + condition +
-            " AND (strpos(lower(f.name), lower(%s)) > 0 OR strpos(lower(COALESCE(a.tags, '')), lower(%s)) > 0)"
+            " AND (strpos(lower(f.name), lower(%s)) > 0 OR strpos(lower(f.tags::text), lower(%s)) > 0)"
             " ORDER BY " + order + " LIMIT %s OFFSET %s",
             (username, query, query, limit + 1, offset),
         ).fetchall()
@@ -182,31 +187,29 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         ).fetchone()
         if owned is None:
             raise HTTPException(404, "File not found")
-        connection.execute(
-            "INSERT INTO public.file_activity (username, file_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (username, fid),
-        )
         if payload.favorite is not None:
-            connection.execute("UPDATE public.file_activity SET favorite = %s WHERE username = %s AND file_id = %s", (payload.favorite, username, fid))
+            connection.execute("UPDATE public.files SET favorite = %s WHERE username = %s AND id = %s", (payload.favorite, username, fid))
         if tags is not None:
-            connection.execute("UPDATE public.file_activity SET tags = %s WHERE username = %s AND file_id = %s", (tags, username, fid))
+            connection.execute("UPDATE public.files SET tags = %s::jsonb WHERE username = %s AND id = %s",
+                               (json.dumps(tags, ensure_ascii=False), username, fid))
         if payload.opened:
-            connection.execute("UPDATE public.file_activity SET last_opened = NOW() WHERE username = %s AND file_id = %s", (username, fid))
+            connection.execute("UPDATE public.files SET last_opened = NOW() WHERE username = %s AND id = %s", (username, fid))
         elif payload.clear_recent:
-            connection.execute("UPDATE public.file_activity SET last_opened = NULL WHERE username = %s AND file_id = %s", (username, fid))
+            connection.execute("UPDATE public.files SET last_opened = NULL WHERE username = %s AND id = %s", (username, fid))
         if payload.clear_playback:
-            connection.execute("UPDATE public.file_activity SET position_seconds = 0, duration_seconds = 0, resume_state = '{}'::jsonb, playback_updated = NULL WHERE username = %s AND file_id = %s", (username, fid))
+            connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s", (username, fid))
         if position is not None:
-            connection.execute(
-                """UPDATE public.file_activity SET position_seconds = %s, duration_seconds = %s,
-                   playback_updated = NOW(), last_opened = NOW() WHERE username = %s AND file_id = %s""",
-                (position, duration, username, fid),
-            )
+            if duration == 0:
+                connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb, last_opened = NOW() WHERE username = %s AND id = %s", (username, fid))
+            else:
+                video_state = {"kind": "video", "position_seconds": position, "duration_seconds": duration}
+                connection.execute(
+                    "UPDATE public.files SET resume_state = %s::jsonb, last_opened = NOW() WHERE username = %s AND id = %s",
+                    (json.dumps(video_state, separators=(",", ":"), allow_nan=False), username, fid),
+                )
         if resume_state is not None:
             connection.execute(
-                """UPDATE public.file_activity SET resume_state = %s::jsonb,
-                   playback_updated = NOW(), last_opened = NOW()
-                   WHERE username = %s AND file_id = %s""",
+                "UPDATE public.files SET resume_state = %s::jsonb, last_opened = NOW() WHERE username = %s AND id = %s",
                 (json.dumps(resume_state, separators=(",", ":"), allow_nan=False), username, fid),
             )
         result = connection.execute("SELECT " + _COLUMNS + _FROM + " AND f.id = %s", (username, fid)).fetchone()

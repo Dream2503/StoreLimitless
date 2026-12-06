@@ -401,47 +401,51 @@ try:
             connection.execute("SELECT pg_advisory_xact_lock(1968347105)")
             if not connection.execute(session_agent_ready).fetchone()["ready"]:
                 connection.execute("ALTER TABLE public.device_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''")
-        if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
-            connection.execute("SELECT pg_advisory_xact_lock(1968347104)")
-            if not connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
-                connection.execute("""
-                    CREATE TABLE public.file_activity (
-                        username TEXT NOT NULL REFERENCES public.users(username) ON DELETE CASCADE,
-                        file_id BIGINT NOT NULL REFERENCES public.files(id) ON DELETE CASCADE,
-                        favorite BOOLEAN NOT NULL DEFAULT FALSE,
-                        tags TEXT NOT NULL DEFAULT '',
-                        last_opened TIMESTAMPTZ,
-                        position_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
-                        resume_state JSONB NOT NULL DEFAULT '{}'::jsonb,
-                        playback_updated TIMESTAMPTZ,
-                        PRIMARY KEY (username, file_id),
-                        CHECK (length(tags) <= 500),
-                        CHECK (position_seconds >= 0 AND duration_seconds >= 0)
-                    );
-                    ALTER TABLE public.file_activity ENABLE ROW LEVEL SECURITY;
-                    REVOKE ALL ON public.file_activity FROM PUBLIC;
-                """)
-        file_activity_resume_ready = """
-            SELECT EXISTS (
-                SELECT 1
-                FROM pg_catalog.pg_attribute a
-                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
-                WHERE n.nspname = 'public' AND c.relname = 'file_activity'
-                  AND a.attname = 'resume_state' AND a.attnum > 0
-                  AND NOT a.attisdropped AND t.typname = 'jsonb'
-                  AND a.attnotnull AND a.atthasdef
-            ) AS ready
-        """
-        if not connection.execute(file_activity_resume_ready).fetchone()["ready"]:
-            connection.execute("SELECT pg_advisory_xact_lock(1968347107)")
-            if not connection.execute(file_activity_resume_ready).fetchone()["ready"]:
-                connection.execute(
-                    "ALTER TABLE public.file_activity "
-                    "ADD COLUMN IF NOT EXISTS resume_state JSONB NOT NULL DEFAULT '{}'::jsonb"
-                )
+        # Consolidate per-user library activity into the owning files row.
+        # Backfill first and drop the legacy table in the same transaction.
+        connection.execute("SELECT pg_advisory_xact_lock(1968347108)")
+        connection.execute("""
+            ALTER TABLE public.files
+                ADD COLUMN IF NOT EXISTS favorite BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+                ADD COLUMN IF NOT EXISTS last_opened TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS resume_state JSONB NOT NULL DEFAULT '{}'::jsonb;
+            DO $tags_constraint$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_constraint
+                    WHERE conrelid = 'public.files'::regclass AND conname = 'ck_files_tags_array'
+                ) THEN
+                    ALTER TABLE public.files ADD CONSTRAINT ck_files_tags_array
+                        CHECK (jsonb_typeof(tags) = 'array') NOT VALID;
+                END IF;
+            END;
+            $tags_constraint$;
+            ALTER TABLE public.files VALIDATE CONSTRAINT ck_files_tags_array;
+        """)
+        if connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
+            connection.execute("""
+                UPDATE public.files AS f
+                SET favorite = fa.favorite,
+                    tags = COALESCE((
+                        SELECT jsonb_agg(to_jsonb(trim(tag)) ORDER BY ordinal)
+                        FROM regexp_split_to_table(COALESCE(fa.tags, ''), ',') WITH ORDINALITY AS split(tag, ordinal)
+                        WHERE trim(tag) <> ''
+                    ), '[]'::jsonb),
+                    last_opened = fa.last_opened,
+                    resume_state = CASE
+                        WHEN fa.position_seconds > 0 AND fa.duration_seconds > 0 THEN
+                            jsonb_build_object('kind', 'video', 'position_seconds', fa.position_seconds, 'duration_seconds', fa.duration_seconds)
+                        ELSE COALESCE(fa.resume_state, '{}'::jsonb)
+                    END
+                FROM public.file_activity AS fa
+                WHERE fa.file_id = f.id AND fa.username = f.username;
+            """)
+            connection.execute("DROP TABLE public.file_activity")
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_files_favorite ON public.files (username, modified_at DESC) WHERE favorite IS TRUE;
+            CREATE INDEX IF NOT EXISTS idx_files_last_opened ON public.files (username, last_opened DESC) WHERE last_opened IS NOT NULL;
+        """)
         connection.commit()
 
 
