@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.database.connection import POOL
+from backend.database.redis_server import Redis
 from backend.database.models import User
 from backend.server.jwt_handler import get_current_user
 
@@ -226,4 +227,18 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
 
 @router.patch("/library/file/{fid}")
 async def update_activity(fid: int, payload: ActivityUpdate, user: User = Depends(get_current_user)):
-    return await to_thread(_update, user.username, fid, payload)
+    result = await to_thread(_update, user.username, fid, payload)
+    try:
+        cached = await Redis.get(f"user:{user.username}:files {fid}", "File")
+        cached.favorite = bool(result["favorite"])
+        cached.tags = [part.strip() for part in str(result["tags"] or "").split(",") if part.strip()]
+        cached.last_opened = result["last_opened"]
+        cached.resume_state = dict(result["resume_state"] or {})
+        await Redis.set(f"user:{user.username}:files", cached)
+    except KeyError:
+        Redis.mark_metadata_dirty(user.username)
+    except Exception:
+        # PostgreSQL is authoritative. Defer cache repair rather than returning
+        # a failed PATCH after the activity update has already committed.
+        Redis.mark_metadata_dirty(user.username)
+    return result

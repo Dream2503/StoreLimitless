@@ -401,6 +401,10 @@ class Redis:
                             type=cast("str", record["type"]),
                             size=cast("int", record["size"]),
                             description=record.get("description"),
+                            favorite=bool(record.get("favorite", False)),
+                            tags=list(record.get("tags") or []),
+                            last_opened=datetime.fromisoformat(cast("str", record["last_opened"])) if record.get("last_opened") else None,
+                            resume_state=dict(record.get("resume_state") or {}),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
                             links=[],
@@ -478,10 +482,13 @@ class Redis:
             })
 
         files: list[dict[str, object]] = []
+        stale_activity_cache = False
         for encoded in file_values:
             record = loads(encoded)
             if not isinstance(record, dict) or record.get("name") == ".clipboard.json":
                 continue
+            if not all(field in record for field in ("favorite", "tags", "last_opened", "resume_state")):
+                stale_activity_cache = True
 
             links = record.get("links")
             files.append({
@@ -491,6 +498,10 @@ class Redis:
                 "type": str(record.get("type") or ""),
                 "size": int(record.get("size") or 0),
                 "description": record.get("description"),
+                "favorite": bool(record.get("favorite", False)),
+                "tags": list(record.get("tags") or []),
+                "last_opened": record.get("last_opened"),
+                "resume_state": dict(record.get("resume_state") or {}),
                 "modified_at": record.get("modified_at"),
                 "deleted_at": record.get("deleted_at"),
                 "username": str(record.get("username") or username),
@@ -498,6 +509,11 @@ class Redis:
                 "total_parts": int(record.get("total_parts", len(links) if isinstance(links, list) else 0)),
                 "is_deleted": bool(record.get("deleted_at")),
             })
+
+        if stale_activity_cache:
+            cls.mark_metadata_dirty(username)
+            await cls.ensure_metadata(username)
+            return await cls.get_tree_records(username)
 
         # Preserve the existing active-first, case-insensitive API ordering.
         directories.sort(key=lambda item: (bool(item["is_deleted"]), str(item["path"]).casefold()))
@@ -663,6 +679,10 @@ class Redis:
                                    f.type,
                                    f.size,
                                    f.description,
+                                   f.favorite,
+                                   f.tags,
+                                   f.last_opened,
+                                   f.resume_state,
                                    f.modified_at,
                                    COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,
                                    f.deleted_at,
@@ -758,6 +778,10 @@ class Redis:
                         "type": value.type,
                         "size": value.size,
                         "description": value.description,
+                        "favorite": value.favorite,
+                        "tags": value.tags,
+                        "last_opened": value.last_opened,
+                        "resume_state": value.resume_state,
                         "modified_at": value.modified_at,
                         "deleted_at": value.deleted_at,
                         "total_parts": value.part_count,

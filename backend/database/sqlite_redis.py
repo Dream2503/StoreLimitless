@@ -8,6 +8,7 @@ implemented as atomic SQLite transactions in eval().
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -344,7 +345,7 @@ class SQLiteRedisClient:
     def _get_cached_tree_records(
         self,
         username: str,
-    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]] | None:
         directory_key = f"user:{username}:directories"
         file_key = f"user:{username}:files"
 
@@ -367,6 +368,11 @@ class SQLiteRedisClient:
                        json_extract(value, '$.type') AS type,
                        json_extract(value, '$.size') AS size,
                        json_extract(value, '$.description') AS description,
+                       json_extract(value, '$.favorite') AS favorite,
+                       json_extract(value, '$.tags') AS tags,
+                       json_extract(value, '$.last_opened') AS last_opened,
+                       json_extract(value, '$.resume_state') AS resume_state,
+                       json_type(value, '$.resume_state') AS resume_state_type,
                        json_extract(value, '$.modified_at') AS modified_at,
                        json_extract(value, '$.deleted_at') AS deleted_at,
                        json_extract(value, '$.username') AS username,
@@ -377,6 +383,11 @@ class SQLiteRedisClient:
                 """,
                 (directory_key, file_key),
             ).fetchall()
+
+        # A persistent cache created by an older release has no activity fields.
+        # Let the generic reader trigger one authoritative PostgreSQL rebuild.
+        if any(str(row["key"]) == file_key and row["resume_state_type"] is None for row in rows):
+            return None
 
         directories: list[dict[str, object]] = []
         files: list[dict[str, object]] = []
@@ -408,6 +419,10 @@ class SQLiteRedisClient:
                 "username": str(row["username"] or username),
                 "public_slug": str(row["public_slug"] or ""),
                 "description": row["description"],
+                "favorite": bool(row["favorite"]),
+                "tags": json.loads(row["tags"]) if row["tags"] else [],
+                "last_opened": row["last_opened"],
+                "resume_state": json.loads(row["resume_state"]) if row["resume_state"] else {},
                 "total_parts": int(row["total_parts"] or 0),
                 "is_deleted": bool(deleted_at),
             })

@@ -7,6 +7,24 @@ import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
  * Main dashboard workspace: search, breadcrumbs, folder cards, and file rows.
  * State and interaction handlers remain owned by DashboardPage.
  */
+function fileProgressPercent(file) {
+    const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
+    if (!state || !state.kind) return null;
+    const bounded = value => Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
+    if (state.kind === "video") {
+        const duration = Number(state.duration_seconds), position = Number(state.position_seconds);
+        return duration > 0 ? bounded(100 * position / duration) : null;
+    }
+    if (state.kind === "pdf" && Number(state.page_count) > 0) return bounded(100 * Number(state.page || 1) / Number(state.page_count));
+    if (state.kind === "office" && state.unit === "slide" && Number(state.slide_count) > 0) {
+        return bounded(100 * (Number(state.slide || 1) - 1 + (Number(state.offset) || 0)) / Number(state.slide_count));
+    }
+    if (state.kind === "office" && state.unit === "document") return bounded(100 * Number(state.scroll_ratio || 0));
+    if (state.kind === "text" && Number(state.line_count) > 0) return bounded(100 * Number(state.line || 1) / Number(state.line_count));
+    if (state.kind === "markdown") return bounded(100 * Number(state.scroll_ratio || 0));
+    return null;
+}
+
 export default function DashboardWorkspace(props) {
     const sortPointerRef = useRef(false);
     const {
@@ -45,6 +63,7 @@ export default function DashboardWorkspace(props) {
         openSelectedItem,
         handleItemMenuButton,
         draggingKeys,
+        onResetFileProgress,
     } = props;
 
     return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
@@ -323,16 +342,18 @@ export default function DashboardWorkspace(props) {
                             }}
                         >
                             <div className="min-w-0 sm:min-w-[1100px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_135px_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_44px_135px_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     {[
                                         ["id", "ID"],
                                         ["name", "Name"],
+                                        ["progress", ""],
                                         ["description", "Description"],
                                         ["size", "Size"],
                                     ].map(([key, label]) => {
                                         const direction = fileSort?.key === key
                                             ? fileSort.direction
                                             : !fileSort && key === "name" ? "asc" : null;
+                                        if (key === "progress") return <div key="progress" aria-hidden="true"/>;
                                         return <div key={key} role="columnheader"
                                             aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
                                             <button type="button" onClick={() => onSortFiles?.(key)}
@@ -410,7 +431,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_135px_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_44px_135px_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -442,6 +463,20 @@ export default function DashboardWorkspace(props) {
                                                 {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
                                             </p>
                                         </div>
+                                    </div>
+
+                                    {/* Reading progress, shown only after a viewer has saved a position. */}
+                                    <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
+                                        {fileProgressPercent(file) !== null && <>
+                                            <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/10" title={`Reading progress ${Math.round(fileProgressPercent(file))}%`}>
+                                                <span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: fileProgressPercent(file) + "%"}}/>
+                                            </div>
+                                            <button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}}
+                                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#7f9a89] hover:bg-white/10 hover:text-[#3ecf8e]"
+                                                aria-label={`Reset progress for ${file.name}`} title="Reset progress">
+                                                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">restart_alt</span>
+                                            </button>
+                                        </>}
                                     </div>
 
                                     {/* Content description */}

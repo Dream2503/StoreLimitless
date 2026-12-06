@@ -12,7 +12,7 @@ import ItemDetailsModal from "./dashboard/components/ItemDetailsModal.jsx";
 import DashboardContextMenu from "./dashboard/components/DashboardContextMenu.jsx";
 import DashboardWorkspace from "./dashboard/components/DashboardWorkspace.jsx";
 import StorageAnalyzer from "./dashboard/components/StorageAnalyzer.jsx";
-import LibraryModal from "./dashboard/components/LibraryModal.jsx";
+import LibraryModal, {updateFileActivity} from "./dashboard/components/LibraryModal.jsx";
 import SessionsModal from "./dashboard/components/SessionsModal.jsx";
 import UploadJobsTray from "./dashboard/components/UploadJobsTray.jsx";
 import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModal.jsx";
@@ -163,6 +163,15 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", error);
         }
     }, [fetchFiles]);
+
+    const handleResetFileProgress = useCallback(async (file) => {
+        try {
+            await updateFileActivity(file.id, {clear_activity: true});
+            await fetchFiles(true);
+        } catch (error) {
+            setPageError(error instanceof Error ? error.message : "Could not reset file progress.");
+        }
+    }, [fetchFiles, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
@@ -2843,6 +2852,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             openSelectedItem={openSelectedItem}
             handleItemMenuButton={handleItemMenuButton}
             draggingKeys={draggingKeys}
+            onResetFileProgress={handleResetFileProgress}
         />
 
         {contextMenu && (<DashboardContextMenu
