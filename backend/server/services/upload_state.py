@@ -19,7 +19,7 @@ from fastapi import HTTPException
 # is intentionally excluded from the APK) if core.config was imported earlier
 # and cached before the environment was initialized.
 if os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
-    from backend.database.sqlite_redis import LockError, LockNotOwnedError
+    from backend.database.memory_redis import LockError, LockNotOwnedError
 else:
     from redis.exceptions import LockError, LockNotOwnedError
 
