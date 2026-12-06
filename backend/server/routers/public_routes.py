@@ -275,10 +275,14 @@ async def _ensure_private_link_session_active(payload: dict[str, object], reques
 
 
 async def _owned_public_file(token: str, request: Request) -> File:
-    """Resolve a current database-backed share ID to its owner's file record."""
+    """Resolve a current share ID or validate a session-bound private stream token."""
 
-    payload = resolve_public_share_id(token)
-    if payload is None:
+    try:
+        payload: dict[str, str | int] = verify_session_bound_stream_token(token)
+    except ValueError:
+        payload = resolve_public_share_id(token) or {}
+
+    if not payload:
         raise HTTPException(
             status_code=404,
             detail="Invalid public share link",
