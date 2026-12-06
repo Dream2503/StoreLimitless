@@ -620,8 +620,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const audioCompressorRef = useRef(null);
     const audioGainRef = useRef(null);
 
-    // MKV track inventory runs asynchronously. A Colab tunnel may be slow enough
-    // that playback starts before the channel count is known. Keep the single
+    // Default MKV audio-channel detection runs asynchronously. A hosted tunnel
+    // may be slow enough that playback starts before the channel count is known. Keep the single
     // MediaElementAudioSourceNode alive, but allow its downstream routing to be
     // rebuilt as soon as Matroska metadata reveals the actual channel layout.
     const configureBrowserAudioRouting = useCallback((sourceChannels = 0) => {
@@ -630,8 +630,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const compressor = audioCompressorRef.current;
         if (!context || !source || !compressor) return false;
 
-        // Do not rely on the asynchronous Matroska header scan to discover the
-        // channel count. That scan can fail or finish late through hosted tunnels.
+        // Do not rely on the asynchronous Matroska header scan for the
+        // channel count. It can fail or finish late through hosted tunnels.
         // A ChannelSplitterNode exposes eight discrete outputs; outputs beyond
         // the media's actual channel count are silent, so stereo remains stereo
         // while 5.1/7.1 dialogue is available on its own center channel.
