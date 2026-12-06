@@ -22,7 +22,7 @@ from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import get_current_user, session_is_active
-from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
 from core.storage import Database
 from core.stream import Stream, get_playback_metrics
@@ -275,22 +275,15 @@ async def _ensure_private_link_session_active(payload: dict[str, object], reques
 
 
 async def _owned_public_file(token: str, request: Request) -> File:
-    """Resolve either a legacy signed token or a short share ID to its owner's file record."""
+    """Resolve a current database-backed share ID to its owner's file record."""
 
-    try:
-        payload: dict[str, object] = verify_public_stream_token(token)
-
-    except ValueError as error:
-        # New public URLs use a short, random database-backed ID. Retain support for
-        # existing signed tokens so links already shared by users do not break.
-        short_link = resolve_public_share_id(token)
-        if short_link is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Invalid public download link",
-                headers=_public_cors_headers(request),
-            ) from error
-        payload = short_link
+    payload = resolve_public_share_id(token)
+    if payload is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Invalid public share link",
+            headers=_public_cors_headers(request),
+        )
 
     await _ensure_private_link_session_active(payload, request)
     file = await File.get(cast("str", payload["username"]), fid=int(cast("int", payload["file_id"])))
