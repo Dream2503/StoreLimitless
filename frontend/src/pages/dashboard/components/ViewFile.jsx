@@ -649,7 +649,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 const shareId = await createPublicShareId();
                 shareUrl = publicShareUrl(`/s/${encodeURIComponent(shareId)}`);
             } else {
-                throw new Error("This legacy public link cannot be shortened from the viewer.");
+                throw new Error("This file cannot be shared from the current viewer route.");
             }
 
             const copied = await copyTextToClipboard(shareUrl);
