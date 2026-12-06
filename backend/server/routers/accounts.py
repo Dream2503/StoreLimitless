@@ -621,7 +621,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
 
 
 def _clipboard_lock(username: str):
-    """Return a Redis-backed lock so multiple devices cannot overwrite each other's changes."""
+    """Return a state-store lock so concurrent clients cannot overwrite each other's changes."""
 
     return Redis.redis.lock(
         "clipboard:file:" + username,
