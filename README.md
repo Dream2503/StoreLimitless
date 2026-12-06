@@ -1752,9 +1752,10 @@ app compares those fingerprints with the last successfully installed build.
   again before the local servers start.
 
 This is intentionally a **clean runtime refresh, not an uninstall/data wipe**.
-The app preserves the shared StoreLimitless files, transfer records, SQLite
-job/session state, backups, logs, and WebView login storage. Those are user
-state, not caches. Android's package installer still requires the normal
+The app preserves the shared StoreLimitless files, transfer records, backups,
+logs, and WebView login storage. The obsolete Redis SQLite database is retired
+during upgrade; Android upload progress, locks, and transfer-session state now
+exist only while the embedded backend process is running. Android's package installer still requires the normal
 system confirmation for an APK update; an ordinary app cannot silently
 uninstall/reinstall itself.
 
