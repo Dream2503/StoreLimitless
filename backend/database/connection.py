@@ -404,6 +404,7 @@ try:
         # Consolidate per-user library activity into the owning files row.
         # Backfill first and drop the legacy table in the same transaction.
         connection.execute("SELECT pg_advisory_xact_lock(1968347108)")
+        connection.execute("SET LOCAL statement_timeout = '120s'")
         connection.execute("""
             ALTER TABLE public.files
                 ADD COLUMN IF NOT EXISTS favorite BOOLEAN NOT NULL DEFAULT FALSE,
