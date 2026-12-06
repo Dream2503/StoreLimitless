@@ -2,7 +2,7 @@
 
 > **Purpose:** Give every coding agent a reliable starting point for understanding, changing, testing, and documenting StoreLimitless.
 >
-> **Last reviewed:** 2026-11-26 against the repository's `main` branch.
+> **Last reviewed:** 2026-12-07 against the repository's `main` branch.
 >
 > These instructions apply to the whole repository. Read this file before making changes. Then inspect the current source code and the relevant parts of `README.md`; this file is a map and a set of rules, not a substitute for investigating the implementation.
 
@@ -18,6 +18,7 @@
 8. **Report validation honestly.** State exactly which checks were run and their results. Never say a build or test passed if it was not run. Explain environmental blockers such as missing local credentials or unavailable external services.
 9. **Do not deploy or publish accidentally.** Some build modes deploy to Vercel and publish GitHub release assets. Do not run deployment or release-publishing workflows unless the user requested that outcome.
 10. **Do not expose secrets.** Never print credentials, tokens, signed URLs, private configuration, or secret-bearing generated files in logs, responses, tests, commits, or documentation.
+11. **Use only the `main` branch.** All agent code changes, commits, and pushes must go directly to `main`. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. Do not use pull requests as a substitute for pushing to `main`. Before editing and again before committing/pushing, verify that the current branch is `main`. If the checkout is on another branch, stop and report the issue rather than creating or using another branch; preserve all existing work. Push only to `origin main` (or the configured remote's `main` branch) and never force-push. If direct push to `main` is blocked by repository permissions or branch protection, do not work around it by creating another branch; report the blocker and ask the user how to proceed.
 
 ## 2. Mandatory project-context workflow
 
@@ -26,7 +27,7 @@ For every non-trivial task, use this workflow:
 ### Before editing
 
 1. Read this `AGENTS.md` and the relevant `README.md` sections.
-2. Inspect the current branch, working tree, and recent relevant history. Preserve the user's current changes.
+2. Verify the current branch is `main`, inspect the working tree and recent relevant history, and preserve the user's current changes. Do not create or switch branches.
 3. Search for the feature's entry points, definitions, imports, call sites, routes, models, serializers, frontend consumers, and tests.
 4. Trace the request from the initiating UI/API/runtime entry point through all affected layers to its storage or external-service boundary and back.
 5. Inspect adjacent error handling, concurrency, retries, cancellation, cleanup, resource ownership, and security checks. These are common sources of regressions.
@@ -47,7 +48,8 @@ For every non-trivial task, use this workflow:
 2. Run the most relevant tests, lint checks, type checks, syntax checks, and/or builds that are practical.
 3. Check that no secrets, generated files, caches, local configuration, build outputs, or unrelated edits were included.
 4. Update this `AGENTS.md` in the same task as required by **Section 10**.
-5. Summarize the implementation, relevant files, validation performed, and anything not verified.
+5. Verify the branch is still `main`, commit the intended changes on `main`, and push directly to `origin main` when the user has requested a push. Never create another branch or force-push. If pushing is blocked, stop and report it rather than changing the workflow.
+6. Summarize the implementation, relevant files, validation performed, and anything not verified.
 
 ## 3. Product and architecture overview
 
@@ -256,7 +258,7 @@ The root `build.sh` is not a harmless compile shortcut:
 
 Normal invocations preserve reusable build files and caches: do not add `gradle clean`, remove release directories, clear PyInstaller work/dist directories, delete SDK binary versions, or prune unrelated GitHub release attachments. Desktop executables are reused when source, frontend (for LOCAL), toolchain, and installed-package fingerprints match. Tool archives are reused when already cached; dependency managers update existing environments in place. Desktop executables, frontend outputs, and Android APKs use input fingerprints or Gradle's up-to-date checks to skip unchanged work. Android versionCode advances only when APK inputs change. Do not add destructive cleanup of build/cache paths unless the user explicitly requests a clean rebuild.
 
-These modes can access external services, install missing tools, deploy, update named GitHub release assets, or publish credential-bearing APKs. Run only the mode explicitly required by the user. Prefer isolated lint/syntax/unit checks for ordinary code changes.
+These modes can access external services, install missing tools, deploy, update named GitHub release assets, or publish credential-bearing APKs. Run only the mode explicitly required by the user. Prefer isolated lint/syntax checks for ordinary code changes.
 
 ## 10. Documentation is part of every implementation
 
