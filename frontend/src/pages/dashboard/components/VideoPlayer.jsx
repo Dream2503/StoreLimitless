@@ -2,6 +2,7 @@ import {useModalBack} from "../../../useModalBack.js";
 import {storedDuration} from "./previewMetadata.js";
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
+import {loadMovi, createMoviTransport} from "./moviVideoEngine.js";
 import {getToken} from "../utils.js";
 import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, fullscreenTopEdge, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
 import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
@@ -319,8 +320,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
 
     // Desktop browsers use Shaka's experimental Matroska path for MKV files.
-    // It keeps the original stream, exposes selectable browser-compatible tracks,
-    // and retains source tracks as disabled entries when the browser cannot decode them.
+    // It keeps original Matroska streams available to browsers that cannot play them natively.
     useEffect(() => {
         if (!useBrowserShaka || !active || !streamUrl) return undefined;
 
@@ -450,8 +450,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         nativeBridge.setNativeVideoPlaybackRate?.(playbackRate);
     });
 
-    // The Android Media3 engine supplies video frames and the timeline. React
-    // remains responsible for the visible player controls and track menus.
+    // Android Media3 supplies native video frames and the playback timeline.
     useEffect(() => {
         if (!isNativeMedia3 || !active || !streamUrl) return undefined;
 
@@ -1009,8 +1008,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(state === "buffering" || state === "seeking" || state === "loading");
             if (lastPlaying && !nowPlaying) savePlayback(state === "ended", true);
             lastPlaying = nowPlaying;
-            if (key !== trackKey) {
-            }
         };
         void (async () => {
             try {
