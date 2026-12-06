@@ -278,7 +278,7 @@ internal object EmbeddedPythonRuntime {
 
         if (backendChanged) {
             // These directories contain generated Python state and temporary
-            // data, not user files, transfer records, or SQLite job/session state.
+            // data, not user files or transfer records. Android operational job/session state is process-local.
             listOf(".cache", ".tmp", ".home").forEach { name ->
                 val directory = File(transferDirectory, name)
                 if (directory.exists()) {
