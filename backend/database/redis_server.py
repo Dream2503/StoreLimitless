@@ -191,7 +191,7 @@ class Redis:
 
     @staticmethod
     def is_transient_error(error: BaseException) -> bool:
-        # Android uses SQLite instead of redis-py. Do not add a dependency there.
+        # Android uses the in-memory adapter instead of redis-py. Do not add a dependency there.
         try:
             from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, AuthenticationError, AuthorizationError
         except ImportError:
@@ -439,15 +439,6 @@ class Redis:
         """Return API-ready tree records without constructing every Pydantic model or decoding file links."""
 
         await cls.ensure_metadata(username)
-        # Android can project the listing fields directly from SQLite JSON1.
-        # This avoids reading/parsing every file's potentially large links array
-        # merely to display names, sizes, timestamps, and chunk counts.
-        sqlite_tree_reader = getattr(cls.redis, "get_cached_tree_records", None)
-        if callable(sqlite_tree_reader):
-            records = await sqlite_tree_reader(username)
-            if records is not None:
-                return records
-
         directory_key = f"user:{username}:directories"
         file_key = f"user:{username}:files"
         names = (directory_key, file_key)
@@ -718,8 +709,8 @@ class Redis:
 
                 replace_hashes = getattr(cls.redis, "replace_hashes", None)
                 if callable(replace_hashes):
-                    # SQLite can replace all three account metadata hashes in one
-                    # transaction instead of issuing thousands of individual writes.
+                    # An optimized adapter can replace all three account metadata hashes in one
+                    # operation instead of issuing thousands of individual writes.
                     await replace_hashes({
                         key: user_mapping,
                         f"{key}:directories": directory_mapping,
