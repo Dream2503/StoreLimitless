@@ -13,15 +13,10 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackGroup
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -32,12 +27,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
-import androidx.media3.ui.SubtitleView
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -60,19 +52,10 @@ internal class NativeMedia3Controller(
     private val contentRoot: FrameLayout,
     private val webView: android.webkit.WebView,
 ) {
-    private data class TrackChoice(
-        val type: Int,
-        val groupIndex: Int,
-        val trackIndex: Int,
-        val trackGroup: TrackGroup,
-        val supported: Boolean,
-    )
-
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var surfaceContainer: FrameLayout? = null
     private var textureView: TextureView? = null
-    private var subtitleView: SubtitleView? = null
     private var videoAspectRatio = 0f
     private var activeUrl: String? = null
     private var savedSystemUiVisibility: Int? = null
@@ -85,7 +68,6 @@ internal class NativeMedia3Controller(
     private var loudnessEnhancerAttemptedSessionId = 0
     private var activeAudioSessionId = 0
     private var playbackRate = 1f
-    private val trackChoices = mutableMapOf<String, TrackChoice>()
 
     private val stateTicker = object : Runnable {
         override fun run() {
@@ -109,7 +91,6 @@ internal class NativeMedia3Controller(
                 current?.seekTo(startMs)
                 current?.play()
                 current?.let {
-                    publishTracks(it.currentTracks)
                     dispatchEvent(EVENT_STATE, buildState(it))
                 }
                 updateSurfaceVisibility(true)
@@ -241,29 +222,6 @@ internal class NativeMedia3Controller(
                 exo.volume = if (muted) 0f else min(baseVolume, 1f)
                 exo.setPlaybackSpeed(playbackRate)
                 exo.addListener(object : Player.Listener {
-                    override fun onTracksChanged(tracks: Tracks) {
-                        if (!tracksDiscoveryReported && tracks.groups.isNotEmpty()) {
-                            tracksDiscoveryReported = true
-                            val elapsedMs = SystemClock.elapsedRealtime() - playbackStartedAtMs
-                            val audioTrackCount = tracks.groups
-                                .filter { it.type == C.TRACK_TYPE_AUDIO }
-                                .sumOf { it.length }
-                            val subtitleTrackCount = tracks.groups
-                                .filter { it.type == C.TRACK_TYPE_TEXT }
-                                .sumOf { it.length }
-                            Log.i(
-                                TAG,
-                                "STREAM_METRIC event=tracks_discovered playbackId=" + playbackSessionId +
-                                    " groups=" + tracks.groups.size +
-                                    " audioTracks=" + audioTrackCount +
-                                    " subtitleTracks=" + subtitleTrackCount +
-                                    " elapsedMs=" + elapsedMs,
-                            )
-                        }
-                        publishTracks(tracks)
-                        dispatchEvent(EVENT_STATE, buildState(exo))
-                    }
-
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         val now = SystemClock.elapsedRealtime()
                         val elapsedMs = now - playbackStartedAtMs
@@ -344,27 +302,6 @@ internal class NativeMedia3Controller(
                             updateVideoSurfaceLayout()
                             dispatchEvent(EVENT_STATE, buildState(exo))
                         }
-                    }
-
-                    override fun onCues(cueGroup: CueGroup) {
-                        // PGS and VobSub are bitmap subtitle formats. The React
-                        // caption overlay only accepts text, so render bitmap cues
-                        // natively over the TextureView using Media3's SubtitleView.
-                        val bitmapCues = cueGroup.cues.filter { it.bitmap != null }
-                        subtitleView?.setCues(bitmapCues)
-                        if (bitmapCues.isNotEmpty()) {
-                            Log.d(TAG, "Rendering ${bitmapCues.size} bitmap subtitle cue(s)")
-                        }
-
-                        // Preserve the existing StoreLimitless caption styling for
-                        // text cues. Do not send bitmap cues to React as empty text.
-                        val captions = JSONArray()
-                        cueGroup.cues.forEach { cue ->
-                            if (cue.bitmap != null) return@forEach
-                            val text = cue.text?.toString()?.trim().orEmpty()
-                            if (text.isNotEmpty()) captions.put(text)
-                        }
-                        dispatchEvent(EVENT_CAPTIONS, JSONObject().put("lines", captions).toString())
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -597,7 +534,6 @@ internal class NativeMedia3Controller(
             contentHeight,
             Gravity.CENTER,
         )
-        subtitleView?.layoutParams = FrameLayout.LayoutParams(
             contentWidth,
             contentHeight,
             Gravity.CENTER,
@@ -611,41 +547,6 @@ internal class NativeMedia3Controller(
         if (!isFullscreen) return false
         setFullscreenInternal(false)
         return true
-    }
-
-    fun selectTrack(typeName: String, groupIndex: Int, trackIndex: Int) = onMain {
-        val current = player ?: return@onMain
-        val type = trackType(typeName) ?: return@onMain
-
-        if (typeName == "text" && groupIndex < 0) {
-            subtitleView?.setCues(emptyList())
-            current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
-                .clearOverridesOfType(type)
-                .setTrackTypeDisabled(type, true)
-                .build()
-            return@onMain
-        }
-
-        val choice = trackChoices["$groupIndex:$trackIndex"]
-        if (choice == null || choice.type != type) return@onMain
-        if (!choice.supported) {
-            dispatchEvent(
-                EVENT_ERROR,
-                JSONObject().put("message", "This track is present in the file, but this device does not support its codec.").toString(),
-            )
-            return@onMain
-        }
-
-        if (type == C.TRACK_TYPE_TEXT) {
-            // Clear the previous bitmap cue immediately while the newly selected
-            // subtitle track seeks to its next cue boundary.
-            subtitleView?.setCues(emptyList())
-        }
-        current.trackSelectionParameters = current.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(type)
-            .setTrackTypeDisabled(type, false)
-            .addOverride(TrackSelectionOverride(choice.trackGroup, listOf(choice.trackIndex)))
-            .build()
     }
 
     fun release() {
@@ -671,18 +572,6 @@ internal class NativeMedia3Controller(
             isClickable = false
             isFocusable = false
         }
-        val captions = SubtitleView(activity).apply {
-            // Bitmap formats such as PGS must be rendered by a native subtitle
-            // view. Keep the view transparent and non-interactive so the React
-            // player controls remain the only visible controls.
-            setApplyEmbeddedStyles(true)
-            setApplyEmbeddedFontSizes(true)
-            setUserDefaultTextSize()
-            setBottomPaddingFraction(SUBTITLE_BOTTOM_PADDING_FRACTION)
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
         val container = FrameLayout(activity).apply {
             // Keep the complete React player rectangle opaque black. The video
             // and native bitmap subtitle surfaces are separately fitted/centered
@@ -703,22 +592,10 @@ internal class NativeMedia3Controller(
                     Gravity.CENTER,
                 ),
             )
-            // Add captions after the TextureView so bitmap cues draw above
-            // video frames, while the transparent WebView keeps StoreLimitless'
-            // existing React controls on top.
-            addView(
-                captions,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    Gravity.CENTER,
-                ),
-            )
             visibility = android.view.View.GONE
         }
 
         textureView = texture
-        subtitleView = captions
         surfaceContainer = container
         contentRoot.addView(
             container,
@@ -751,118 +628,18 @@ internal class NativeMedia3Controller(
         }
         player = null
         setKeepScreenOn(false)
-        trackChoices.clear()
-        subtitleView?.setCues(emptyList())
-        dispatchEvent(EVENT_TRACKS, JSONObject()
-            .put("audio", JSONArray())
-            .put("video", JSONArray())
-            .put("text", JSONArray())
             .toString())
-        dispatchEvent(EVENT_CAPTIONS, JSONObject().put("lines", JSONArray()).toString())
 
         if (!keepSurface) {
             surfaceContainer?.let(contentRoot::removeView)
             surfaceContainer = null
             textureView = null
-            subtitleView = null
             videoAspectRatio = 0f
         } else {
             videoAspectRatio = 0f
             updateVideoSurfaceLayout()
             updateSurfaceVisibility(false)
         }
-    }
-
-    private fun publishTracks(tracks: Tracks) {
-        trackChoices.clear()
-        val result = JSONObject()
-        listOf(
-            "audio" to C.TRACK_TYPE_AUDIO,
-            "video" to C.TRACK_TYPE_VIDEO,
-            "text" to C.TRACK_TYPE_TEXT,
-        ).forEach { (name, type) ->
-            val entries = JSONArray()
-            tracks.groups.forEachIndexed { groupIndex, group ->
-                if (group.type != type) return@forEachIndexed
-                for (trackIndex in 0 until group.length) {
-                    val format = group.getTrackFormat(trackIndex)
-                    val supported = group.isTrackSupported(trackIndex)
-                    val selected = group.isTrackSelected(trackIndex)
-                    val id = "$groupIndex:$trackIndex"
-                    trackChoices[id] = TrackChoice(
-                        type,
-                        groupIndex,
-                        trackIndex,
-                        group.mediaTrackGroup,
-                        supported,
-                    )
-                    entries.put(
-                        JSONObject()
-                            .put("id", id)
-                            .put("groupIndex", groupIndex)
-                            .put("trackIndex", trackIndex)
-                            .put("label", describeTrack(format, trackIndex))
-                            .put("language", languageName(format.language))
-                            .put("codec", format.codecs ?: format.sampleMimeType.orEmpty())
-                            .put("supported", supported)
-                            .put("selected", selected)
-                            .put("channels", format.channelCount)
-                            .put("width", format.width)
-                            .put("height", format.height)
-                    )
-                    Log.i(
-                        TAG,
-                        "Track discovered type=$name group=$groupIndex index=$trackIndex " +
-                            "language=${format.language} label=${format.label} " +
-                            "codec=${format.codecs ?: format.sampleMimeType} supported=$supported selected=$selected",
-                    )
-                }
-            }
-            result.put(name, entries)
-        }
-        dispatchEvent(EVENT_TRACKS, result.toString())
-    }
-
-    private fun describeTrack(format: Format, index: Int): String {
-        val language = languageName(format.language)
-        val label = format.label?.takeIf { it.isNotBlank() && !it.equals("und", true) }
-        val codec = (format.codecs ?: format.sampleMimeType)?.substringBefore('.')?.uppercase()
-        val channels = format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }
-        val resolution = if (format.width > 0 && format.height > 0) "${format.width}×${format.height}" else null
-        return listOfNotNull(label, language.takeUnless { it == "Unknown" || it == label }, channels, resolution, codec)
-            .distinct()
-            .joinToString(" · ")
-            .ifBlank { "Track ${index + 1}" }
-    }
-
-    private fun languageName(value: String?): String {
-        val language = value?.trim()?.lowercase().orEmpty()
-        return when (language) {
-            "", "und", "unknown" -> "Unknown"
-            "en", "eng" -> "English"
-            "hi", "hin" -> "Hindi"
-            "ja", "jpn" -> "Japanese"
-            "ko", "kor" -> "Korean"
-            "zh", "zho", "chi" -> "Chinese"
-            "fr", "fra", "fre" -> "French"
-            "de", "deu", "ger" -> "German"
-            "es", "spa" -> "Spanish"
-            "pt", "por" -> "Portuguese"
-            "it", "ita" -> "Italian"
-            "ru", "rus" -> "Russian"
-            else -> Locale.forLanguageTag(language).getDisplayLanguage(Locale.getDefault())
-                .takeIf { it.isNotBlank() }
-                ?.replaceFirstChar { char -> if (char.isLowerCase()) char.titlecase(Locale.getDefault()) else char.toString() }
-                ?: value?.takeIf { it.isNotBlank() }
-                ?: "Unknown"
-        }
-    }
-
-    private fun trackType(value: String): Int? = when (value.lowercase()) {
-        "audio" -> C.TRACK_TYPE_AUDIO
-        "video" -> C.TRACK_TYPE_VIDEO
-        "text", "subtitle", "subtitles" -> C.TRACK_TYPE_TEXT
-        else -> null
     }
 
     private fun buildState(current: ExoPlayer): String {
@@ -945,11 +722,8 @@ internal class NativeMedia3Controller(
         // since disabling it makes some MKV files unseekable when cues follow a cluster.
         private const val DISABLE_MKV_CUE_SEEK_FOR_DIAGNOSTICS = false
         private const val EVENT_STATE = "storelimitless:native-video-state"
-        private const val EVENT_TRACKS = "storelimitless:native-video-tracks"
-        private const val EVENT_CAPTIONS = "storelimitless:native-video-captions"
         private const val EVENT_ERROR = "storelimitless:native-video-error"
         // Match the browser WebVTT and React caption overlays: 10% from video bottom.
-        private const val SUBTITLE_BOTTOM_PADDING_FRACTION = 0.10f
         private const val STATE_INTERVAL_MS = 250L
     }
 }
