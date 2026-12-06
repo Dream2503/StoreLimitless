@@ -76,7 +76,7 @@ The application provides these user-facing capabilities:
 - Browse a user's virtual home directory and nested folders. The dashboard loads the directory tree into an account-scoped in-memory cache, so
   navigating between folders does not require a fresh request for every directory.
 - Refresh the complete file/folder tree from PostgreSQL using the refresh icon beside the clipboard and theme controls. A browser reload or Android
-  pull-to-refresh clears only the JavaScript memory cache and reloads the existing backend Redis/SQLite metadata cache.
+  pull-to-refresh clears only the JavaScript memory cache and reloads the existing backend metadata cache (Redis on desktop/cloud, process memory on Android).
 - Calculate recursive folder sizes and show total size in the item-details dialog.
 - Upload multiple local files from the browser, including folders with nested directories. Dropped/selected folder paths are recreated under the
   chosen destination.
@@ -746,8 +746,7 @@ recorded file size.
 ### PostgreSQL and Redis roles
 
 PostgreSQL is the durable source of account, directory, and file metadata. Redis stores frequently accessed model data and operational upload state,
-including progress, chunk sessions, per-job ownership metadata, and the username-indexed upload-job registry used by the cross-device tray. Do not
-treat Redis cache/state as a substitute for database backups; if the Redis deployment is ephemeral, tray metadata can be lost on reset.
+including progress, chunk sessions, per-job ownership metadata, and the username-indexed upload-job registry used by the cross-device tray. Android's embedded runtime uses a process-local compatible store instead: account/file metadata can be rebuilt from PostgreSQL after restart, but active upload progress, sessions, locks, and tray history do not survive stopping the Android-local backend. Do not treat cache/state as a substitute for database backups; if the Redis deployment is ephemeral, tray metadata can be lost on reset.
 
 ---
 
@@ -875,29 +874,28 @@ scoped
 to the current account token.
 
 - **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend reads directory/file metadata from the account's
-  existing Redis cache, or SQLite-backed Redis facade on Android. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
+  existing Redis cache, or the Android process-local Redis-compatible cache. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
   do not rebuild a warm cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
   `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
 - **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
   active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
-- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by `SQLiteRedisClient`. Full-cache
+- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by a process-local in-memory adapter. Full-cache
   rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
-  upload batches, job progress, transfer sessions, and unrelated Redis/SQLite keys. If the account cache is missing, a valid PostgreSQL-backed device
+  upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
   session authorizes a single-flight metadata recovery without asking for credentials again.
 - **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
   request.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
-  directory from Redis/SQLite after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
+  directory from Redis or the Android in-memory cache after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
   values contribute zero. The value is exposed as `total_size_bytes` for the details dialog.
 
-The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads still use Redis/SQLite.
+The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads use Redis on desktop/cloud and process memory on Android.
 
 The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
-polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis/SQLite store rebuildable metadata caches and transient
-coordination/job state.
+polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis on desktop/cloud and process memory on Android store rebuildable metadata caches and transient coordination/job state.
 
 File listings store `total_parts` without transferring the `links` JSONB arrays.
 Content operations resolve owned files and load their ordered chunk references on
@@ -941,8 +939,7 @@ unaffected.
 Logout deletes only the presented device's token hash and never changes the
 account UUID or other devices' credentials. Explicit frontend logout confirms
 server-side revocation before clearing browser/native storage. PostgreSQL
-unavailability returns 503 rather than invalidating a login. Redis/SQLite is
-a metadata cache, not authentication authority: an authorized missing-cache
+unavailability returns 503 rather than invalidating a login. Redis on desktop/cloud and Android's in-memory store are metadata caches, not authentication authorities: an authorized missing-cache
 request rebuilds the account cache once, while ordinary warm-cache reads
 remain unchanged. The schema migration is additive and runs at startup; old
 Redis-only tokens cannot be reconstructed, so existing clients must sign in
@@ -1508,7 +1505,7 @@ application process:
 |---|---|
 | React frontend (served from bundled Vite build) | `http://127.0.0.1:5173` |
 | FastAPI backend | `http://127.0.0.1:8000` |
-| Redis-compatible cache and job state | App-private SQLite database |
+| Redis-compatible cache and job state | Process-local in-memory store |
 
 The WebView opens the local frontend at port 5173. The frontend's runtime
 `/config.js` endpoint points its API calls to port 8000, matching the desktop
@@ -1518,7 +1515,7 @@ Android does not run the desktop process manager in `core/main.py`. That
 process manager starts desktop Vite, a Redis server, Cloudflare Tunnel,
 and other operating-system processes which are not part of the Android app.
 Instead, `mobile_runtime.py` starts the API and bundled static frontend
-directly on loopback, initializes the SQLite state adapter, and keeps their
+directly on loopback, initializes the in-memory state adapter, and keeps their
 lifecycle in the Android app process.
 
 ### Android startup configuration
@@ -1554,14 +1551,14 @@ changes that touch that file.
   on Android. The same PostgreSQL schema initialization and migration script
   runs on first boot and subsequent app starts. Windows/Linux continue using
   the existing `psycopg_pool` path.
-- The existing Redis facade uses `SQLiteRedisClient` on Android. The desktop
+- The existing Redis facade uses `MemoryRedisClient` on Android. The desktop
   Redis server and redis-py client remain unchanged.
 - A dashboard reload or Android pull-to-refresh calls the authenticated
-  `GET /auth/tree` endpoint and reads the existing SQLite-backed metadata cache.
+  `GET /auth/tree` endpoint and reads the existing process-local metadata cache.
   The refresh icon beside the clipboard/theme controls explicitly calls
   `GET /auth/tree?refresh=true` to rebuild the signed-in account's directory
   and file hashes from PostgreSQL. A successful login performs the same rebuild.
-  Upload jobs, progress, sessions, and unrelated SQLite state are preserved.
+  Account metadata is rebuilt from PostgreSQL after an Android runtime restart. Upload jobs, progress, locks, and transfer sessions are volatile and are not restored from a local database when the embedded server stops.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
 - The native Media3 video surface is fitted to the React player bounds with
@@ -1856,7 +1853,7 @@ python -m backend.database.recovery verify ~/private-storelimitless-backups/2026
 python -m backend.database.recovery restore ~/private-storelimitless-backups/2026-12-04 --confirm-empty-target
 ````
 
-The archive retains IDs, schema, sequences, file chunk references and library history; session rows are excluded. The restore refuses a populated destination and never drops data. Checksum verification detects accidental archive corruption, not malicious replacement. Keep backups confidential (password hashes and storage metadata are sensitive). Restore only trusted archives. Use a dedicated offline database, then review owner grants/RLS, start a separate backend with a fresh Redis/SQLite cache, sign in again, and download representative files to compare their hashes with originals. Do not switch the production database until those checks pass. A metadata archive is not a backup of Discord payload bytes. Live restore testing has not yet been completed.
+The archive retains IDs, schema, sequences, file chunk references and library history; session rows are excluded. The restore refuses a populated destination and never drops data. Checksum verification detects accidental archive corruption, not malicious replacement. Keep backups confidential (password hashes and storage metadata are sensitive). Restore only trusted archives. Use a dedicated offline database, then review owner grants/RLS, start a separate backend with a fresh Redis or Android in-memory cache, sign in again, and download representative files to compare their hashes with originals. Do not switch the production database until those checks pass. A metadata archive is not a backup of Discord payload bytes. Live restore testing has not yet been completed.
 
 ### Legacy database CSV utility
 
@@ -1928,7 +1925,7 @@ This project should be treated as a self-hosted application that requires securi
 
 - Use the refresh icon beside the clipboard and theme controls to rebuild the account's directory/file metadata cache from PostgreSQL through
   `GET /auth/tree?refresh=true`.
-- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from Redis/SQLite; it does not query
+- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from the process cache (Android) or Redis (desktop/cloud); it does not query
   PostgreSQL for a new directory snapshot.
 - If the local metadata cache is unavailable, use the explicit refresh icon or sign out and sign in again.
 - If a completed upload is missing, check its tray/status and server logs; successful jobs normally refresh their destination directory automatically.
@@ -2038,7 +2035,7 @@ At minimum, test the affected workflow through the same path a user uses:
 10. Restart the server and repeat a read to confirm that storage reconstruction does not depend on the disposable cache.
 11. Verify `/` opens the public landing page, `/login` and `/signup` open the corresponding auth modes, and nested `/home/...` routes still work.
 12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify that successful login rebuilds the directory/file
-    cache, an ordinary uncached tree read uses Redis/SQLite without querying the directory/file tables, and the explicit toolbar refresh invokes
+    cache, an ordinary uncached tree read uses Redis (desktop/cloud) or Android memory without querying the directory/file tables, and the explicit toolbar refresh invokes
     `GET /auth/tree?refresh=true` to rebuild the cache. Confirm that hard reload and Android pull-to-refresh use `GET /auth/tree` without the refresh
     parameter. Verify the response includes active/trashed directories and files plus `storage_used_bytes`, is account-scoped, and omits `links`.
     Also verify that local mutations refresh only the affected directory through `GET /auth/directory`.
