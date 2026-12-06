@@ -113,12 +113,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const lastViewContextRef = useRef(null);
     if (viewRouteMatch) {
         lastViewContextRef.current = {
-            routeId: decodeURIComponent(viewRouteMatch[1]),
+            routeId: decodeURIComponent(viewRouteMatch[1] || viewRouteMatch[2]),
             search: location.search,
         };
     }
     const routeId = viewRouteMatch
-        ? decodeURIComponent(viewRouteMatch[1])
+        ? decodeURIComponent(viewRouteMatch[1] || viewRouteMatch[2])
         : lastViewContextRef.current?.routeId ?? null;
     const searchParams = new URLSearchParams(
         viewRouteMatch ? location.search : lastViewContextRef.current?.search || "",
