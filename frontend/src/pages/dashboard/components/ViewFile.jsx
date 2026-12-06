@@ -109,7 +109,7 @@ async function copyTextToClipboard(value) {
  */
 export default function ViewFile({active = true, onVideoFullscreenChange} = {}) {
     const location = useLocation();
-    const viewRouteMatch = location.pathname.match(/^\/(?:view|s)\/([^/]+)\/?$/);
+    const viewRouteMatch = location.pathname.match(/^\/(?:view\/(\d+)|s\/([^/]+))\/?$/);
     const lastViewContextRef = useRef(null);
     if (viewRouteMatch) {
         lastViewContextRef.current = {
@@ -124,10 +124,9 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         viewRouteMatch ? location.search : lastViewContextRef.current?.search || "",
     );
     const navigate = useNavigate();
-    const isNumericFileId = /^\d+$/.test(String(routeId || ""));
-    const fileId = isNumericFileId ? routeId : null;
-    // Keep legacy query-token links and support signed /view/{token} plus compact /s/{share_id} links.
-    const publicToken = searchParams.get("public_token") || (!isNumericFileId ? routeId : null);
+    const isPublicShareRoute = location.pathname.startsWith("/s/");
+    const fileId = !isPublicShareRoute && /^\d+$/.test(String(routeId || "")) ? routeId : null;
+    const publicToken = isPublicShareRoute ? routeId : null;
 
     // File navigation is supplied only when an authenticated dashboard file
     // was opened from a folder. Public share routes deliberately never receive
