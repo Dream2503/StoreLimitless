@@ -283,7 +283,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
-- **2026-12-07:** Consolidate library activity into `public.files`: transactionally backfill favorites, comma-separated tags as ordered JSONB arrays, recent-open timestamps, and video position/duration into `resume_state`, then drop `file_activity`. Library queries and updates now use the file row; multi-value tags normalize to JSONB arrays, and resetting progress clears both `resume_state` and `last_opened`. `last_opened` remains available for the Recent view. Backup ID compaction now preserves only `file_links` as the file foreign-key reference. Production database migration and API validation pending.
+- **2026-12-07:** Consolidate library activity into `public.files`: transactionally backfill favorites, comma-separated tags as ordered JSONB arrays, recent-open timestamps, and video position/duration into `resume_state`, then drop `file_activity`. Library queries and updates now use the file row; multi-value tags normalize to JSONB arrays, and resetting progress clears both `resume_state` and `last_opened`. `last_opened` remains available for the Recent view. Backup ID compaction now preserves only `file_links` as the file foreign-key reference. Redis and Android's SQLite JSON1 tree projection carry the activity fields; legacy cache records are rebuilt once. Dashboard file rows show progress for supported viewers with a reset action. Production database migration and browser/Android validation pending.
 
 
 - **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.

@@ -10,7 +10,7 @@ from core.utils.env import DATABASE_URL
 
 UserDict: TypeAlias = dict[str, str | datetime]
 DirectoryDict: TypeAlias = dict[str, int | str | datetime | None]
-FileDict: TypeAlias = dict[str, int | str | datetime | None]
+FileDict: TypeAlias = dict[str, object]
 
 if IS_ANDROID:
     from backend.database.pg8000_adapter import AndroidPostgresPool
