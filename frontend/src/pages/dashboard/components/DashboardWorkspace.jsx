@@ -17,10 +17,10 @@ function fileProgressPercent(file) {
     }
     if (state.kind === "pdf" && Number(state.page_count) > 0) return bounded(100 * Number(state.page || 1) / Number(state.page_count));
     if (state.kind === "office" && state.unit === "slide" && Number(state.slide_count) > 0) {
-        return bounded(100 * (Number(state.slide || 1) - 1 + (Number(state.offset) || 0)) / Number(state.slide_count));
+        return bounded(100 * (Number(state.slide || 1) - 1 + (Number(state.offset) || 0)) / Math.max(1, Number(state.slide_count) - 1));
     }
     if (state.kind === "office" && state.unit === "document") return bounded(100 * Number(state.scroll_ratio || 0));
-    if (state.kind === "text" && Number(state.line_count) > 0) return bounded(100 * Number(state.line || 1) / Number(state.line_count));
+    if (state.kind === "text" && Number(state.line_count) > 1) return bounded(100 * (Number(state.line || 1) - 1) / (Number(state.line_count) - 1));
     if (state.kind === "markdown") return bounded(100 * Number(state.scroll_ratio || 0));
     return null;
 }
@@ -393,6 +393,7 @@ export default function DashboardWorkspace(props) {
 
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
+                                const progressPercent = fileProgressPercent(file);
                                 const totalPartsValue = file.total_parts
                                     ?? file.totalParts
                                     ?? file.part_count
@@ -461,15 +462,16 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                                 {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
+                                                {progressPercent !== null && <><span className="text-[#3ecf8e]">{Math.round(progressPercent)}% read</span><button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}} aria-label={`Reset progress for ${file.name}`} title="Reset progress" className="text-[#7f9a89] hover:text-[#3ecf8e]"><span className="material-symbols-outlined text-[14px]" aria-hidden="true">restart_alt</span></button></>}
                                             </p>
                                         </div>
                                     </div>
 
                                     {/* Reading progress, shown only after a viewer has saved a position. */}
                                     <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
-                                        {fileProgressPercent(file) !== null && <>
-                                            <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/10" title={`Reading progress ${Math.round(fileProgressPercent(file))}%`}>
-                                                <span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: fileProgressPercent(file) + "%"}}/>
+                                        {progressPercent !== null && <>
+                                            <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/10" title={`Reading progress ${Math.round(progressPercent)}%`}>
+                                                <span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: progressPercent + "%"}}/>
                                             </div>
                                             <button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}}
                                                 className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#7f9a89] hover:bg-white/10 hover:text-[#3ecf8e]"
