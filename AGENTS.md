@@ -147,7 +147,7 @@ When investigating a feature, use repository-wide search to find all references 
 - **Directory/file metadata cache policy:** User.get() and warm tree/directory reads remain cache-only. Explicit password login or GET /auth/tree?refresh=true rebuilds the account cache; additionally, after successful durable device-session authorization, a missing account cache is rebuilt through single-flight recovery so restarts do not require a login. Never recover metadata for an unauthenticated request. Ordinary navigation, reload, and upload completion must not rebuild a warm cache.
 - Keep upload job/session state consistent across creation, progress updates, completion, failure, cancellation, and cleanup.
 - LOCAL desktop and Android sidebar cache-clear actions may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear `redis.sqlite3`, its WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action.
-- The clipboard backend document remains authoritative. Website and Android WebView clients maintain an account-scoped persistent IndexedDB snapshot, sync it after login and after the explicit PostgreSQL force-refresh action, and update it after clipboard mutations.
+- The clipboard backend document remains authoritative. It supports legacy text/image/file records and composite `entry` records with an optional title, text content, and up to 20 attachments. Each attachment is independently validated and must be strictly smaller than 10 MB; do not apply an aggregate 10 MB limit. `POST /auth/clipboard` creates entries and `PUT /auth/clipboard/{item_id}` replaces an entry while preserving its ID and creation timestamp. Keep legacy records readable. Website and Android WebView clients maintain an account-scoped persistent IndexedDB snapshot, sync it after login and after the explicit PostgreSQL force-refresh action, and update it after clipboard mutations.
 - When changing a serialized structure, account for old values that may remain in Redis until expiry or are read by another running version.
 
 ### Uploads, downloads, and streaming
@@ -282,6 +282,9 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+
+- **2026-12-07:** Clipboard entries support an optional title, combined text and multiple attachments, editing, and per-attachment strict-under-10-MB validation (up to 20 attachments per entry). New composite records coexist with legacy text/image/file records; edits preserve the entry ID and creation timestamp, and the account-scoped IndexedDB snapshot is updated after mutations. Frontend build and live browser/Android API validation pending.
+
 
 - **2026-12-07:** Consolidate library activity into `public.files`: transactionally backfill favorites, comma-separated tags as ordered JSONB arrays, recent-open timestamps, and video position/duration into `resume_state`, then drop `file_activity`. Library queries and updates now use the file row; multi-value tags normalize to JSONB arrays, and resetting progress clears both `resume_state` and `last_opened`. `last_opened` remains available for the Recent view. Backup ID compaction now preserves only `file_links` as the file foreign-key reference. Redis and Android's SQLite JSON1 tree projection carry the activity fields; legacy cache records are rebuilt once. Dashboard file rows show progress for supported viewers with a reset action. Production database migration and browser/Android validation pending.
 
