@@ -1,5 +1,5 @@
 import {Component, useEffect, useLayoutEffect, useRef, useState} from "react";
-import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams} from "react-router-dom";
+import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate} from "react-router-dom";
 import Auth from "./pages/Auth.jsx";
 import Landing from "./pages/Landing.jsx";
 import Guide from "./pages/Guide.jsx";
@@ -16,26 +16,6 @@ import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
 import {androidBackAction, historyIndex, previewReturnAction} from "./androidBackNavigation.js";
 import {dismissTopModal, installModalBack, syncModalBackHistory} from "./useModalBack.js";
 
-
-/**
- * Convert a stored folder path into the dashboard route format.
- * @param {string} directory
- * @returns {string}
- */
-function directoryToRoute(directory) {
-    const segments = (directory || "/home").split("/").filter(Boolean);
-    const relativeSegments = segments[0] === "home" ? segments.slice(1) : segments;
-    return `/home${relativeSegments.length ? `/${relativeSegments.map(encodeURIComponent).join("/")}` : ""}`;
-}
-
-/**
- * Redirect legacy dashboard URLs to the corresponding folder route.
- * @returns {import("react").ReactElement}
- */
-function LegacyDashboardRedirect() {
-    const [searchParams] = useSearchParams();
-    return <Navigate to={directoryToRoute(searchParams.get("directory") || "/home")} replace/>;
-}
 
 /**
  * Declare the client-side routes for authentication, browsing, uploading, and previews.
