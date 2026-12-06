@@ -63,14 +63,10 @@ function PersistentRoutePages() {
         return () => window.removeEventListener("storelimitless:app-link", openPendingLink);
     }, [navigate]);
     const isDashboardRoute = location.pathname === "/home" || location.pathname.startsWith("/home/");
-    const viewRouteMatch = location.pathname.match(/^\/(?:view|s)\/([^/]+)\/?$/);
+    const viewRouteMatch = location.pathname.match(/^\/(?:view\/(\d+)|s\/([^/]+))\/?$/);
     const isViewRoute = Boolean(viewRouteMatch);
     const isShortShareRoute = /^\/s\/[^/]+\/?$/.test(location.pathname);
-    const isPublicViewRoute = isViewRoute && (
-        isShortShareRoute
-        || new URLSearchParams(location.search).has("public_token")
-        || !/^\d+$/.test(decodeURIComponent(viewRouteMatch[1]))
-    );
+    const isPublicViewRoute = isShortShareRoute;
     const [hasSession, setHasSession] = useState(() => Boolean(getToken()));
     const [keepDashboardMounted, setKeepDashboardMounted] = useState(() => Boolean(getToken()) && isDashboardRoute);
     // Read the token directly during render so route guards never see stale React session state.
@@ -202,7 +198,6 @@ function PersistentRoutePages() {
             <Route path="/signup" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="signup"/>}/>
             <Route path="/upload-tray" element={hasStoredSession ? <UploadTrayPage/> : <Navigate to="/" replace/>}/>
             <Route path="/clipboard" element={hasStoredSession ? <ClipboardPage/> : <Navigate to="/login" replace/>}/>
-            <Route path="/dashboard" element={<LegacyDashboardRedirect/>}/>
             <Route path="/upload" element={hasStoredSession ? <UploadPage/> : <Navigate to="/" replace/>}/>
             <Route path="/home/*" element={hasStoredSession ? null : <Navigate to="/" replace/>}/>
             <Route path="/view/:fileId" element={!hasStoredSession && !isPublicViewRoute ? <Navigate to="/" replace/> : null}/>
