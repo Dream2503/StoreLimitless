@@ -140,13 +140,13 @@ class MainActivity : Activity() {
             path.split('/').any { it == "." || it == ".." } ||
             Regex("%2f|%5c", RegexOption.IGNORE_CASE).containsMatchIn(rawPath)) return null
         val supported = path == "/" || path in setOf("/home", "/guide", "/login", "/signup",
-            "/upload", "/upload-tray", "/clipboard", "/dashboard") ||
+            "/upload", "/upload-tray", "/clipboard") ||
             path.startsWith("/home/") || path.startsWith("/guide/") ||
-            Regex("/(?:s|f|view)/[^/]+/?").matches(path)
+            (Regex("/(?:s|f)/[^/]+/?").matches(path) || Regex("/view/\\d+/?").matches(path))
         if (!supported) return null
         // The legacy CDN host serves API and raw media, not the full SPA.
         if (host == "cdn.storelimitless.workers.dev" &&
-            !Regex("/(?:s|f|view)/[^/]+/?").matches(path)) return null
+            !(Regex("/(?:s|f)/[^/]+/?").matches(path) || Regex("/view/\\d+/?").matches(path))) return null
         return rawPath + (uri.rawQuery?.let { "?$it" } ?: "") +
             (uri.rawFragment?.let { "#$it" } ?: "")
     }
@@ -1381,18 +1381,7 @@ class MainActivity : Activity() {
             }
             return
         }
-        fallbackWebViewBack()
-    }
-
-    // Compatibility with an older frontend or a document still bootstrapping.
-    private fun fallbackWebViewBack() {
-        if (::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            leaveAppFromBack()
-        }
-    }
-
+        leaveAppFromBack()
     private fun leaveAppFromBack() {
         // Minimize for active transfers only after in-app navigation is exhausted.
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
