@@ -14,8 +14,7 @@ export function loadMovi() {
 
 export function createMoviTransport(player, onFailure, publish) {
     let closed = false, ready = false, intendedPlaying = false, seeking = false;
-    let pendingSeek = null, selected = {};
-    let trackOperation = Promise.resolve();
+    let pendingSeek = null;
     const report = error => { if (!closed) onFailure(error); };
     const refresh = () => {
         if (closed || !ready) return;
