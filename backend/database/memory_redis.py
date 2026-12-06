@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from time import time
-from typing import Any, Mapping
+from typing import Mapping
 
 
 class LockError(RuntimeError):
