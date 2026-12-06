@@ -135,19 +135,18 @@ class Redis:
 
         from core.storage import Database
 
-        # Embedded startup explicitly selects the local adapter; also recognize
-        # Chaquopy/Android when called by another entry point. Never require the
-        # redis-py package or a running Redis server on the phone.
+        # Embedded startup explicitly selects a process-local adapter; also
+        # recognize Chaquopy/Android when called by another entry point. Never
+        # require redis-py or a running Redis server on the phone.
         if (
             android
             or platform == "android"
             or environ.get("STORELIMITLESS_ANDROID_RUNTIME", "").strip() == "1"
             or environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
         ):
-            from backend.database.sqlite_redis import SQLiteRedisClient
-            from core.config import TRANSFER_PATH
+            from backend.database.memory_redis import MemoryRedisClient
 
-            cls.redis = SQLiteRedisClient(TRANSFER_PATH / "redis.sqlite3")
+            cls.redis = MemoryRedisClient()
             try:
                 await cls.redis.initialize()
             except Exception as error:
@@ -156,11 +155,11 @@ class Redis:
                     Database,
                     "REDIS",
                     "server",
-                    f"SQLite state-store initialization failed error={type(error).__name__}: {str(error)[:250]}",
+                    f"In-memory state-store initialization failed error={type(error).__name__}: {str(error)[:250]}",
                 )
                 raise
 
-            write_log("INFO", Database, "REDIS", "server", "SQLite state store initialized for Android")
+            write_log("INFO", Database, "REDIS", "server", "In-memory state store initialized for Android")
             return
 
         import redis.asyncio
