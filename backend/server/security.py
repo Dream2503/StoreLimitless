@@ -200,8 +200,8 @@ def create_session_bound_stream_token(
     return f"{encoded_payload.decode()}.{encoded_signature.decode()}"
 
 
-def verify_public_stream_token(token: str) -> dict[str, str | int]:
-    """Verify a public stream token signature and return its decoded payload."""
+def verify_session_bound_stream_token(token: str) -> dict[str, str | int]:
+    """Verify a private stream token bound to an active login session."""
 
     try:
         encoded_payload: str
