@@ -283,6 +283,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.
+
 - **2026-12-07:** Android non-video previews keep the viewer header as an overlay instead of reserving vertical space. Tapping the document/content toggles the header without hijacking clicks on interactive controls; video playback and desktop layout retain their existing header behavior. Android device validation pending.
 
 - **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.

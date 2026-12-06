@@ -1,10 +1,12 @@
 import {useEffect, useRef, useState} from "react";
-import {useNavigate} from "react-router-dom";
+import {useLocation, useNavigate} from "react-router-dom";
 import {useTheme} from "../../../theme-context.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 
 export default function DashboardHeaderActions({active, loadingFiles, onForceRefresh}) {
     const navigate = useNavigate();
+    const location = useLocation();
+    const openClipboard = () => navigate("/clipboard", {state: {returnTo: location.pathname + location.search}});
     const {theme, toggleTheme} = useTheme();
     const [menu, setMenu] = useState("");
     const ref = useRef(null);
@@ -19,7 +21,7 @@ export default function DashboardHeaderActions({active, loadingFiles, onForceRef
     const toggle = value => setMenu(current => current === value ? "" : value);
     const compactHeader = Boolean(window.AndroidTransfers && !window.AndroidTransfers.isHostedBackend?.());
     if (compactHeader) return <div className="ml-4 flex shrink-0 items-center gap-2">
-        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={() => navigate("/clipboard")}>
+        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
         </button>
         <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50" aria-label="Refresh from PostgreSQL and sync clipboard" onClick={() => void onForceRefresh()}>
@@ -28,7 +30,7 @@ export default function DashboardHeaderActions({active, loadingFiles, onForceRef
         <ThemeToggle/>
     </div>;
     return <div ref={ref} className="relative ml-4 flex shrink-0 items-center gap-2">
-        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={() => navigate("/clipboard")}>
+        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
         </button>
         <button type="button" className="clipboard-nav-button" aria-label="More options" aria-expanded={menu === "settings"} onClick={() => toggle("settings")}>

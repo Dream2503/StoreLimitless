@@ -1,6 +1,6 @@
 import {useModalBack} from "../../../useModalBack.js";
 import {useCallback, useEffect, useRef, useState} from "react";
-import {useNavigate} from "react-router-dom";
+import {useLocation, useNavigate} from "react-router-dom";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {endAuthSession, getToken} from "../utils.js";
@@ -175,6 +175,7 @@ async function copyTextToClipboard(value) {
  */
 export default function ClipboardPage() {
     const navigate = useNavigate();
+    const location = useLocation();
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -495,7 +496,7 @@ export default function ClipboardPage() {
         />
         <header className="clipboard-topbar sticky top-0 z-40 flex min-h-14 items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
-                <button type="button" onClick={() => navigate("/home")}
+                <button type="button" onClick={() => navigate(location.state?.returnTo || "/home", {replace: true})}
                         className="clipboard-icon-button" aria-label="Back to files" title="Back to files">
                     <span className="material-symbols-outlined" aria-hidden="true">arrow_back</span>
                 </button>
