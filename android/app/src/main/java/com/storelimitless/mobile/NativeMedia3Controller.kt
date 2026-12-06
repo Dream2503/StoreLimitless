@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
  * Media3 playback engine embedded behind the existing React video player.
  *
  * React owns the visible controls and styling. This class only owns the native
- * video surface, progressive demuxing, playback state, and track selection.
+ * video surface, progressive demuxing, and playback state.
  * The Media3 controller UI is deliberately not used.
  */
 @OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -113,7 +113,6 @@ internal class NativeMedia3Controller(
             var rebufferStartedAtMs: Long? = null
             var rebufferCount = 0
             var totalRebufferMs = 0L
-            var tracksDiscoveryReported = false
 
             Log.i(
                 TAG,
@@ -569,7 +568,7 @@ internal class NativeMedia3Controller(
         }
         val container = FrameLayout(activity).apply {
             // Keep the complete React player rectangle opaque black. The video
-            // and native bitmap subtitle surfaces are separately fitted/centered
+            // The TextureView is fitted and centered inside it by updateVideoSurfaceLayout().
             // inside it by updateVideoSurfaceLayout().
             setBackgroundColor(Color.BLACK)
             clipChildren = true
