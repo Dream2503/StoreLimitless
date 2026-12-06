@@ -175,16 +175,6 @@ def resolve_public_directory_share_id(share_id: str) -> dict[str, str | int] | N
     return {"directory_id": int(row["directory_id"]), "username": str(row["username"])}
 
 
-def create_public_stream_token(file: File, username: str) -> str:
-    """Create a signed token binding a public stream to a file and owner."""
-
-    encoded_payload: bytes = urlsafe_b64encode(
-        dumps({"file_id": file.id, "username": username}, separators=(",", ":"), sort_keys=True).encode()
-    ).rstrip(b"=")
-    encoded_signature: bytes = urlsafe_b64encode(hmac.new(SECRET_KEY.encode(), encoded_payload, sha256).digest()).rstrip(b"=")
-    return f"{encoded_payload.decode()}.{encoded_signature.decode()}"
-
-
 
 def create_session_bound_stream_token(
         file: File,
@@ -232,15 +222,14 @@ def verify_public_stream_token(token: str) -> dict[str, str | int]:
             raise ValueError("Invalid username")
 
         token_type = data.get("type")
-        if token_type is not None:
-            if token_type not in {"private-stream", "private-download"}:
-                raise ValueError("Invalid stream token type")
-            expires_at = data.get("exp")
-            session_hash = data.get("session_hash")
-            if not isinstance(expires_at, int) or isinstance(expires_at, bool) or expires_at <= int(time()):
-                raise ValueError("Private stream token has expired")
-            if not isinstance(session_hash, str) or len(session_hash) != 64:
-                raise ValueError("Invalid session binding")
+        if token_type not in {"private-stream", "private-download"}:
+            raise ValueError("Invalid private stream token type")
+        expires_at = data.get("exp")
+        session_hash = data.get("session_hash")
+        if not isinstance(expires_at, int) or isinstance(expires_at, bool) or expires_at <= int(time()):
+            raise ValueError("Private stream token has expired")
+        if not isinstance(session_hash, str) or len(session_hash) != 64:
+            raise ValueError("Invalid session binding")
 
         return data
 
