@@ -622,7 +622,6 @@ internal class NativeMedia3Controller(
         }
         player = null
         setKeepScreenOn(false)
-            .toString())
 
         if (!keepSurface) {
             surfaceContainer?.let(contentRoot::removeView)
@@ -717,7 +716,6 @@ internal class NativeMedia3Controller(
         private const val DISABLE_MKV_CUE_SEEK_FOR_DIAGNOSTICS = false
         private const val EVENT_STATE = "storelimitless:native-video-state"
         private const val EVENT_ERROR = "storelimitless:native-video-error"
-        // Match the browser WebVTT and React caption overlays: 10% from video bottom.
         private const val STATE_INTERVAL_MS = 250L
     }
 }
