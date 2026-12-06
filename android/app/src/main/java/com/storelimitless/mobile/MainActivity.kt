@@ -1287,11 +1287,6 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun selectNativeVideoTrack(type: String, groupIndex: Int, trackIndex: Int) {
-            nativeMedia3Controller.selectTrack(type, groupIndex, trackIndex)
-        }
-
-        @JavascriptInterface
         fun openExternalFile(streamUrl: String, filename: String, mimeType: String, streamMedia: Boolean) {
             if (streamMedia) nativeMedia3Controller.pause()
             ExternalFileOpener.open(this@MainActivity, streamUrl, filename, mimeType, streamMedia)
@@ -1382,6 +1377,8 @@ class MainActivity : Activity() {
             return
         }
         leaveAppFromBack()
+    }
+
     private fun leaveAppFromBack() {
         // Minimize for active transfers only after in-app navigation is exhausted.
         if (MobileTransferScheduler.hasActiveTransfers(this)) {
