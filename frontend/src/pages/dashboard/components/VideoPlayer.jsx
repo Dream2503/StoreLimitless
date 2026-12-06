@@ -2,13 +2,11 @@ import {useModalBack} from "../../../useModalBack.js";
 import {storedDuration} from "./previewMetadata.js";
 import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from "react";
 import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
-import {loadMovi, moviTrackGroups, createMoviTransport} from "./moviVideoEngine.js";
 import {getToken} from "../utils.js";
 import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, fullscreenTopEdge, inlineVideoRect, interpolateVideoRect, videoSwipeProgress} from "../mobileGestures.js";
-import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {DEFAULT_VIDEO_ASPECT, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
-import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
+import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks} from "./browserVideoTracks.js";
 
 /**
  * @typedef {{name: string}} PreviewFile
@@ -48,7 +46,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const motionRef = useRef({frame: 0, rect: null, busy: false, inline: null, sequence: 0});
     const videoRef = useRef(null);
     const moviCanvasRef = useRef(null);
-    const moviSubtitleRef = useRef(null);
     const moviTransportRef = useRef(null);
     const moviPlayerRef = useRef(null);
     const [moviFailedFor, setMoviFailedFor] = useState("");
@@ -112,8 +109,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const [buffering, setBuffering] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
     const [showShortcuts, setShowShortcuts] = useState(false);
-    const [textTracks, setTextTracks] = useState([]);
-    const [nativeTracks, setNativeTracks] = useState({audio: [], video: [], text: []});
     const [browserTracks, setBrowserTracks] = useState({audio: [], video: [], text: []});
     const [browserShakaFailedFor, setBrowserShakaFailedFor] = useState("");
     const browserShakaRef = useRef(null);
@@ -122,16 +117,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const browserMatroskaFailureRef = useRef(null);
     const bufferWatchdogRef = useRef(null);
     const bufferWatchdogTimeRef = useRef(0);
-    const [trackMenuType, setTrackMenuType] = useState("");
-    useModalBack(active && Boolean(trackMenuType), () => setTrackMenuType(""), 900);
     useModalBack(active && showShortcuts, () => setShowShortcuts(false), 901);
     // Manual hiding is independent of the playback auto-hide timer and native
     // timeline updates. A different source or an error/menu remains accessible.
-    const pausedCleanView = !playing && hiddenPausedSource === streamUrl && !playbackError && !showShortcuts && !trackMenuType;
-    const [nativeCaptionLines, setNativeCaptionLines] = useState([]);
-    const [captionsOn, setCaptionsOn] = useState(false);
-    const [captionScale, setCaptionScale] = useState(1);
-    const managedSubtitleCues = useRef(new WeakSet());
+    const pausedCleanView = !playing && hiddenPausedSource === streamUrl && !playbackError && !showShortcuts;
     const [bufferedPercent, setBufferedPercent] = useState(0);
     const [hoverProgress, setHoverProgress] = useState({x: 0, time: 0, visible: false});
     const [centerFeedback, setCenterFeedback] = useState(null);
@@ -151,7 +140,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             [name, (...args) => moviTransportRef.current?.[name](...args)]));
     }, [nativeBridge, useMovi]);
     const useBrowserShaka = Boolean(!bridgePlayback && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
-    const playerTrackGroups = bridgePlayback ? nativeTracks : browserTracks;
     const nativeStateRef = useRef(null);
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
@@ -339,9 +327,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         let cancelled = false;
         let destroyController = null;
         setBrowserTracks({audio: [], video: [], text: []});
-        setTextTracks([]);
-        setCaptionsOn(false);
-        setTrackMenuType("");
 
         const initialize = async () => {
             try {
@@ -352,8 +337,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     (tracks) => {
                         if (cancelled) return;
                         setBrowserTracks(tracks);
-                        setTextTracks(tracks.text);
-                        setCaptionsOn(tracks.text.some((track) => track.selected));
                     },
                     (error) => {
                         if (cancelled) return;
@@ -393,8 +376,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                             failure.tracks = Array.isArray(tracks) ? tracks : [];
                             const inventory = mapDetectedSourceTracks(failure.tracks);
                             setBrowserTracks(inventory);
-                            setTextTracks(inventory.text);
-                            setCaptionsOn(inventory.text.some((track) => track.selected));
                             const mediaErrorCode = videoRef.current?.error?.code;
                             if (mediaErrorCode === 3 || mediaErrorCode === 4) {
                                 setPlaybackError(current => current ? describeVideoError(mediaErrorCode, {
@@ -425,7 +406,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 browserShakaReloadRef.current = null;
                 setBrowserShakaFailedFor(streamUrl);
                 setBrowserTracks({audio: [], video: [], text: []});
-                setTextTracks([]);
             }
         };
 
@@ -511,35 +491,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (typeof state.fullscreen === "boolean") setFullscreen(state.fullscreen);
             if (state.ended) setControlsVisible(true);
         };
-        const handleNativeTracks = (event) => {
-            const tracks = event.detail || {};
-            const normalized = {
-                audio: Array.isArray(tracks.audio) ? tracks.audio : [],
-                video: Array.isArray(tracks.video) ? tracks.video : [],
-                text: Array.isArray(tracks.text) ? tracks.text : [],
-            };
-            setNativeTracks(normalized);
-            setTextTracks(normalized.text);
-            setCaptionsOn(normalized.text.some((track) => track.selected));
-        };
-        const handleNativeCaptions = (event) => {
-            const lines = event.detail?.lines;
-            setNativeCaptionLines(Array.isArray(lines) ? lines.filter((line) => typeof line === "string" && line.trim()) : []);
-        };
         const handleNativeError = (event) => {
             setBuffering(false);
             setPlaybackError(String(event.detail?.message || "Native video playback failed."));
         };
 
-        setNativeTracks({audio: [], video: [], text: []});
-        setTextTracks([]);
-        setNativeCaptionLines([]);
-        setCaptionsOn(false);
-        setTrackMenuType("");
 
         window.addEventListener("storelimitless:native-video-state", handleNativeState);
-        window.addEventListener("storelimitless:native-video-tracks", handleNativeTracks);
-        window.addEventListener("storelimitless:native-video-captions", handleNativeCaptions);
         window.addEventListener("storelimitless:native-video-error", handleNativeError);
         nativeStateRef.current = null;
         if (typeof nativeBridge.openNativeVideoAt === "function") {
@@ -551,8 +509,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
         return () => {
             window.removeEventListener("storelimitless:native-video-state", handleNativeState);
-            window.removeEventListener("storelimitless:native-video-tracks", handleNativeTracks);
-            window.removeEventListener("storelimitless:native-video-captions", handleNativeCaptions);
             window.removeEventListener("storelimitless:native-video-error", handleNativeError);
             nativeStateRef.current = null;
             nativeBridge.closeNativeVideo?.();
@@ -654,14 +610,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const toggleSurfaceControls = useCallback(() => {
         const paused = bridgePlayback ? !playing : Boolean(videoRef.current?.paused);
-        if (!paused || playbackError || showShortcuts || trackMenuType) {
+        if (!paused || playbackError || showShortcuts) {
             revealControls();
             return;
         }
         window.clearTimeout(controlsTimerRef.current);
         setControlsVisible(true);
         setHiddenPausedSource((source) => source === streamUrl ? null : streamUrl);
-    }, [bridgePlayback, playbackError, playing, revealControls, showShortcuts, streamUrl, trackMenuType]);
+    }, [bridgePlayback, playbackError, playing, revealControls, showShortcuts, streamUrl]);
 
     const audioContextRef = useRef(null);
     const audioSourceRef = useRef(null);
@@ -1019,7 +975,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const startPosition = endedRef.current ? 0 : (playbackSnapshotRef.current?.currentTime ?? resumeAt);
         resumeAppliedRef.current = false;
         let cancelled = false, failed = false, player = null, transport = null, observer = null, interval = null;
-        let lastProgress = Date.now(), previousTime = -1, lastPlaying = false, trackKey = "";
+        let lastProgress = Date.now(), previousTime = -1, lastPlaying = false;
         const canvas = moviCanvasRef.current;
         const fallback = () => {
             if (cancelled || failed) return;
@@ -1032,8 +988,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         };
         const timeout = window.setTimeout(fallback, 45000);
         setBuffering(true);
-        setNativeTracks({audio: [], video: [], text: []}); setTextTracks([]); setCaptionsOn(false);
-        const publish = (selected, intendedPlaying) => {
+        const publish = (intendedPlaying) => {
             if (cancelled || failed || !player) return;
             const state = player.getState();
             if (state === "error") { fallback(); return; }
@@ -1054,10 +1009,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             setBuffering(state === "buffering" || state === "seeking" || state === "loading");
             if (lastPlaying && !nowPlaying) savePlayback(state === "ended", true);
             lastPlaying = nowPlaying;
-            const groups = moviTrackGroups(player, selected), key = JSON.stringify(groups);
             if (key !== trackKey) {
-                trackKey = key; setNativeTracks(groups); setTextTracks(groups.text);
-                setCaptionsOn(groups.text.some(track => track.selected));
             }
         };
         void (async () => {
@@ -1079,7 +1031,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 if (videos.length !== 1) { fallback(); return; }
                 const track = videos[0];
                 if (track.width > 0 && track.height > 0) setVideoAspect(track.width / track.height);
-                player.setSubtitleOverlay(moviSubtitleRef.current);
                 const resize = () => {
                     if (cancelled || failed) return;
                     const ratio = Math.min(2, window.devicePixelRatio || 1);
@@ -1090,12 +1041,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 if (typeof ResizeObserver !== "undefined") { observer = new ResizeObserver(resize); observer.observe(canvas); }
                 resize();
                 applyMoviSettings(transport);
-                player.setSubtitleControlsPadding(controlsRef.current?.offsetHeight || 0);
                 const length = Number(player.getDuration());
                 if (startPosition > 0 && startPosition < length) await player.seek(startPosition);
                 if (cancelled || failed) return;
                 resumeAppliedRef.current = true;
-                transport.setReady({audio:player.getAudioTracks()[0]?.id, video:track.id, text:null});
+                transport.setReady();
                 window.clearTimeout(timeout); setBuffering(false);
                 interval = window.setInterval(() => {
                     try { transport.refresh(); } catch { fallback(); }
@@ -1113,128 +1063,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             try { Promise.resolve(player?.destroy()).catch(() => {}); } catch { /* Release on fallback. */ }
         };
     }, [useMovi, active, streamUrl, resumeAt, setVideoAspect, savePlayback]);
-    useEffect(() => {
-        if (useMovi) moviPlayerRef.current?.setSubtitleControlsPadding(controlsVisible && !pausedCleanView ? controlsRef.current?.offsetHeight || 0 : 0);
-    }, [useMovi, controlsVisible, pausedCleanView, captionScale]);
-
-    const seekBy = useCallback((seconds, feedback = true) => {
-        if (bridgePlayback) {
-            if (!Number.isFinite(duration) || duration <= 0) return;
-            const next = Math.max(0, Math.min(duration, currentTime + seconds));
-            playbackBridge.seekNativeVideo?.(next);
-            setCurrentTime(next);
-            if (feedback) showSeekFeedback(seconds);
-            return;
-        }
-        const video = videoRef.current;
-        if (!video || !Number.isFinite(video.duration)) return;
-        const next = Math.max(0, Math.min(video.duration, video.currentTime + seconds));
-        video.currentTime = next;
-        setCurrentTime(next);
-        if (feedback) showSeekFeedback(seconds);
-    }, [currentTime, duration, bridgePlayback, playbackBridge, showSeekFeedback]);
-
-    const applyBrowserVolume = useCallback((
-        nextVolume,
-        nextMuted,
-        {allowCreate = false, allowResume = false} = {},
-    ) => {
-        const video = videoRef.current;
-        if (!video) return false;
-
-        if (nextVolume > 1 || audioGainRef.current) {
-            if (!audioGainRef.current) {
-                if (!allowCreate || !ensureBrowserAudioGraph(browserAudioChannelCount)) {
-                    // Metadata events are not user gestures. Keep native media
-                    // audio available at its legal 0–100% range until the user
-                    // starts playback or explicitly changes volume.
-                    video.volume = Math.min(1, nextVolume);
-                    video.muted = nextMuted;
-                    return false;
-                }
-            }
-
-            const context = audioContextRef.current;
-            const gain = audioGainRef.current;
-            if (!context || !gain) return false;
-
-            video.volume = 1;
-            video.muted = false;
-            gain.gain.setTargetAtTime(nextMuted ? 0 : nextVolume, context.currentTime, 0.015);
-            if (allowResume && context.state === "suspended") {
-                void context.resume().catch((error) => {
-                    console.warn("StoreLimitless could not resume browser audio after a user gesture:", error);
-                });
-            }
-            return true;
-        }
-
-        video.volume = Math.min(1, nextVolume);
-        video.muted = nextMuted;
-        return true;
-    }, [browserAudioChannelCount, ensureBrowserAudioGraph]);
-
-    const changeVolume = useCallback((nextVolume, feedback = true) => {
-        const next = Math.max(0, Math.min(2, Math.round(nextVolume * 100) / 100));
-        volumeRef.current = next;
-        setVolume(next);
-        const nextMuted = next === 0;
-        if (bridgePlayback) playbackBridge.setNativeVideoVolume?.(next, nextMuted);
-        else {
-            const applied = applyBrowserVolume(next, nextMuted, {allowCreate: true, allowResume: true});
-            if (feedback && next > 1 && !applied) {
-                showCenterFeedback("volume", "Audio boost unavailable");
-                setMuted(nextMuted);
-                return;
-            }
-        }
-        setMuted(nextMuted);
-        if (feedback) showCenterFeedback("volume", Math.round(next * 100) + "%");
-    }, [applyBrowserVolume, bridgePlayback, playbackBridge, showCenterFeedback]);
-
-    const handleVolumeWheel = useCallback((event) => {
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
-        if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
-        if (event.target instanceof Element && event.target.closest(".ytp-modal")) return;
-
-        // This listener is registered as non-passive so scrolling cannot be
-        // randomly consumed by the browser instead of the player.
-        event.preventDefault();
-
-        const direction = event.deltaY < 0 ? 1 : -1;
-        const magnitude = Math.abs(event.deltaY);
-        let steps;
-
-        if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
-            // A standard wheel notch reports roughly three lines.
-            steps = Math.max(1, Math.round(magnitude / 3)) * direction;
-            volumeWheelAccumulatorRef.current = 0;
-        } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE || magnitude >= 40) {
-            // Normalize physical mouse-wheel notches to fixed 5% changes.
-            steps = Math.max(1, Math.round(magnitude / 120)) * direction;
-            volumeWheelAccumulatorRef.current = 0;
-        } else {
-            // Trackpads emit small pixel deltas; accumulate them into one notch.
-            const signedPixels = -event.deltaY;
-            const pending = volumeWheelAccumulatorRef.current;
-            if (pending !== 0 && Math.sign(pending) !== Math.sign(signedPixels)) {
-                volumeWheelAccumulatorRef.current = 0;
-            }
-            volumeWheelAccumulatorRef.current += signedPixels;
-            steps = Math.trunc(volumeWheelAccumulatorRef.current / 100);
-            volumeWheelAccumulatorRef.current -= steps * 100;
-        }
-
-        if (!steps) return;
-        const current = volumeRef.current;
-        const next = Math.max(0, Math.min(2, current + steps * 0.05));
-        if (next === current) {
-            volumeWheelAccumulatorRef.current = 0;
-            return;
-        }
-        changeVolume(next);
-    }, [changeVolume]);
-
     useEffect(() => {
         const player = wrapRef.current;
         if (!active || !player) return undefined;
@@ -1336,106 +1164,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         isNativeMedia3 ? !fullscreen : (document.fullscreenElement || document.webkitFullscreenElement) !== wrapRef.current
     ), [fullscreen, isNativeMedia3, setPlayerFullscreen]);
 
-    const toggleCaptions = useCallback(() => {
-        setTrackMenuType("text");
-    }, []);
-
     const updateTrackState = useCallback(() => {
         if (browserShakaRef.current) return;
-
-        // A Shaka 4032 fallback can destroy Shaka's player-track list before
-        // the independent Matroska source inventory finishes. Once that source
-        // inventory arrives, native HTMLMediaElement trackchange/metadata events
-        // must not replace it with an empty (or incomplete) browser track list.
         const sourceFailure = browserMatroskaFailureRef.current;
         if (sourceFailure?.streamUrl === activeSource && Array.isArray(sourceFailure.tracks)) {
-            const inventory = mapDetectedSourceTracks(sourceFailure.tracks);
-            setBrowserTracks(inventory);
-            setTextTracks(inventory.text);
-            setCaptionsOn(inventory.text.some((track) => track.selected));
+            setBrowserTracks(mapDetectedSourceTracks(sourceFailure.tracks));
             return;
         }
-
-        const tracks = readNativeVideoTracks(videoRef.current);
-        setBrowserTracks(tracks);
-        setTextTracks(tracks.text);
-        setCaptionsOn(tracks.text.some((track) => track.selected));
+        setBrowserTracks(readNativeVideoTracks(videoRef.current));
     }, [activeSource]);
-
-    const turnCaptionsOff = useCallback(() => {
-        if (useMovi) {
-            void moviTransportRef.current?.selectTrack("text", null).then(ok => { if (ok) setTrackMenuType(""); });
-            return;
-        }
-        if (isNativeMedia3) {
-            nativeBridge.selectNativeVideoTrack?.("text", -1, -1);
-            setNativeCaptionLines([]);
-            setNativeTracks((current) => ({
-                ...current,
-                text: current.text.map((track) => ({...track, selected: false})),
-            }));
-        } else if (browserShakaRef.current) {
-            browserShakaRef.current.selectTextTrack(null);
-            browserShakaRef.current.setTextTrackVisibility?.(false);
-            setBrowserTracks((current) => ({
-                ...current,
-                text: current.text.map((track) => ({...track, selected: false})),
-            }));
-        } else {
-            selectNativeVideoTrack(videoRef.current, "text", null);
-            setBrowserTracks((current) => ({
-                ...current,
-                text: current.text.map((track) => ({...track, selected: false})),
-            }));
-        }
-        setTextTracks((current) => current.map((track) => ({...track, selected: false})));
-        setCaptionsOn(false);
-        setTrackMenuType("");
-    }, [isNativeMedia3, nativeBridge, useMovi]);
-
-    const selectPlayerTrack = useCallback((kind, track) => {
-        if (!track?.supported) return;
-        if (useMovi) {
-            void moviTransportRef.current?.selectTrack(kind, Number(track.trackIndex)).then(ok => { if (ok) setTrackMenuType(""); });
-            return;
-        }
-
-        if (isNativeMedia3) {
-            nativeBridge.selectNativeVideoTrack?.(kind, Number(track.groupIndex), Number(track.trackIndex));
-            if (kind === "text") setNativeCaptionLines([]);
-            setNativeTracks((current) => ({
-                ...current,
-                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
-            }));
-        } else if (browserShakaRef.current && track.playerTrack) {
-            const player = browserShakaRef.current;
-            if (kind === "audio") player.selectAudioTrack(track.playerTrack, 3);
-            else if (kind === "video") player.selectVideoTrack(track.playerTrack, true, 3);
-            else {
-                player.selectTextTrack(track.playerTrack);
-                player.setTextTrackVisibility?.(true);
-            }
-            setBrowserTracks((current) => ({
-                ...current,
-                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
-            }));
-        } else if (track.nativeTrack) {
-            const selected = selectNativeVideoTrack(videoRef.current, kind, track.id);
-            if (!selected) return;
-            setBrowserTracks((current) => ({
-                ...current,
-                [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
-            }));
-        } else {
-            return;
-        }
-
-        if (kind === "text") {
-            setCaptionsOn(true);
-            setNativeCaptionLines([]);
-        }
-        setTrackMenuType("");
-    }, [isNativeMedia3, nativeBridge, useMovi]);
 
     const handleLoadedMetadata = useCallback((event) => {
         if (useMovi) return;
@@ -1562,8 +1299,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (!activeSource) return;
         if (typeof bridge?.openExternalFile === "function") {
             bridge.openExternalFile(activeSource, String(file?.name || "Video"), String(file?.type || "video/*"), true);
-        } else if (typeof bridge?.openVideoExternally === "function") {
-            bridge.openVideoExternally(activeSource);
         }
     }, [activeSource, file?.name, file?.type]);
 
@@ -1844,7 +1579,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (event.ctrlKey || event.metaKey || event.altKey) return;
 
         if (key === "Escape") {
-            if (trackMenuType) { event.preventDefault(); setTrackMenuType(""); }
             else if (showShortcuts) { event.preventDefault(); setShowShortcuts(false); }
             else if (fullscreen || document.fullscreenElement) { event.preventDefault(); void toggleFullscreen(); }
             return;
@@ -1875,14 +1609,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             showCenterFeedback("speed", next + "×");
             return;
         }
-        if (captionsOn && (key === "+" || (key === "=" && event.shiftKey))) {
             event.preventDefault();
-            setCaptionScale(scale => Math.min(1.5, scale + 0.1));
             return;
         }
-        if (captionsOn && key === "-") {
             event.preventDefault();
-            setCaptionScale(scale => Math.max(0.75, scale - 0.1));
             return;
         }
         if ((key === " " || event.code === "Space") && target?.closest?.("button")) return;
@@ -1918,10 +1648,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "ArrowDown") { event.preventDefault(); changeVolume((liveMuted ? 0 : liveVolume) - 0.05); return; }
         if (lower === "m") { event.preventDefault(); toggleMute(); return; }
         if (lower === "f") { event.preventDefault(); void toggleFullscreen(); return; }
-        if (lower === "c") {
-            if (!textTracks.length) return;
             event.preventDefault();
-            toggleCaptions();
             return;
         }
         let digit = /^[0-9]$/.test(key) ? key : "";
@@ -1936,9 +1663,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (key === "," && livePaused) { event.preventDefault(); seekBy(-1 / 30, false); return; }
         if (key === "." && livePaused) event.preventDefault(), seekBy(1 / 30, false);
     }, [
-        active, captionsOn, changeVolume, duration, fullscreen, bridgePlayback, muted, trackMenuType,
         playbackBridge, playbackRate, playing, revealControls, seekBy, seekTo, showShortcuts, showCenterFeedback,
-        textTracks.length, toggleCaptions, toggleFullscreen, toggleMute, togglePlayback, volume,
     ]);
 
     useEffect(() => {
@@ -1966,60 +1691,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     useEffect(() => {
         const video = videoRef.current;
-        const wrap = wrapRef.current;
-        if (!video || !wrap) return;
-        const picture = pictureRef.current;
-        if (!picture) return;
-        const managed = managedSubtitleCues.current;
-        let layout;
-        const position = track => {
-            if (layout) positionDefaultCues(track, managed, layout.cueLine);
-        };
-        const measure = () => {
-            // Lift captions above the visible overlay; reclaim the picture's
-            // normal caption safe area when the controls fade out.
-            const controlsHeight = controlsVisible && !pausedCleanView ? (controlsRef.current?.offsetHeight || 0) : 0;
-            layout = subtitleLayout(picture.clientWidth, picture.clientHeight, aspectRef.current, 1, controlsHeight, captionScale);
-            wrap.style.setProperty("--caption-size", layout.fontSize + "px");
-            wrap.style.setProperty("--caption-bottom", layout.overlayBottom + "px");
-            if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(position);
-        };
-        const attached = new Map();
-        const attach = track => {
-            if (!track || attached.has(track)) return;
-            const listener = () => position(track);
-            track.addEventListener?.("cuechange", listener);
-            attached.set(track, listener);
-            position(track);
-        };
-        const syncTracks = () => {
-            if (!isNativeMedia3) Array.from(video.textTracks || []).forEach(attach);
-            measure();
-        };
-        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-        observer?.observe(picture);
-        if (controlsRef.current) observer?.observe(controlsRef.current);
-        video.addEventListener("loadedmetadata", syncTracks);
-        video.addEventListener("resize", measure);
-        video.textTracks?.addEventListener?.("addtrack", syncTracks);
-        video.textTracks?.addEventListener?.("change", syncTracks);
-        window.addEventListener("resize", measure);
-        syncTracks();
-        return () => {
-            observer?.disconnect();
-            video.removeEventListener("loadedmetadata", syncTracks);
-            video.removeEventListener("resize", measure);
-            video.textTracks?.removeEventListener?.("addtrack", syncTracks);
-            video.textTracks?.removeEventListener?.("change", syncTracks);
-            window.removeEventListener("resize", measure);
-            attached.forEach((listener, track) => track.removeEventListener?.("cuechange", listener));
-        };
-    }, [activeSource, captionScale, isNativeMedia3, useBrowserShaka, controlsVisible, pausedCleanView]);
-
-    useEffect(() => {
-        const video = videoRef.current;
         if (!video || bridgePlayback || useBrowserShaka) return undefined;
-        const collections = [video.audioTracks, video.videoTracks, video.textTracks].filter(Boolean);
+        const collections = [video.audioTracks].filter(Boolean);
         collections.forEach((tracks) => {
             tracks.addEventListener?.("addtrack", updateTrackState);
             tracks.addEventListener?.("removetrack", updateTrackState);
@@ -2178,15 +1851,13 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 + ".ytp-paused-clean .ytp-center,.ytp-paused-clean .ytp-feedback,.ytp-paused-clean .ytp-seek,.ytp-paused-clean .ytp-controls{visibility:hidden;opacity:0;pointer-events:none}"
                 + "@media(any-pointer:coarse){.ytp-video,.ytp-native-media3{touch-action:none;overscroll-behavior:contain}}"
                 + ".ytp-stage{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#000}.ytp-native-media3 .ytp-stage{background:transparent}.ytp-player[data-motion=true]{overflow:visible;background:transparent;z-index:40}.ytp-player[data-motion=true] .ytp-stage{z-index:40;touch-action:none}.ytp-player:fullscreen::backdrop{background:#000}"
-                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture{container-type:inline-size}.ytp-picture-controls{inset:auto 0 0;box-sizing:border-box;width:100%;max-height:100%;padding:clamp(10px,3cqw,32px) clamp(6px,1.5cqw,18px) clamp(3px,.8cqw,9px);background:linear-gradient(0deg,rgba(8,15,11,.88),rgba(8,15,11,.48) 58%,transparent);overflow:visible;overscroll-behavior:contain;text-shadow:0 1px 3px #000}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;gap:clamp(2px,.7cqw,9px);row-gap:0}.ytp-picture-controls .ytp-button{width:clamp(28px,4.6cqw,46px);height:clamp(30px,4.5cqw,44px);border-radius:50%;flex-shrink:0}.ytp-picture-controls .ytp-button svg{width:clamp(17px,2.8cqw,26px);height:clamp(17px,2.8cqw,26px);filter:drop-shadow(0 1px 2px #0008)}.ytp-picture-controls .ytp-time{display:inline;font-size:clamp(10px,1.65cqw,14px);color:#fff;margin:0}.ytp-picture-controls .ytp-progress{height:16px;margin:0 2px 1px}.ytp-picture-controls .ytp-track{height:3px;border-radius:2px}.ytp-picture-controls .ytp-progress:hover .ytp-track,.ytp-picture-controls .ytp-progress:focus-visible .ytp-track,.ytp-picture-controls .ytp-progress.ytp-dragging .ytp-track{height:5px}.ytp-picture-controls .ytp-knob{width:11px;height:11px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-volume-slider{width:0;max-width:0;opacity:0;accent-color:var(--accent)}.ytp-picture-controls .ytp-volume:hover .ytp-volume-slider,.ytp-picture-controls .ytp-volume:focus-within .ytp-volume-slider,.ytp-volume-expanded .ytp-picture-controls .ytp-volume-slider{width:clamp(32px,8cqw,68px);max-width:clamp(32px,8cqw,68px);opacity:1}.ytp-picture-controls .ytp-track-button{width:auto;min-width:30px;padding:0 4px;border-radius:5px;font-size:clamp(9px,1.4cqw,12px);letter-spacing:0}.ytp-picture-controls .ytp-track-button[aria-pressed=true]{color:var(--accent)}.ytp-picture-controls .ytp-track-button span{font-size:inherit!important}@container(max-width:260px){.ytp-picture-controls .ytp-time{flex:1 0 0;font-size:10px}.ytp-picture-controls .ytp-spacer{display:none}.ytp-picture-controls .ytp-button{width:26px;height:28px}.ytp-picture-controls .ytp-track-button{width:auto;min-width:24px;padding:0 2px}.ytp-picture-controls .ytp-controls-row{justify-content:space-between}}"
-                + ".ytp-track-button{width:auto;min-width:34px;padding:0 4px;font-size:9px;font-weight:700;letter-spacing:.35px;}"
-                + ".ytp-video::cue{font-size:var(--caption-size,18px);background-color:rgba(0,0,0,.55)!important;text-shadow:0 1px 2px #000;}"
+                + ".ytp-player:not(.ytp-native-fullscreen){height:var(--sl-inline-height,auto)}.ytp-player:fullscreen{height:100dvh}.ytp-player:-webkit-full-screen{height:100dvh}.ytp-picture{position:absolute;inset:0;overflow:hidden;background:#000;border-radius:inherit}.ytp-native-media3 .ytp-picture{background:transparent}.ytp-picture{container-type:inline-size}.ytp-picture-controls{inset:auto 0 0;box-sizing:border-box;width:100%;max-height:100%;padding:clamp(10px,3cqw,32px) clamp(6px,1.5cqw,18px) clamp(3px,.8cqw,9px);background:linear-gradient(0deg,rgba(8,15,11,.88),rgba(8,15,11,.48) 58%,transparent);overflow:visible;overscroll-behavior:contain;text-shadow:0 1px 3px #000}.ytp-picture-controls .ytp-controls-row{flex-wrap:wrap;gap:clamp(2px,.7cqw,9px);row-gap:0}.ytp-picture-controls .ytp-button{width:clamp(28px,4.6cqw,46px);height:clamp(30px,4.5cqw,44px);border-radius:50%;flex-shrink:0}.ytp-picture-controls .ytp-button svg{width:clamp(17px,2.8cqw,26px);height:clamp(17px,2.8cqw,26px);filter:drop-shadow(0 1px 2px #0008)}.ytp-picture-controls .ytp-time{display:inline;font-size:clamp(10px,1.65cqw,14px);color:#fff;margin:0}.ytp-picture-controls .ytp-progress{height:16px;margin:0 2px 1px}.ytp-picture-controls .ytp-track{height:3px;border-radius:2px}.ytp-picture-controls .ytp-progress:hover .ytp-track,.ytp-picture-controls .ytp-progress:focus-visible .ytp-track,.ytp-picture-controls .ytp-progress.ytp-dragging .ytp-track{height:5px}.ytp-picture-controls .ytp-knob{width:11px;height:11px}.ytp-picture-controls .ytp-spacer{min-width:0}.ytp-picture-controls .ytp-volume-slider{width:0;max-width:0;opacity:0;accent-color:var(--accent)}.ytp-picture-controls .ytp-volume:hover .ytp-volume-slider,.ytp-picture-controls .ytp-volume:focus-within .ytp-volume-slider,.ytp-volume-expanded .ytp-picture-controls .ytp-volume-slider{width:clamp(32px,8cqw,68px);max-width:clamp(32px,8cqw,68px);opacity:1}@container(max-width:260px){.ytp-picture-controls .ytp-time{flex:1 0 0;font-size:10px}.ytp-picture-controls .ytp-spacer{display:none}.ytp-picture-controls .ytp-button{width:26px;height:28px}.ytp-picture-controls .ytp-controls-row{justify-content:space-between}}"
                 + (isNativeMedia3
-                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}.ytp-native-caption{position:absolute;z-index:14;left:4%;right:4%;bottom:var(--caption-bottom,7%);text-align:center;pointer-events:none;white-space:pre-line;color:#fff;background:transparent;font-size:var(--caption-size,18px);line-height:1.35;padding:0;border:0;border-radius:0;-webkit-text-stroke:.35px rgba(0,0,0,.9);text-shadow:0 1px 2px rgba(0,0,0,.98),0 0 3px rgba(0,0,0,.9)}"
+                    ? ".ytp-player.ytp-native-media3{background:transparent}.ytp-player.ytp-native-media3 .ytp-video{opacity:0;pointer-events:none}.ytp-player.ytp-native-fullscreen{position:fixed;inset:0;z-index:999999;width:100vw;height:100dvh;max-width:none;max-height:none;aspect-ratio:auto;border-radius:0;margin:0}"
                     : "")}</style>
             <div ref={stageRef} className="ytp-stage">
             <div ref={pictureRef} className="ytp-picture">
-            {useMovi && <><canvas ref={moviCanvasRef} className="ytp-video" style={{width:"100%",height:"100%",display:"block"}} aria-label={file?.name || "Video preview"}/><div ref={moviSubtitleRef} className="pointer-events-none absolute inset-0" style={{zIndex:12,fontSize:"var(--caption-size,18px)"}}/></>}
+            {useMovi && <canvas ref={moviCanvasRef} className="ytp-video" style={{width:"100%",height:"100%",display:"block"}} aria-label={file?.name || "Video preview"}/>}
             <video
                 ref={videoRef}
                 style={useMovi ? {display:"none"} : undefined}
@@ -2259,7 +1930,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 }}
             />
 
-            {isNativeMedia3 && nativeCaptionLines.length > 0 && <div className="ytp-native-caption" aria-live="off"><span style={{background:"rgba(0,0,0,.55)",padding:"2px 5px",boxDecorationBreak:"clone",WebkitBoxDecorationBreak:"clone"}}>{nativeCaptionLines.join("\n")}</span></div>}
             {buffering && !playbackError && <div className="ytp-spinner" role="status" aria-label="Buffering video" />}
             {playbackError && <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-black/90 px-5 text-center">
                 <span className="material-symbols-outlined text-[38px] text-[#ff767d]" aria-hidden="true">play_disabled</span>
@@ -2267,7 +1937,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 {!isNativeMedia3 && matroskaSource && <p role="status" className="max-w-lg text-xs leading-5 text-[#a0b3a7]">{streamCheck?.source === streamUrl ? streamCheck.result : "Checking the original MKV stream header…"}</p>}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                     <button type="button" onClick={retryPlayback} className="rounded-md border border-[#3ecf8e]/50 bg-[#17643d] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d794a]">Retry playback</button>
-                    {typeof window.AndroidTransfers?.openVideoExternally === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
+                    {typeof window.AndroidTransfers?.openExternalFile === "function" && <button type="button" onClick={openWithAnotherPlayer} className="rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15">Open with another player</button>}
                 </div>
             </div>}
             {holdSpeedActive && <div className="pointer-events-none absolute left-1/2 top-4 z-[13] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm" aria-live="polite">2× speed</div>}
@@ -2310,66 +1980,18 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     <span className="ytp-time" aria-live="off" title={duration <= 0 && durationHint ? "Stored duration; verifying playback timeline" : undefined}>{formatTime(currentTime)} / {estimatedDuration ? "~" : ""}{formatTime(displayedDuration)}</span>
                     <div className="ytp-spacer" />
 
-                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose audio track, ${playerTrackGroups.audio.length} detected`} title={`Choose audio track (${playerTrackGroups.audio.length} detected)`} onClick={() => setTrackMenuType("audio")}>AUDIO{playerTrackGroups.audio.length > 0 ? " " + playerTrackGroups.audio.length : ""}</button>
-                    {playerTrackGroups.video.length > 1 && <button type="button" className="ytp-button ytp-track-button" aria-label="Choose video track" title="Choose video track" onClick={() => setTrackMenuType("video")}>VIDEO {playerTrackGroups.video.length}</button>}
 
-                    <button type="button" className="ytp-button ytp-track-button" aria-label={`Choose subtitles, ${playerTrackGroups.text.length} detected`} aria-pressed={captionsOn} title={`Choose subtitles (${playerTrackGroups.text.length} detected)`} onClick={toggleCaptions}><span style={{fontSize:12,fontWeight:800,letterSpacing:"-.5px",border:captionsOn?"1px solid #fff":"1px solid transparent",borderRadius:3,padding:"2px 3px"}}>CC{playerTrackGroups.text.length > 0 ? " " + playerTrackGroups.text.length : ""}</span></button>
 
                     <button type="button" className="ytp-button" aria-label={fullscreen ? "Exit fullscreen" : "Full screen"} title={fullscreen ? "Exit fullscreen (F)" : "Full screen (F)"} onClick={() => void toggleFullscreen()}>{icon(fullscreen ? "exitFullscreen" : "fullscreen")}</button>
                 </div>
             </div>
 
             </div>
-            {trackMenuType && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTrackMenuType(""); }}>
-                <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-track-title">
-                    <div className="ytp-modal-header">
-                        <div id="ytp-track-title" className="ytp-modal-title">{trackMenuType === "audio" ? "Audio track" : trackMenuType === "video" ? "Video track" : "Subtitles"}</div>
-                        <button type="button" className="ytp-button" aria-label="Close track selection" onClick={() => setTrackMenuType("")}>{icon("close")}</button>
-                    </div>
-                    <div className="divide-y divide-white/10">
-                        {trackMenuType === "text" && <button
-                            type="button"
-                            className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white hover:bg-white/5"
-                            onClick={turnCaptionsOff}
-                        >
-                            <span className="min-w-0 flex-1">Off</span>
-                            {!playerTrackGroups.text.some((track) => track.selected) && icon("check", 16)}
-                        </button>}
-                        {(playerTrackGroups[trackMenuType] || []).map((track) => (
-                            <button
-                                type="button"
-                                key={track.id}
-                                disabled={!track.supported}
-                                title={!track.supported ? (track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")) : track.label}
-                                className="flex w-full items-center gap-3 rounded px-2 py-3 text-left text-sm text-white transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45"
-                                onClick={() => selectPlayerTrack(trackMenuType, track)}
-                            >
-                                <span className="min-w-0 flex-1">
-                                    <span className="block break-words">{track.label || track.language || "Unknown track"}</span>
-                                    <span className={`mt-0.5 block text-[11px] font-semibold ${track.supported ? "text-[#75e0a9]" : "text-[#ffb1b5]"}`}>
-                                        {track.supported
-                                            ? (isNativeMedia3 ? "Playable on this device" : "Playable in this browser")
-                                            : (isNativeMedia3 ? "Not supported on this device" : "Not supported in this browser")}
-                                    </span>
-                                    {!track.supported && <span className="mt-0.5 block text-[11px] text-[#ffb1b5]/80">{track.reason || (isNativeMedia3 ? "This track is present in the file but this device cannot decode it." : "This track is present in the file but this browser cannot decode it.")}</span>}
-                                    {track.codec && <span className="mt-0.5 block text-[10px] text-white/45">{track.codec}</span>}
-                                </span>
-                                {track.selected && icon("check", 16)}
-                            </button>
-                        ))}
-                        {!(playerTrackGroups[trackMenuType] || []).length && <p className="px-2 py-4 text-xs leading-5 text-white/55">{trackMenuType === "audio"
-                            ? (isNativeMedia3 ? "Media3 did not report any audio tracks for this file. The source may still contain tracks that the extractor did not expose." : "The browser playback engine did not expose any audio tracks for this file. This does not prove that the source contains no audio tracks.")
-                            : trackMenuType === "text"
-                                ? (isNativeMedia3 ? "Media3 did not report any subtitle tracks for this file. The source may still contain formats that the extractor did not expose." : "The browser playback engine did not expose any subtitle tracks for this file. This does not prove that the source contains no embedded subtitles.")
-                                : "No tracks were exposed by the current playback engine."}</p>}
-                    </div>
-                </div>
-            </div>}
             {showShortcuts && <div className="ytp-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowShortcuts(false); }}>
                 <div className="ytp-modal" role="dialog" aria-modal="true" aria-labelledby="ytp-shortcuts-title">
                     <div className="ytp-modal-header"><div id="ytp-shortcuts-title" className="ytp-modal-title">Keyboard shortcuts</div><button type="button" className="ytp-button" aria-label="Close keyboard shortcuts" onClick={() => setShowShortcuts(false)}>{icon("close")}</button></div>
                     <div className="ytp-shortcuts">{[
-                        [["Space"],"Tap: play / pause · hold: 2× speed"],[["K"],"Play / pause"],[["J"],"Rewind 10 seconds"],[["L"],"Forward 10 seconds"],[["←"],"Rewind 5 seconds"],[["→"],"Forward 5 seconds"],[["↑"],"Volume up 5%"],[["↓"],"Volume down 5%"],[["M"],"Mute / unmute"],[["F"],"Toggle fullscreen"],[["Esc"],"Close menus / exit fullscreen"],[["C"],"Toggle captions"],[["0–9"],"Jump to 0–90%"],[["Home"],"Jump to beginning"],[["End"],"Jump to end"],[[","],"Previous frame (paused)"],[["."],"Next frame (paused)"],[["Shift",","],"Decrease playback speed"],[["Shift","."],"Increase playback speed"],[["+ / −"],"Caption text size"],[["Shift","/"],"Show shortcuts"]
+                        [["Space"],"Tap: play / pause · hold: 2× speed"],[["K"],"Play / pause"],[["J"],"Rewind 10 seconds"],[["L"],"Forward 10 seconds"],[["←"],"Rewind 5 seconds"],[["→"],"Forward 5 seconds"],[["↑"],"Volume up 5%"],[["↓"],"Volume down 5%"],[["M"],"Mute / unmute"],[["F"],"Toggle fullscreen"],[["Esc"],"Close menus / exit fullscreen"],[["0–9"],"Jump to 0–90%"],[["Home"],"Jump to beginning"],[["End"],"Jump to end"],[[","],"Previous frame (paused)"],[["."],"Next frame (paused)"],[["Shift",","],"Decrease playback speed"],[["Shift","."],"Increase playback speed"],[["Shift","/"],"Show shortcuts"]
                     ].map((entry) => <div className="ytp-shortcut" key={entry[1]}><span>{entry[1]}</span><span className="ytp-keys">{entry[0].map((part) => <kbd key={part}>{part}</kbd>)}</span></div>)}</div>
                 </div>
             </div>}
