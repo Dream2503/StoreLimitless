@@ -79,11 +79,12 @@ internal object EmbeddedPythonRuntime {
             "Could not create StoreLimitless transfer directory."
         }
 
-        // Preserve only useful state from older app-private and shared layouts.
-        // Disposable Python caches are recreated; session files and SQLite state
-        // are copied without overwriting newer shared-storage files.
+        // Preserve user files, backups, logs, and reusable transfer data from older
+        // layouts. Android's operational Redis-compatible store is now in memory;
+        // persisted SQLite state from older APKs is intentionally not migrated.
         migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
         migratePreviousSharedLayout(storageRoot, transferDirectory)
+        discardLegacyRedisDatabase(transferDirectory)
 
         // Compare the source-derived backend identity from this APK with the
         // last successfully started build. If backend code changed, remove
@@ -162,10 +163,16 @@ internal object EmbeddedPythonRuntime {
             }
 
         copyTreeMissing(File(oldPrivateRoot, "transfer"), transferDirectory)
-        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3"), File(transferDirectory, "redis.sqlite3"))
-        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3-wal"), File(transferDirectory, "redis.sqlite3-wal"))
-        copyTreeMissing(File(oldPrivateRoot, "redis.sqlite3-shm"), File(transferDirectory, "redis.sqlite3-shm"))
         copyTreeMissing(File(oldPrivateRoot, "backup"), File(transferDirectory, "backup"))
+    }
+
+    private fun discardLegacyRedisDatabase(transferDirectory: File) {
+        listOf("redis.sqlite3", "redis.sqlite3-wal", "redis.sqlite3-shm").forEach { name ->
+            val legacyState = File(transferDirectory, name)
+            if (legacyState.exists() && !legacyState.delete()) {
+                Log.w(TAG, "Could not remove obsolete Redis SQLite state file: ${legacyState.absolutePath}")
+            }
+        }
     }
 
     private fun migratePreviousSharedLayout(sharedRoot: File, transferDirectory: File) {
@@ -174,9 +181,6 @@ internal object EmbeddedPythonRuntime {
             copyTreeMissing(File(oldLogs, name), File(sharedRoot, name))
         }
         copyTreeMissing(File(sharedRoot, "backup"), File(transferDirectory, "backup"))
-        copyTreeMissing(File(sharedRoot, "redis.sqlite3"), File(transferDirectory, "redis.sqlite3"))
-        copyTreeMissing(File(sharedRoot, "redis.sqlite3-wal"), File(transferDirectory, "redis.sqlite3-wal"))
-        copyTreeMissing(File(sharedRoot, "redis.sqlite3-shm"), File(transferDirectory, "redis.sqlite3-shm"))
         copyTreeMissing(File(sharedRoot, "cache"), File(transferDirectory, ".cache"))
         copyTreeMissing(File(sharedRoot, "tmp"), File(transferDirectory, ".tmp"))
         copyTreeMissing(File(sharedRoot, "home"), File(transferDirectory, ".home"))
