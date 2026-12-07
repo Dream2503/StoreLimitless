@@ -23,8 +23,10 @@ export async function replaceCachedFiles(userId, records, transaction = null) {
     const tx = transaction || db.transaction(["files"], "readwrite");
     const done = transaction ? null : transactionDone(tx);
     const store = tx.objectStore("files");
-    await clearIndexedStoreForUser(store, userId);
-    for (const record of records) store.put(record);
+    await new Promise((resolve) => clearIndexedStoreForUser(store, userId, () => {
+        for (const record of records) store.put(record);
+        resolve();
+    }));
     if (!transaction) await done;
 }
 
@@ -32,6 +34,6 @@ export async function deleteCachedFiles(userId, transaction = null) {
     const db = transaction ? null : await openCacheDatabase();
     const tx = transaction || db.transaction(["files"], "readwrite");
     const done = transaction ? null : transactionDone(tx);
-    await clearIndexedStoreForUser(tx.objectStore("files"), userId);
+    await new Promise((resolve) => clearIndexedStoreForUser(tx.objectStore("files"), userId, resolve));
     if (!transaction) await done;
 }

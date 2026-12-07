@@ -93,17 +93,17 @@ function buildRecords(snapshot, userId) {
     return {directoryRecords, fileRecords};
 }
 
-function clearUserRecords(store, userId) {
-    return new Promise((resolve, reject) => {
-        const request = store.index("by-user").openKeyCursor(IDBKeyRange.only(userId));
-        request.onsuccess = () => {
-            const cursor = request.result;
-            if (!cursor) return resolve();
-            store.delete(cursor.primaryKey);
-            cursor.continue();
-        };
-        request.onerror = () => reject(request.error || new Error("Could not replace cached directory records."));
-    });
+function clearUserRecords(store, userId, onComplete) {
+    const request = store.index("by-user").openKeyCursor(IDBKeyRange.only(userId));
+    request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+            onComplete();
+            return;
+        }
+        store.delete(cursor.primaryKey);
+        cursor.continue();
+    };
 }
 
 export async function readCachedDirectoryTree(token) {
@@ -148,13 +148,16 @@ export async function writeCachedDirectoryTree(token, snapshot) {
     const db = await openCacheDatabase();
     const tx = db.transaction(["directories", "files", "directory-trees"], "readwrite");
     const done = transactionDone(tx);
-    await Promise.all([
-        clearUserRecords(tx.objectStore("directories"), userId),
-        clearUserRecords(tx.objectStore("files"), userId),
-    ]);
-    for (const record of directoryRecords) tx.objectStore("directories").put(record);
-    for (const record of fileRecords) tx.objectStore("files").put(record);
-    tx.objectStore("directory-trees").delete(`user:${userId}`);
+    let remaining = 2;
+    const afterClear = () => {
+        remaining -= 1;
+        if (remaining) return;
+        for (const record of directoryRecords) tx.objectStore("directories").put(record);
+        for (const record of fileRecords) tx.objectStore("files").put(record);
+        tx.objectStore("directory-trees").delete(`user:${userId}`);
+    };
+    clearUserRecords(tx.objectStore("directories"), userId, afterClear);
+    clearUserRecords(tx.objectStore("files"), userId, afterClear);
     await done;
     if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false);
     return true;
@@ -166,11 +169,13 @@ export async function deleteCachedDirectoryTree(token) {
     const db = await openCacheDatabase();
     const tx = db.transaction(["directories", "files", "directory-trees"], "readwrite");
     const done = transactionDone(tx);
-    await Promise.all([
-        clearUserRecords(tx.objectStore("directories"), userId),
-        clearUserRecords(tx.objectStore("files"), userId),
-    ]);
-    tx.objectStore("directory-trees").delete(`user:${userId}`);
+    let remaining = 2;
+    const afterClear = () => {
+        remaining -= 1;
+        if (!remaining) tx.objectStore("directory-trees").delete(`user:${userId}`);
+    };
+    clearUserRecords(tx.objectStore("directories"), userId, afterClear);
+    clearUserRecords(tx.objectStore("files"), userId, afterClear);
     await done;
     return true;
 }
