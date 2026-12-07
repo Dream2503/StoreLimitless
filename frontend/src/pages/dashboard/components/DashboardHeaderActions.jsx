@@ -3,32 +3,40 @@ import {useLocation, useNavigate} from "react-router-dom";
 import {useTheme} from "../../../theme-context.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 
-export default function DashboardHeaderActions({active, loadingFiles, onForceRefresh}) {
+export default function DashboardHeaderActions({active, loadingFiles, onSoftRefresh, onHardRefresh}) {
     const navigate = useNavigate();
     const location = useLocation();
     const openClipboard = () => navigate("/clipboard", {state: {returnTo: location.pathname + location.search}});
     const {theme, toggleTheme} = useTheme();
     const [menu, setMenu] = useState("");
     const ref = useRef(null);
+
     useEffect(() => {
         if (!active || !menu) return;
         const close = event => { if (!ref.current?.contains(event.target)) setMenu(""); };
         const escape = event => { if (event.key === "Escape") setMenu(""); };
         document.addEventListener("pointerdown", close);
         document.addEventListener("keydown", escape);
-        return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape); };
+        return () => {
+            document.removeEventListener("pointerdown", close);
+            document.removeEventListener("keydown", escape);
+        };
     }, [active, menu]);
+
     const toggle = value => setMenu(current => current === value ? "" : value);
     const compactHeader = Boolean(window.AndroidTransfers && !window.AndroidTransfers.isHostedBackend?.());
+
     if (compactHeader) return <div className="ml-4 flex shrink-0 items-center gap-2">
         <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
         </button>
-        <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50" aria-label="Refresh from PostgreSQL and sync clipboard" onClick={() => void onForceRefresh()}>
+        <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50"
+                aria-label="Soft refresh from PostgreSQL" title="Refresh" onClick={() => void onSoftRefresh?.()}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">refresh</span>
         </button>
         <ThemeToggle/>
     </div>;
+
     return <div ref={ref} className="relative ml-4 flex shrink-0 items-center gap-2">
         <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
@@ -41,8 +49,15 @@ export default function DashboardHeaderActions({active, loadingFiles, onForceRef
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
                 Switch to {theme === "dark" ? "light" : "dark"} mode
             </button>
-            <button type="button" disabled={loadingFiles} onClick={() => { setMenu(""); void onForceRefresh(); }} className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5 disabled:opacity-50">
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>Hard refresh
+            <button type="button" disabled={loadingFiles} onClick={() => { setMenu(""); void onSoftRefresh?.(); }}
+                    className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5 disabled:opacity-50">
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
+                Soft refresh
+            </button>
+            <button type="button" disabled={loadingFiles} onClick={() => { setMenu(""); void onHardRefresh?.(); }}
+                    className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5 disabled:opacity-50">
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">sync</span>
+                Hard refresh
             </button>
         </div>}
     </div>;
