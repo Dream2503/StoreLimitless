@@ -1094,7 +1094,7 @@ see [Security notes](#security-notes).
 
 | Method and path                                   | Purpose                                                                                                            |
 |---------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `POST /auth/create-folder?directory=...&name=...` | Create a directory under the requested parent.                                                                     |
+| `POST /auth/create-folder?directory=...&name=...` | Create a directory under the requested parent; supports an optional `Idempotency-Key` header for safe retries.                                                                     |
 | `GET /auth/directory?directory=...`               | Return the immediate folder and file entries for a directory; retained for targeted refreshes after local changes. |
 | `GET /auth/search`                                | Search the user's file/directory metadata.                                                                         |
 | `GET /auth/trash`                                 | Return trashed files and directories.                                                                              |
