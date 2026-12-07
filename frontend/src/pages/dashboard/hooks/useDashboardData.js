@@ -1,7 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
-import {getCachedDirectoryByPath} from "../../../services/directoryCache/cacheManager.js";
 import {
     deleteDirectoryTreeCache,
     readDirectoryTreeCache,
@@ -73,13 +72,15 @@ async function getJSON(url, token) {
 }
 
 /**
- * Owns the complete in-memory file tree. A full tree fetch happens on mount,
- * browser reload, or an explicit refresh; changing folders only filters cache.
+ * Owns the account's lazily hydrated directory listings. Initial bootstrap
+ * loads Home only; each uncached nested path is fetched when it is opened.
+ * Explicit refresh deliberately rebuilds the complete tree from PostgreSQL.
  */
 export default function useDashboardData(currentFolder, navigate) {
     const [files, setFiles] = useState([]);
     const [folderRecords, setFolderRecords] = useState([]);
     const [directoryMetadata, setDirectoryMetadata] = useState([]);
+    const [loadedDirectoryPaths, setLoadedDirectoryPaths] = useState(() => new Set());
     const [storageUsed, setStorageUsed] = useState(null);
     const [lastSuccessfulFetchAt, setLastSuccessfulFetchAt] = useState(null);
     const [treeLoaded, setTreeLoaded] = useState(false);
@@ -91,6 +92,7 @@ export default function useDashboardData(currentFolder, navigate) {
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
     const cacheAccountRef = useRef(null);
+    const loadedDirectoryPathsRef = useRef(new Set());
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
@@ -215,31 +217,69 @@ export default function useDashboardData(currentFolder, navigate) {
                     .filter((folder) => folder && typeof folder.path === "string")
                     .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path)}));
 
-                // Persist the successful server snapshot before marking the tree
-                // ready. This creates indexed per-directory listings, including
-                // valid empty directories, for immediate future navigation.
+                // Ordinary bootstrap returns Home and its immediate children only.
+                // Preserve previously cached nested listings, but replace Home and
+                // all trash records with the latest server response. Explicit
+                // refresh returns the complete PostgreSQL tree and replaces it all.
+                let nextFiles = allFiles;
+                let nextFolders = allDirectories;
+                let nextMetadata = normalizedMetadata;
+                let nextLoadedPaths;
+                if (refreshFromPostgres) {
+                    nextLoadedPaths = new Set(normalizedMetadata.map((directory) => normalizeDirectoryPath(directory.path)));
+                } else {
+                    const cachedSnapshot = await readDirectoryTreeCache(token);
+                    if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
+                    const cachedFiles = Array.isArray(cachedSnapshot?.files) ? cachedSnapshot.files : [];
+                    const cachedFolders = Array.isArray(cachedSnapshot?.folders) ? cachedSnapshot.folders : [];
+                    const cachedMetadata = Array.isArray(cachedSnapshot?.directoryMetadata) ? cachedSnapshot.directoryMetadata : [];
+                    nextFiles = [
+                        ...cachedFiles.filter((file) => !file.is_deleted
+                            && normalizeDirectoryPath(file.directory || HOME_PATH) !== HOME_PATH),
+                        ...allFiles,
+                    ];
+                    nextFolders = [
+                        ...cachedFolders.filter((folder) => !folder.is_deleted
+                            && parentDirectoryPath(folder.path) !== HOME_PATH),
+                        ...allDirectories,
+                    ];
+                    nextMetadata = [
+                        ...cachedMetadata.filter((directory) => !directory.is_deleted
+                            && normalizeDirectoryPath(directory.path) !== HOME_PATH
+                            && parentDirectoryPath(directory.path) !== HOME_PATH),
+                        ...normalizedMetadata,
+                    ];
+                    nextLoadedPaths = new Set(cachedSnapshot?.loadedDirectoryPaths || []);
+                    nextLoadedPaths.add(HOME_PATH);
+                }
+
                 await writeDirectoryTreeCache(token, {
-                    files: allFiles,
-                    folders: allDirectories,
-                    directoryMetadata: normalizedMetadata,
+                    files: nextFiles,
+                    folders: nextFolders,
+                    directoryMetadata: nextMetadata,
+                    loadedDirectoryPaths: [...nextLoadedPaths],
                     storageUsed: Number.isFinite(storageTotal) && storageTotal >= 0 ? storageTotal : null,
                     fetchedAt,
                 });
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                 cacheAccountRef.current = token;
+                loadedDirectoryPathsRef.current = nextLoadedPaths;
+                setLoadedDirectoryPaths(nextLoadedPaths);
                 setLastSuccessfulFetchAt(fetchedAt);
 
                 // Refresh the count snapshot before React swaps the visible
-                // listing, so the next skeleton always has the latest known counts.
-                writeSessionDirectoryCountsFromRecords(token, normalizedMetadata);
-                setFiles(allFiles);
-                setFolderRecords(allDirectories);
-                setDirectoryMetadata(normalizedMetadata);
+                // listing, so every discovered nested directory has counts ready
+                // before its own listing is fetched.
+                writeSessionDirectoryCountsFromRecords(token, nextMetadata);
+                setFiles(nextFiles);
+                setFolderRecords(nextFolders);
+                setDirectoryMetadata(nextMetadata);
                 if (Number.isFinite(storageTotal) && storageTotal >= 0) {
                     setStorageUsed(storageTotal);
                 }
                 setTreeLoaded(true);
-                setLoadedFolder(currentFolderRef.current || "");
+                const activePath = normalizeDirectoryPath(currentFolderRef.current || HOME_PATH);
+                if (nextLoadedPaths.has(activePath)) setLoadedFolder(currentFolderRef.current || "");
             } catch (error) {
                 if (requestVersion === treeVersionRef.current) {
                     if (error.status === 401) {
@@ -336,35 +376,64 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? readSessionDirectoryId(token, path);
         if (targetDirectoryId != null) writeSessionDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
         writeSessionDirectoryCountsFromRecords(token, freshFolders);
+        const nextLoadedPaths = new Set(loadedDirectoryPathsRef.current);
+        nextLoadedPaths.add(path);
+        loadedDirectoryPathsRef.current = nextLoadedPaths;
+        setLoadedDirectoryPaths(nextLoadedPaths);
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata, directoryMetadata, folderRecords]);
 
-    // A cached directory is already present in the hydrated tree and can be
-    // shown immediately. A first visit with no IndexedDB listing fetches only
-    // that directory; a failed request never replaces existing state with [].
+    // Each directory is fetched lazily. Its parent listing carries the child's
+    // PostgreSQL-maintained counts, so skeletons can render before the child's
+    // own contents arrive. Deep links hydrate only the ancestor chain required
+    // to reach the requested path, never the rest of the storage hierarchy.
     useEffect(() => {
         let cancelled = false;
         const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
-        setLoadedFolder(currentFolder || "");
-        if (!treeLoaded || path === HOME_PATH) return () => { cancelled = true; };
+        if (!treeLoaded) return () => { cancelled = true; };
+        if (path === HOME_PATH) {
+            setLoadedFolder("");
+            setLoadingFiles(false);
+            return () => { cancelled = true; };
+        }
 
         const token = getToken();
         if (!token) return () => { cancelled = true; };
 
         (async () => {
             try {
-                const cached = await getCachedDirectoryByPath(token, path);
-                if (cancelled || getToken() !== token) return;
-                if (cached) {
+                if (loadedDirectoryPathsRef.current.has(path)) {
+                    setLoadedFolder(currentFolder || "");
                     setLoadingFiles(false);
                     return;
                 }
+
                 setLoadingFiles(true);
-                await refreshDirectory(path, {refreshFromPostgres: true});
+                const ancestors = [];
+                let ancestor = parentDirectoryPath(path);
+                while (ancestor !== HOME_PATH) {
+                    ancestors.unshift(ancestor);
+                    ancestor = parentDirectoryPath(ancestor);
+                }
+                ancestors.unshift(HOME_PATH);
+
+                let refreshedFromPostgres = false;
+                for (const ancestorPath of ancestors) {
+                    if (loadedDirectoryPathsRef.current.has(ancestorPath)) continue;
+                    await refreshDirectory(ancestorPath, {refreshFromPostgres: !refreshedFromPostgres});
+                    refreshedFromPostgres = true;
+                    if (cancelled || getToken() !== token) return;
+                }
+
+                if (!loadedDirectoryPathsRef.current.has(path)) {
+                    await refreshDirectory(path, {refreshFromPostgres: !refreshedFromPostgres});
+                }
+                if (!cancelled && getToken() === token) setLoadedFolder(currentFolder || "");
             } catch (error) {
                 if (!cancelled && getToken() === token) {
                     console.warn("Could not load this directory:", error);
                     setPageError(error?.message || "Could not load this directory.");
+                    setLoadedFolder(currentFolder || "");
                 }
             } finally {
                 if (!cancelled && getToken() === token) setLoadingFiles(false);
@@ -384,6 +453,8 @@ export default function useDashboardData(currentFolder, navigate) {
         setFiles([]);
         setFolderRecords([]);
         setDirectoryMetadata([]);
+        loadedDirectoryPathsRef.current = new Set();
+        setLoadedDirectoryPaths(new Set());
         setStorageUsed(null);
         setLastSuccessfulFetchAt(null);
         setTreeLoaded(false);
@@ -402,10 +473,15 @@ export default function useDashboardData(currentFolder, navigate) {
                 setFiles(snapshot.files);
                 setFolderRecords(snapshot.folders);
                 setDirectoryMetadata(Array.isArray(snapshot.directoryMetadata) ? snapshot.directoryMetadata : []);
+                const cachedLoadedPaths = new Set(snapshot.loadedDirectoryPaths || []);
+                loadedDirectoryPathsRef.current = cachedLoadedPaths;
+                setLoadedDirectoryPaths(cachedLoadedPaths);
                 setStorageUsed(snapshot.storageUsed ?? null);
                 setLastSuccessfulFetchAt(snapshot.fetchedAt ?? null);
                 setTreeLoaded(true);
-                setLoadedFolder(currentFolderRef.current || "");
+                if (cachedLoadedPaths.has(normalizeDirectoryPath(currentFolderRef.current || HOME_PATH))) {
+                    setLoadedFolder(currentFolderRef.current || "");
+                }
                 setLoadingFiles(false);
             }
             void fetchFiles(false, {background: Boolean(snapshot)});
@@ -428,10 +504,11 @@ export default function useDashboardData(currentFolder, navigate) {
             files,
             folders: folderRecords,
             directoryMetadata,
+            loadedDirectoryPaths: [...loadedDirectoryPaths],
             storageUsed,
             fetchedAt: lastSuccessfulFetchAt,
         });
-    }, [files, folderRecords, directoryMetadata, storageUsed, lastSuccessfulFetchAt, treeLoaded]);
+    }, [files, folderRecords, directoryMetadata, loadedDirectoryPaths, storageUsed, lastSuccessfulFetchAt, treeLoaded]);
 
     // Derive each folder's apparent size from unique file records in that
     // subtree. The same file can be present in overlapping cached directory
@@ -493,7 +570,9 @@ export default function useDashboardData(currentFolder, navigate) {
         setFolders: setFolderRecords,
         storageUsed,
         skeletonCounts,
-        loadingFiles,
+        loadingFiles: loadingFiles
+            || (treeLoaded && !loadedDirectoryPaths.has(normalizeDirectoryPath(currentFolder || HOME_PATH)))
+            || (treeLoaded && loadedFolder !== (currentFolder || "")),
         loadedFolder,
         pageError,
         setPageError,
