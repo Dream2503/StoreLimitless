@@ -9,7 +9,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 
 from backend.database.connection import POOL
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.database.models import User
 from core.transfers.single_flight import SingleFlight
 from core.utils.env import SECRET_KEY
@@ -149,7 +149,7 @@ async def get_authenticated_cached_user(username: str) -> User:
         durable_user = await User.get_from_database(username)
         if durable_user is None:
             raise HTTPException(status_code=401, detail="Account no longer exists")
-        await Redis.set(f"user:{username}", durable_user)
+        await MemoryManager.set(f"user:{username}", durable_user)
         return durable_user
 
     try:
