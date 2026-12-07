@@ -21,6 +21,11 @@ class SingleProcessDeploymentTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "WEB_CONCURRENCY=1"):
                     validate_single_process_backend()
 
+    def test_gunicorn_is_rejected(self) -> None:
+        with patch.dict("os.environ", {"SERVER_SOFTWARE": "gunicorn/23.0.0"}):
+            with self.assertRaisesRegex(RuntimeError, "Gunicorn workers are not supported"):
+                validate_single_process_backend()
+
 
 if __name__ == "__main__":
     unittest.main()
