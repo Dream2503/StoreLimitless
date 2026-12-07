@@ -50,14 +50,46 @@ export async function deleteDirectoryTreeCache(token) {
     }
 }
 
-function sessionCountKey(token, path) {
-    return SESSION_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(normalizePath(path));
+function sessionCountKey(token, directoryId) {
+    return SESSION_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(String(directoryId));
 }
 
-export function readSessionDirectoryCounts(token, path) {
-    if (!token || typeof sessionStorage === "undefined") return null;
+function sessionDirectoryIndexKey(token) {
+    return "storelimitless:directory-index:" + encodeURIComponent(accountKey(token));
+}
+
+function readDirectoryIdIndex(token) {
+    if (!token || typeof sessionStorage === "undefined") return {};
     try {
-        const raw = sessionStorage.getItem(sessionCountKey(token, path));
+        const value = JSON.parse(sessionStorage.getItem(sessionDirectoryIndexKey(token)) || "{}");
+        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch {
+        return {};
+    }
+}
+
+export function readSessionDirectoryId(token, path) {
+    if (!token || typeof path !== "string") return null;
+    const directoryId = readDirectoryIdIndex(token)[normalizePath(path)];
+    return directoryId == null || directoryId === "" ? null : String(directoryId);
+}
+
+function writeSessionDirectoryId(token, path, directoryId) {
+    if (!token || typeof sessionStorage === "undefined" || !path || directoryId == null) return false;
+    try {
+        const index = readDirectoryIdIndex(token);
+        index[normalizePath(path)] = String(directoryId);
+        sessionStorage.setItem(sessionDirectoryIndexKey(token), JSON.stringify(index));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function readSessionDirectoryCounts(token, directoryId) {
+    if (!token || directoryId == null || typeof sessionStorage === "undefined") return null;
+    try {
+        const raw = sessionStorage.getItem(sessionCountKey(token, directoryId));
         if (!raw) return null;
         const value = JSON.parse(raw);
         const directoryCount = Number(value?.directory_count);
@@ -70,18 +102,18 @@ export function readSessionDirectoryCounts(token, path) {
     }
 }
 
-export function writeSessionDirectoryCounts(token, path, counts) {
-    if (!token || typeof sessionStorage === "undefined" || !counts) return false;
+export function writeSessionDirectoryCounts(token, directoryId, counts, path = null) {
+    if (!token || directoryId == null || typeof sessionStorage === "undefined" || !counts) return false;
     const directoryCount = Number(counts.directory_count);
     const fileCount = Number(counts.file_count);
     if (!Number.isSafeInteger(directoryCount) || directoryCount < 0
         || !Number.isSafeInteger(fileCount) || fileCount < 0) return false;
     try {
-        sessionStorage.setItem(sessionCountKey(token, path), JSON.stringify({
+        sessionStorage.setItem(sessionCountKey(token, directoryId), JSON.stringify({
             directory_count: directoryCount,
             file_count: fileCount,
-            updated_at: Date.now(),
         }));
+        if (path) writeSessionDirectoryId(token, path, directoryId);
         return true;
     } catch {
         return false;
@@ -91,18 +123,21 @@ export function writeSessionDirectoryCounts(token, path, counts) {
 export function writeSessionDirectoryCountsFromRecords(token, records) {
     if (!token || !Array.isArray(records)) return;
     for (const record of records) {
-        if (typeof record?.path !== "string") continue;
-        writeSessionDirectoryCounts(token, record.path, record);
+        const directoryId = record?.id ?? record?.directory_id;
+        if (directoryId == null || typeof record?.path !== "string") continue;
+        writeSessionDirectoryCounts(token, directoryId, record, record.path);
     }
 }
 
 export function clearSessionDirectoryCounts(token) {
     if (!token || typeof sessionStorage === "undefined") return;
-    const prefix = SESSION_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":";
+    const accountPrefix = encodeURIComponent(accountKey(token));
+    const prefix = SESSION_COUNTS_PREFIX + accountPrefix + ":";
+    const indexKey = sessionDirectoryIndexKey(token);
     try {
         for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
             const key = sessionStorage.key(index);
-            if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+            if (key?.startsWith(prefix) || key === indexKey) sessionStorage.removeItem(key);
         }
     } catch {
         // Session storage is optional; cache cleanup must never block logout.
@@ -110,7 +145,8 @@ export function clearSessionDirectoryCounts(token) {
 }
 
 export function saveHomeDirectoryCounts(token, profile) {
-    return writeSessionDirectoryCounts(token, "/home", {
+    const directoryId = profile?.home_directory_id ?? profile?.home_directory?.id;
+    return writeSessionDirectoryCounts(token, directoryId, {
         directory_count: profile?.home_directory_count,
         file_count: profile?.home_file_count,
     });
