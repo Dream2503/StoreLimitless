@@ -339,109 +339,133 @@ class File(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                current = connection.execute(
-                    """
-                    SELECT directory_id
-                    FROM public.files
-                    WHERE id = %s AND username = %s
-                    FOR UPDATE;
-                    """,
-                    (self.id, self.username),
-                ).fetchone()
-                if current is None:
-                    raise ValueError("File no longer exists for this user")
-
-                directory_ids = sorted({int(current["directory_id"]), int(self.directory_id)})
-                locked_directories = connection.execute(
-                    """
-                    SELECT id, deleted_at
-                    FROM public.directories
-                    WHERE username = %s AND id = ANY(%s)
-                    ORDER BY id
-                    FOR UPDATE;
-                    """,
-                    (self.username, directory_ids),
-                ).fetchall()
-                if len(locked_directories) != len(directory_ids):
-                    raise ValueError("Source or destination directory no longer exists")
-                destination_row = next(
-                    (row for row in locked_directories if int(row["id"]) == self.directory_id),
-                    None,
-                )
-                if destination_row is None or destination_row["deleted_at"] is not None:
-                    raise ValueError("Destination directory is no longer active")
-
-                # PostgreSQL triggers update the old/new directory counters
-                # atomically with this file-row update.
-                if self.deleted_at is None:
-                    conflict = connection.execute(
-                        "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
-                        (self.username, self.directory_id, self.name, self.id),
-                    ).fetchone()
-                    if conflict is not None:
-                        original = Path(self.name)
-                        suffix = 1
-                        while True:
-                            candidate = f"{original.stem}({suffix}){original.suffix}"
-                            if connection.execute(
-                                "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
-                                (self.username, self.directory_id, candidate, self.id),
-                            ).fetchone() is None:
-                                self.name = candidate
-                                break
-                            suffix += 1
-                        params = (
-                            self.directory_id, self.name, self.type, self.size,
-                            self.modified_at, self.deleted_at,
-                        )
-                        if include_links:
-                            params += (self.description,)
-                        params += (self.id, self.username)
-
-                updated = connection.execute(
-                    f"""
-                    UPDATE public.files
-                    SET directory_id = %s,
-                        name = %s,
-                        type = %s,
-                        size = %s,
-                        modified_at = %s,
-                        deleted_at = %s
-                        {description_assignment}
-                    WHERE id = %s AND username = %s
-                    RETURNING public_slug, description;
-                    """,
-                    params,
-                ).fetchone()
-                if updated is None:
-                    raise ValueError("File no longer exists for this user")
-
-                if include_links:
-                    connection.execute(
+                for attempt in range(3):
+                    # Acquire directory locks before the file-row lock. Tree
+                    # deletion uses the same directory -> file lock order.
+                    observed = connection.execute(
                         """
-                        INSERT INTO public.file_links (file_id, links)
-                        VALUES (%s, %s)
-                        ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                        SELECT directory_id
+                        FROM public.files
+                        WHERE id = %s AND username = %s;
                         """,
-                        (self.id, Jsonb(self.links)),
+                        (self.id, self.username),
+                    ).fetchone()
+                    if observed is None:
+                        raise ValueError("File no longer exists for this user")
+
+                    observed_directory_id = int(observed["directory_id"])
+                    directory_ids = sorted({observed_directory_id, int(self.directory_id)})
+                    locked_directories = connection.execute(
+                        """
+                        SELECT id, deleted_at
+                        FROM public.directories
+                        WHERE username = %s AND id = ANY(%s)
+                        ORDER BY id
+                        FOR UPDATE;
+                        """,
+                        (self.username, directory_ids),
+                    ).fetchall()
+                    if len(locked_directories) != len(directory_ids):
+                        raise ValueError("Source or destination directory no longer exists")
+
+                    current = connection.execute(
+                        """
+                        SELECT directory_id
+                        FROM public.files
+                        WHERE id = %s AND username = %s
+                        FOR UPDATE;
+                        """,
+                        (self.id, self.username),
+                    ).fetchone()
+                    if current is None:
+                        raise ValueError("File no longer exists for this user")
+                    if int(current["directory_id"]) != observed_directory_id:
+                        connection.rollback()
+                        if attempt < 2:
+                            continue
+                        raise ValueError("File moved concurrently; retry the operation")
+
+                    destination_row = next(
+                        (row for row in locked_directories if int(row["id"]) == self.directory_id),
+                        None,
                     )
-                    total_parts = len(self.links)
-                else:
-                    part_row = connection.execute(
-                        """
-                        SELECT jsonb_array_length(links) AS total_parts
-                        FROM public.file_links
-                        WHERE file_id = %s;
-                        """,
-                        (self.id,),
-                    ).fetchone()
-                    if part_row is None:
-                        raise RuntimeError("File chunk-reference record is missing")
-                    total_parts = int(part_row["total_parts"])
+                    if destination_row is None or destination_row["deleted_at"] is not None:
+                        raise ValueError("Destination directory is no longer active")
 
-                self.public_slug = str(updated["public_slug"])
-                self.description = updated["description"]
-                connection.commit()
+                    # PostgreSQL triggers update the old/new directory counters
+                    # atomically with this file-row update.
+                    if self.deleted_at is None:
+                        conflict = connection.execute(
+                            "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
+                            (self.username, self.directory_id, self.name, self.id),
+                        ).fetchone()
+                        if conflict is not None:
+                            original = Path(self.name)
+                            suffix = 1
+                            while True:
+                                candidate = f"{original.stem}({suffix}){original.suffix}"
+                                if connection.execute(
+                                    "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
+                                    (self.username, self.directory_id, candidate, self.id),
+                                ).fetchone() is None:
+                                    self.name = candidate
+                                    break
+                                suffix += 1
+                            params = (
+                                self.directory_id, self.name, self.type, self.size,
+                                self.modified_at, self.deleted_at,
+                            )
+                            if include_links:
+                                params += (self.description,)
+                            params += (self.id, self.username)
+
+                    updated = connection.execute(
+                        f"""
+                        UPDATE public.files
+                        SET directory_id = %s,
+                            name = %s,
+                            type = %s,
+                            size = %s,
+                            modified_at = %s,
+                            deleted_at = %s
+                            {description_assignment}
+                        WHERE id = %s AND username = %s
+                        RETURNING public_slug, description;
+                        """,
+                        params,
+                    ).fetchone()
+                    if updated is None:
+                        raise ValueError("File no longer exists for this user")
+
+                    if include_links:
+                        connection.execute(
+                            """
+                            INSERT INTO public.file_links (file_id, links)
+                            VALUES (%s, %s)
+                            ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                            """,
+                            (self.id, Jsonb(self.links)),
+                        )
+                        total_parts = len(self.links)
+                    else:
+                        part_row = connection.execute(
+                            """
+                            SELECT jsonb_array_length(links) AS total_parts
+                            FROM public.file_links
+                            WHERE file_id = %s;
+                            """,
+                            (self.id,),
+                        ).fetchone()
+                        if part_row is None:
+                            raise RuntimeError("File chunk-reference record is missing")
+                        total_parts = int(part_row["total_parts"])
+
+                    self.public_slug = str(updated["public_slug"])
+                    self.description = updated["description"]
+                    connection.commit()
+                    break
+                else:
+                    raise RuntimeError("Could not acquire a stable file/directory lock set")
             except Exception as e:
                 connection.rollback()
                 write_log("ERROR", Database, "UPDATE FILE", self.username, f"Failed to update file: {e}")
@@ -675,15 +699,53 @@ class File(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                connection.execute(
-                    """
-                    DELETE
-                    FROM files
-                    WHERE id = %s;
-                    """,
-                    (self.id,),
-                )
-                connection.commit()
+                for attempt in range(3):
+                    observed = connection.execute(
+                        "SELECT directory_id FROM public.files WHERE id = %s AND username = %s;",
+                        (self.id, self.username),
+                    ).fetchone()
+                    if observed is None:
+                        connection.commit()
+                        break
+
+                    directory_id = int(observed["directory_id"])
+                    directory = connection.execute(
+                        """
+                        SELECT id FROM public.directories
+                        WHERE id = %s AND username = %s
+                        FOR UPDATE;
+                        """,
+                        (directory_id, self.username),
+                    ).fetchone()
+                    if directory is None:
+                        raise ValueError("File parent directory no longer exists")
+
+                    current = connection.execute(
+                        """
+                        SELECT directory_id FROM public.files
+                        WHERE id = %s AND username = %s
+                        FOR UPDATE;
+                        """,
+                        (self.id, self.username),
+                    ).fetchone()
+                    if current is None:
+                        connection.commit()
+                        break
+                    if int(current["directory_id"]) != directory_id:
+                        connection.rollback()
+                        if attempt < 2:
+                            continue
+                        raise ValueError("File moved concurrently; retry deletion")
+
+                    connection.execute(
+                        "DELETE FROM public.files WHERE id = %s AND username = %s;",
+                        (self.id, self.username),
+                    )
+                    connection.commit()
+                    break
+                else:
+                    raise RuntimeError("Could not acquire a stable file/directory lock set")
+
                 await MemoryManager.delete(f"user:{self.username}:files {self.id}", "File")
                 MemoryManager.mark_metadata_dirty(self.username)
 
@@ -713,25 +775,80 @@ class File(StoreLimitlessModel):
         if not expired:
             return
 
+        expired_ids = [int(file.id) for file in expired if file.id is not None]
+        deleted_ids: list[int] = []
+
         with POOL.connection() as connection:
             try:
+                for attempt in range(3):
+                    observed = connection.execute(
+                        """
+                        SELECT id, directory_id
+                        FROM public.files
+                        WHERE username = %s
+                          AND id = ANY(%s)
+                          AND deleted_at IS NOT NULL
+                          AND deleted_at < %s
+                        ORDER BY id;
+                        """,
+                        (username, expired_ids, cutoff),
+                    ).fetchall()
+                    if not observed:
+                        connection.commit()
+                        break
 
-                connection.execute(
-                    """
-                    DELETE
-                    FROM files
-                    WHERE username = %s
-                      AND id = ANY (%s);
-                    """,
-                    (
-                        username,
-                        [file.id for file in expired],
-                    ),
-                )
-                connection.commit()
+                    directory_ids = sorted({int(row["directory_id"]) for row in observed})
+                    locked = connection.execute(
+                        """
+                        SELECT id
+                        FROM public.directories
+                        WHERE username = %s AND id = ANY(%s)
+                        ORDER BY id
+                        FOR UPDATE;
+                        """,
+                        (username, directory_ids),
+                    ).fetchall()
+                    if len(locked) != len(directory_ids):
+                        raise ValueError("A file parent directory no longer exists")
 
-                for file in expired:
-                    await MemoryManager.delete(f"user:{username}:files {file.id}", "File")
+                    current = connection.execute(
+                        """
+                        SELECT id, directory_id
+                        FROM public.files
+                        WHERE username = %s AND id = ANY(%s)
+                        ORDER BY id
+                        FOR UPDATE;
+                        """,
+                        (username, expired_ids),
+                    ).fetchall()
+                    current_directory_ids = {int(row["directory_id"]) for row in current}
+                    if not current_directory_ids.issubset(set(directory_ids)):
+                        connection.rollback()
+                        if attempt < 2:
+                            continue
+                        raise ValueError("A file moved concurrently; retry trash cleanup")
+
+                    deleted = connection.execute(
+                        """
+                        DELETE FROM public.files
+                        WHERE username = %s
+                          AND id = ANY(%s)
+                          AND deleted_at IS NOT NULL
+                          AND deleted_at < %s
+                        RETURNING id;
+                        """,
+                        (username, expired_ids, cutoff),
+                    ).fetchall()
+                    deleted_ids = [int(row["id"]) for row in deleted]
+                    connection.commit()
+                    break
+                else:
+                    raise RuntimeError("Could not acquire a stable file/directory lock set")
+
+                for file_id in deleted_ids:
+                    await MemoryManager.delete(f"user:{username}:files {file_id}", "File")
+                if deleted_ids:
+                    MemoryManager.mark_metadata_dirty(username)
 
             except Exception as e:
                 connection.rollback()
