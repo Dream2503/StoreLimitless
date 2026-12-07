@@ -201,24 +201,71 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         );
     }, [runBackgroundDashboardMutation, setFiles]);
 
+    // Favorite toggles remain responsive while writes are in flight. Each item
+    // keeps its last confirmed state and latest requested state; writes are
+    // serialized and intermediate clicks are coalesced instead of discarded.
+    const pendingFavoriteMutationsRef = useRef(new Map());
+    const queueBackgroundFavoriteMutation = useCallback((key, currentFavorite, optimisticUpdate, persist, fallbackMessage) => {
+        const pending = pendingFavoriteMutationsRef.current;
+        let mutation = pending.get(key);
+        if (!mutation) {
+            mutation = {
+                confirmed: Boolean(currentFavorite),
+                desired: Boolean(currentFavorite),
+                running: false,
+            };
+            pending.set(key, mutation);
+        }
+
+        mutation.desired = !mutation.desired;
+        optimisticUpdate(mutation.desired);
+
+        if (mutation.running) return;
+        mutation.running = true;
+
+        const drain = async () => {
+            while (true) {
+                const target = mutation.desired;
+                if (target === mutation.confirmed) return;
+
+                try {
+                    await persist(target);
+                    mutation.confirmed = target;
+                } catch (error) {
+                    // A newer click may have cancelled the failed target. In that
+                    // case keep draining toward the latest desired state.
+                    if (mutation.desired !== target) continue;
+
+                    mutation.desired = mutation.confirmed;
+                    optimisticUpdate(mutation.confirmed);
+                    setPageError(error instanceof Error ? error.message : fallbackMessage);
+                    return;
+                }
+            }
+        };
+
+        void Promise.resolve().then(drain).catch((error) => {
+            mutation.desired = mutation.confirmed;
+            optimisticUpdate(mutation.confirmed);
+            setPageError(error instanceof Error ? error.message : fallbackMessage);
+        }).finally(() => {
+            if (pending.get(key) === mutation) pending.delete(key);
+            mutation.running = false;
+        });
+    }, [setPageError]);
+
     const handleToggleFileFavorite = useCallback((file) => {
         const id = String(file.id);
-        const previousFavorite = Boolean(file.favorite);
-        const nextFavorite = !previousFavorite;
-        runBackgroundDashboardMutation(
+        queueBackgroundFavoriteMutation(
             `file:favorite:${id}`,
-            () => setFiles(current => current.map(item =>
+            Boolean(file.favorite),
+            nextFavorite => setFiles(current => current.map(item =>
                 String(item.id) === id ? {...item, favorite: nextFavorite} : item
             )),
-            () => updateFileActivity(file.id, {favorite: nextFavorite}),
-            () => setFiles(current => current.map(item =>
-                String(item.id) === id && Boolean(item.favorite) === nextFavorite
-                    ? {...item, favorite: previousFavorite}
-                    : item
-            )),
+            nextFavorite => updateFileActivity(file.id, {favorite: nextFavorite}),
             "Could not update file favorite."
         );
-    }, [runBackgroundDashboardMutation, setFiles]);
+    }, [queueBackgroundFavoriteMutation, setFiles]);
 
     const handleToggleFolderFavorite = useCallback((folder) => {
         const id = String(folder.id);
@@ -227,14 +274,14 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             setPageError("Sign in again to update folder favorites.");
             return;
         }
-        const previousFavorite = Boolean(folder.favorite);
-        const nextFavorite = !previousFavorite;
-        runBackgroundDashboardMutation(
+        queueBackgroundFavoriteMutation(
             `folder:favorite:${id}`,
-            () => setFolders(current => current.map(item =>
+            Boolean(folder.favorite),
+            nextFavorite => setFolders(current => current.map(item =>
                 String(item.id) === id ? {...item, favorite: nextFavorite} : item
             )),
-            async () => {
+            async nextFavorite => {
+                if (token !== getToken()) throw new Error("Sign in again to update folder favorites.");
                 const response = await fetch(API_URL + "/auth/directory/" + encodeURIComponent(folder.id) + "/activity", {
                     method: "PATCH",
                     headers: {Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json"},
@@ -246,14 +293,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                     throw new Error(typeof result.detail === "string" ? result.detail : "Could not update folder favorite.");
                 }
             },
-            () => setFolders(current => current.map(item =>
-                String(item.id) === id && Boolean(item.favorite) === nextFavorite
-                    ? {...item, favorite: previousFavorite}
-                    : item
-            )),
             "Could not update folder favorite."
         );
-    }, [runBackgroundDashboardMutation, setFolders, setPageError]);
+    }, [queueBackgroundFavoriteMutation, setFolders, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
