@@ -333,7 +333,7 @@ async def upload_link(
             links=list(source_file.links),
             username=user.username,
         )
-        await copied_file.save(idempotency_key=job_id)
+        await copied_file.save()
         progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", copied_file.size)
         progress.transfer = copied_file.size
         await MemoryManager.set(job_id, progress)
