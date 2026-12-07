@@ -51,6 +51,26 @@ class Directory(StoreLimitlessModel):
         requested_path = self.path
         with POOL.connection() as connection:
             try:
+                if idempotency_key:
+                    existing_request = connection.execute(
+                        """
+                        SELECT id, path, public_slug, create_request_path
+                        FROM public.directories
+                        WHERE username = %s AND create_request_id = %s;
+                        """,
+                        (self.username, idempotency_key),
+                    ).fetchone()
+                    if existing_request is not None:
+                        if str(existing_request["create_request_path"]) != str(requested_path):
+                            raise ValueError("Folder-create idempotency key was reused for a different path")
+                        self.id = int(existing_request["id"])
+                        self.path = Path(str(existing_request["path"]))
+                        self.public_slug = str(existing_request["public_slug"])
+                        connection.commit()
+                        await MemoryManager.set(f"user:{self.username}:directories", self)
+                        MemoryManager.mark_metadata_dirty(self.username)
+                        return
+
                 if self.path != Path("/home"):
                     parent = connection.execute(
                         """
