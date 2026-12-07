@@ -219,7 +219,7 @@ async def upload_file(
         if latest_batch is None or latest_batch.get("username") != user.username or latest_batch.get("cancelled") or latest_batch.get("status") in {
             "cancelled", "completed", "error"}:
             await cleanup_upload_artifacts(job_id)
-            await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+            await MemoryManager.remove_members(user_upload_jobs_key(user.username), job_id)
             await MemoryManager.delete_key(upload_job_key(job_id))
             await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
@@ -322,7 +322,7 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             "name": str(metadata.get("name") or progress.name or "Upload"),
             "status": resolve_upload_job_status(message, metadata),
             "queue_position": (await queue_positions()).get(job_id),
-            "browser_ready": bool(await MemoryManager.client.key_exists(upload_session_key(job_id))),
+            "browser_ready": bool(await MemoryManager.contains_key(upload_session_key(job_id))),
             "paused": bool(metadata.get("paused")),
             "message": message,
             "transfer": max(0, int(progress.transfer or 0)),
@@ -359,7 +359,7 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
     metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
 
     if metadata is None:
-        await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+        await MemoryManager.remove_members(user_upload_jobs_key(user.username), job_id)
         return JSONResponse({"message": "Upload job dismissed"})
 
     if metadata.get("username") != user.username:
@@ -389,7 +389,7 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
             "message": current_message,
         }, ttl_seconds=24 * 60 * 60,
     )
-    await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+    await MemoryManager.remove_members(user_upload_jobs_key(user.username), job_id)
     await MemoryManager.delete_key(upload_job_key(job_id))
     await MemoryManager.delete(job_id, "Progress")
     return JSONResponse({"message": "Upload job dismissed"})
@@ -507,15 +507,15 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
     async def discard_display_progress() -> None:
         # Display telemetry must never mask the original chunk error.
         try:
-            await MemoryManager.client.hash_delete(progress_key, str(offset))
+            await MemoryManager.remove_fields(progress_key, str(offset))
         except Exception as error:
             if not MemoryManager.is_transient_error(error):
                 raise
 
     async def update_display_progress(position: int) -> None:
         try:
-            await MemoryManager.client.hash_set(progress_key, str(offset), str(min(total, position)))
-            await MemoryManager.client.set_ttl(progress_key, 60 * 60)
+            await MemoryManager.set_field(progress_key, str(offset), str(min(total, position)))
+            await MemoryManager.set_expiry(progress_key, 60 * 60)
         except Exception as error:
             if not MemoryManager.is_transient_error(error):
                 raise
