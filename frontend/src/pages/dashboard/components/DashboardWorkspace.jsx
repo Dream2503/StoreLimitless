@@ -91,7 +91,6 @@ export default function DashboardWorkspace(props) {
         fetchFiles,
         onSoftRefresh,
         onHardRefresh,
-        skeletonCounts,
         searchError,
         isSearching,
         loadingFiles,
