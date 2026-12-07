@@ -1453,7 +1453,7 @@ class MainActivity : Activity() {
                     .setMessage(
                         "This removes reusable downloaded storage chunks from transfer/cached. " +
                             "This affects only the local server on this phone. " +
-                            "SQLite, backups, active transfer files, upload/download sessions, and stored files are kept."
+                            "Backups, active transfer files, upload/download sessions, and stored files are kept while the local backend remains running."
                     )
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Clear cache") { _, _ ->
