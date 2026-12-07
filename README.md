@@ -877,9 +877,8 @@ The tree cache is account-scoped and indexed by the existing directory IDs and p
   remains in the backend process-local cache, but active descendants are not serialized to the browser until their parent path is opened.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
   `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its account-scoped mappings. 
-- **Explicit soft and hard refresh:** both refresh controls first render skeletons using the last successful per-directory counts in sessionStorage, then request `GET /auth/tree?refresh=true`. This authenticated route reloads the account row and rebuilds its directory/file metadata mappings from PostgreSQL; no preliminary count query or IndexedDB listing read is used. A successful response atomically replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. Hard refresh bypasses the existing IndexedDB listing without deleting it before the request; if PostgreSQL refresh fails, the last successful listing remains available.
-- **Website, cloud, and Android:** desktop, cloud and Android use the same process-local Python state manager. Full-cache
-  rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
+- **Dashboard startup and browser reload:** after hydrating the account-scoped IndexedDB snapshot, the dashboard performs the soft-refresh path automatically and requests `GET /auth/tree?refresh=true`. It renders skeletons using the last successful per-directory counts in sessionStorage while PostgreSQL rebuilds the directory/file metadata. A successful response replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. If PostgreSQL refresh fails, the last successful listing remains available. There are no manual soft-refresh or hard-refresh buttons; a normal browser reload is the refresh action.
+- **Website, cloud, and Android:** desktop, cloud and Android use the same process-local Python state manager. Full-cache rebuild paths are shared across platforms. The website's normal page load/reload and Android pull-to-refresh use the soft-refresh path.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
   upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
   session authorizes a single-flight metadata recovery without asking for credentials again.
@@ -892,7 +891,7 @@ The tree cache is account-scoped and indexed by the existing directory IDs and p
 
 The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads use the process-local Python state manager on every platform.
 
-The shallow bootstrap keeps initial payloads small while preserving the existing full-tree endpoint for explicit soft/hard refresh. PostgreSQL remains the source of truth for account and filesystem metadata; the same process-local Python state manager on desktop, cloud and Android stores rebuildable metadata caches and transient coordination/job state.
+The shallow bootstrap keeps initial payloads small while preserving the full-tree endpoint for the dashboard's automatic soft refresh on page load/reload. PostgreSQL remains the source of truth for account and filesystem metadata; the same process-local Python state manager on desktop, cloud and Android stores rebuildable metadata caches and transient coordination/job state.
 
 File listings store `total_parts` without transferring the `links` JSONB arrays.
 Content operations resolve owned files and load their ordered chunk references on
@@ -1923,11 +1922,9 @@ This project should be treated as a self-hosted application that requires securi
 
 ### Dashboard folder contents appear stale
 
-- Use the refresh icon beside the clipboard and theme controls to rebuild the account's directory/file metadata cache from PostgreSQL through
-  `GET /auth/tree?refresh=true`.
-- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from the process cache (Android) or process-local state (desktop/cloud); it does not query
-  PostgreSQL for a new directory snapshot.
-- If the local metadata cache is unavailable, use the explicit refresh icon or sign out and sign in again.
+- Reload the browser tab (F5/Ctrl+R) to rebuild the account's directory/file metadata cache from PostgreSQL through
+  `GET /auth/tree?refresh=true`. Android users can use the top-edge pull-to-refresh gesture.
+- If the local metadata cache is unavailable, reload the browser tab or sign out and sign in again.
 - If a completed upload is missing, check its tray/status and server logs; successful jobs normally refresh their destination directory automatically.
 
 ### The page loads but requests fail
@@ -2045,7 +2042,7 @@ At minimum, test the affected workflow through the same path a user uses:
     still
     scrolls the workspace and that cancelled/out-of-bounds gestures do not trigger a move.
 15. At the top of the scroll chain, test the app-managed refresh gesture with a deliberate upward mouse-wheel gesture and a downward touch pull; verify
-    ordinary scrolling does not trigger it and that the dashboard's explicit Refresh button still reloads file/folder data.
+    ordinary scrolling does not trigger it and that a normal browser reload performs the PostgreSQL-backed soft refresh.
 16. With at least two active files selected, create a named ZIP download and verify the browser receives a valid archive while the backend streams source
     files without staging a complete ZIP on disk. Check that an expired ZIP token is rejected and that the browser-facing response includes the required
     CORS headers in CLOUD mode.
