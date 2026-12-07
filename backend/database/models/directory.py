@@ -168,7 +168,7 @@ class Directory(StoreLimitlessModel):
                 for attempt in range(3):
                     observed = connection.execute(
                         """
-                        SELECT path
+                        SELECT path, deleted_at
                         FROM public.directories
                         WHERE id = %s AND username = %s;
                         """,
@@ -193,7 +193,7 @@ class Directory(StoreLimitlessModel):
 
                     current = connection.execute(
                         """
-                        SELECT path
+                        SELECT path, deleted_at
                         FROM public.directories
                         WHERE id = %s AND username = %s
                         FOR UPDATE;
@@ -202,7 +202,10 @@ class Directory(StoreLimitlessModel):
                     ).fetchone()
                     if current is None:
                         raise ValueError("Directory no longer exists for this user")
-                    if str(current["path"]) != str(observed["path"]):
+                    if (
+                        str(current["path"]) != str(observed["path"])
+                        or current["deleted_at"] != observed["deleted_at"]
+                    ):
                         connection.rollback()
                         if attempt < 2:
                             continue
