@@ -487,11 +487,17 @@ async def main() -> None:
             await gather(*background_tasks, return_exceptions=True)
 
         # Fallback for bind/startup failures that never reach ASGI shutdown.
-        # Normally the application lifespan already performed this cleanup.
         try:
             await shutdown_upload_workers()
         finally:
-            pass  # FastAPI lifespan already stopped the scheduler and state manager.
+            from backend.database.state_store import MemoryManager
+            try:
+                await wait_for(MemoryManager.close(), timeout=2)
+            except Exception as error:
+                write_log(
+                    "WARNING", Database, "LIFECYCLE", "server",
+                    f"Could not close fallback memory state: {type(error).__name__}",
+                )
 
         if browser_setup_thread is not None and browser_setup_thread.is_alive():
             await to_thread(browser_setup_thread.join, 4)
