@@ -178,18 +178,110 @@ AS $function$
 DECLARE root_path TEXT; root_deleted_at TIMESTAMPTZ; parent_path TEXT;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended(p_username, 730201));
-    SELECT path, deleted_at INTO root_path, root_deleted_at
-    FROM public.directories WHERE id = p_directory_id AND username = p_username FOR UPDATE;
+    -- Read the path without taking a row lock, then acquire the parent and
+    -- subtree rows together in stable ID order to match all other mutations.
+    SELECT path INTO root_path
+    FROM public.directories WHERE id = p_directory_id AND username = p_username;
     IF NOT FOUND THEN RETURN; END IF;
-    IF root_path = '/home' THEN RAISE EXCEPTION 'Home cannot be permanently deleted'; END IF;
-    IF root_deleted_at IS NULL THEN RAISE EXCEPTION 'Directory must be in trash before permanent deletion'; END IF;
-    parent_path := regexp_replace(root_path, '/[^/]+$', '');
+    parent_path := regexp_replace(root_path, '/[^/]+
+    WHERE d.username = p_username
+      AND (d.path = root_path OR left(d.path, length(root_path) + 1) = root_path || '/')
+      AND f.directory_id = d.id;
+
+    DELETE FROM public.directories
+    WHERE username = p_username
+      AND (path = root_path OR left(path, length(root_path) + 1) = root_path || '/');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.storelimitless_reconcile_directory_counts()
+RETURNS JSONB LANGUAGE plpgsql SET search_path = pg_catalog, public
+AS $function$
+DECLARE directories_updated BIGINT; users_updated BIGINT;
+BEGIN
+    LOCK TABLE public.directories, public.files IN SHARE ROW EXCLUSIVE MODE;
+
+    INSERT INTO public.directories (path, modified_at, deleted_at, username)
+    SELECT '/home', NOW(), NULL, u.username FROM public.users AS u
+    WHERE NOT EXISTS (
+        SELECT 1 FROM public.directories AS h
+        WHERE h.username = u.username AND h.path = '/home'
+    )
+    ON CONFLICT (path, username) DO NOTHING;
+
+    WITH expected AS (
+        SELECT p.id,
+            (SELECT COUNT(*)::INTEGER FROM public.directories AS c
+             WHERE c.username = p.username AND c.deleted_at IS NULL
+               AND regexp_replace(c.path, '/[^/]+$', '') = p.path) AS directory_count,
+            (SELECT COUNT(*)::INTEGER FROM public.files AS f
+             WHERE f.directory_id = p.id AND f.deleted_at IS NULL
+               AND f.name NOT IN ('.clipboard.json', '.__folder__')) AS file_count
+        FROM public.directories AS p
+    )
+    UPDATE public.directories AS d
+    SET directory_count = e.directory_count, file_count = e.file_count
+    FROM expected AS e
+    WHERE d.id = e.id
+      AND (d.directory_count IS DISTINCT FROM e.directory_count
+           OR d.file_count IS DISTINCT FROM e.file_count);
+    GET DIAGNOSTICS directories_updated = ROW_COUNT;
+
+    UPDATE public.users AS u
+    SET home_directory_count = h.directory_count, home_file_count = h.file_count
+    FROM public.directories AS h
+    WHERE h.username = u.username AND h.path = '/home'
+      AND (u.home_directory_count IS DISTINCT FROM h.directory_count
+           OR u.home_file_count IS DISTINCT FROM h.file_count);
+    GET DIAGNOSTICS users_updated = ROW_COUNT;
+
+    RETURN jsonb_build_object(
+        'directories_updated', directories_updated,
+        'users_updated', users_updated,
+        'verified',
+        NOT EXISTS (
+            SELECT 1 FROM public.directories AS d
+            WHERE d.directory_count <> (
+                SELECT COUNT(*)::INTEGER FROM public.directories AS c
+                WHERE c.username = d.username AND c.deleted_at IS NULL
+                  AND regexp_replace(c.path, '/[^/]+$', '') = d.path
+            )
+            OR d.file_count <> (
+                SELECT COUNT(*)::INTEGER FROM public.files AS f
+                WHERE f.directory_id = d.id AND f.deleted_at IS NULL
+                  AND f.name NOT IN ('.clipboard.json', '.__folder__')
+            )
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM public.users AS u
+            LEFT JOIN public.directories AS h
+              ON h.username = u.username AND h.path = '/home'
+            WHERE h.id IS NULL
+               OR u.home_directory_count IS DISTINCT FROM h.directory_count
+               OR u.home_file_count IS DISTINCT FROM h.file_count
+        )
+    );
+END;
+$function$;
+
+-- Normalize Phase Four backfill values against the complete internal-file exclusion list.
+SELECT public.storelimitless_reconcile_directory_counts();
+
+COMMENT ON COLUMN public.files.upload_job_id IS
+    'Upload-job idempotency key; retries reuse the already committed file row.';
+, '');
 
     PERFORM id FROM public.directories
     WHERE username = p_username
       AND (path = parent_path OR path = root_path
            OR left(path, length(root_path) + 1) = root_path || '/')
     ORDER BY id FOR UPDATE;
+
+    SELECT path, deleted_at INTO root_path, root_deleted_at
+    FROM public.directories WHERE id = p_directory_id AND username = p_username FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF root_path = '/home' THEN RAISE EXCEPTION 'Home cannot be permanently deleted'; END IF;
+    IF root_deleted_at IS NULL THEN RAISE EXCEPTION 'Directory must be in trash before permanent deletion'; END IF;
 
     DELETE FROM public.files AS f USING public.directories AS d
     WHERE d.username = p_username
