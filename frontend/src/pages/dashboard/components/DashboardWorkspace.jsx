@@ -13,7 +13,6 @@ const FILE_SORT_OPTIONS = [
     ["size:asc", "Size · Smallest first"], ["size:desc", "Size · Largest first"],
     ["modified:asc", "Modified · Oldest first"], ["modified:desc", "Modified · Newest first"],
     ["description:asc", "Description · A–Z"], ["description:desc", "Description · Z–A"],
-    ["total_parts:asc", "Parts · Fewest first"], ["total_parts:desc", "Parts · Most first"],
 ];
 
 function fileProgressLabel(file) {
