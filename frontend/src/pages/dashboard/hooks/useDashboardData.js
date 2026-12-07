@@ -585,7 +585,6 @@ export default function useDashboardData(currentFolder, navigate) {
         storageUsed,
         skeletonCounts,
         loadingFiles: loadingFiles
-            || (treeLoaded && !loadedDirectoryPaths.has(normalizeDirectoryPath(currentFolder || HOME_PATH)))
             || (treeLoaded && loadedFolder !== (currentFolder || "")),
         loadedFolder,
         pageError,
