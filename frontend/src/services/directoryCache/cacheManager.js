@@ -5,6 +5,10 @@ import {getCachedFiles} from "./files.js";
 const CACHE_SCHEMA_VERSION = 1;
 const HOME_PATH = "/home";
 
+function legacyAccountKey(userId) {
+    return userId.startsWith("session:") ? userId : `user:${userId}`;
+}
+
 function normalizePath(value) {
     let path = String(value ?? "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/$/, "");
     if (!path || path === "/" || path === "home" || path === HOME_PATH) return HOME_PATH;
@@ -137,9 +141,11 @@ export async function readCachedDirectoryTree(token) {
     const db = await openCacheDatabase();
     const tx = db.transaction("directory-trees", "readonly");
     const done = transactionDone(tx);
-    const legacy = await requestResult(tx.objectStore("directory-trees").get(`user:${userId}`)).catch(() => null);
+    const legacy = await requestResult(tx.objectStore("directory-trees").get(legacyAccountKey(userId))).catch(() => null);
     await done;
-    return legacy?.snapshot && typeof legacy.snapshot === "object" ? legacy.snapshot : null;
+    return legacy?.snapshot && typeof legacy.snapshot === "object"
+        ? {...legacy.snapshot, fetchedAt: legacy.updatedAt ?? legacy.snapshot.fetchedAt ?? null}
+        : null;
 }
 
 export async function writeCachedDirectoryTree(token, snapshot) {
@@ -155,7 +161,7 @@ export async function writeCachedDirectoryTree(token, snapshot) {
         if (remaining) return;
         for (const record of directoryRecords) tx.objectStore("directories").put(record);
         for (const record of fileRecords) tx.objectStore("files").put(record);
-        tx.objectStore("directory-trees").delete(`user:${userId}`);
+        tx.objectStore("directory-trees").delete(legacyAccountKey(userId));
     };
     clearUserRecords(tx.objectStore("directories"), userId, afterClear);
     clearUserRecords(tx.objectStore("files"), userId, afterClear);
