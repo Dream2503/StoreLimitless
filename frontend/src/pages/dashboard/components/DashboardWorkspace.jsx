@@ -89,8 +89,6 @@ export default function DashboardWorkspace(props) {
         dropTargetKey,
         pageError,
         fetchFiles,
-        onSoftRefresh,
-        onHardRefresh,
         searchError,
         isSearching,
         loadingFiles,
@@ -159,7 +157,7 @@ export default function DashboardWorkspace(props) {
                     />
                 </div>
             </div>
-            <DashboardHeaderActions active={active} loadingFiles={loadingFiles} onSoftRefresh={onSoftRefresh} onHardRefresh={onHardRefresh}/>
+            <DashboardHeaderActions active={active}/>
         </header>
 
         {/* Main View Area */}
