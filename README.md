@@ -874,8 +874,8 @@ The tree cache is account-scoped and indexed by the existing directory IDs and p
   Home's immediate active child directories, and the trash records needed by the existing Trash view. Directory/file metadata
   remains in the backend process-local cache, but active descendants are not serialized to the browser until their parent path is opened.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
-  `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
-- **Explicit soft and hard refresh:** both refresh controls first render skeletons using the last successful per-directory counts in sessionStorage, then request `GET /auth/tree?refresh=true`. This authenticated route reloads the account row and rebuilds its directory/file metadata from PostgreSQL; no preliminary count query or IndexedDB listing read is used. A successful response atomically replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. Hard refresh bypasses the existing IndexedDB listing without deleting it before the request; if PostgreSQL refresh fails, the last successful listing remains available.
+  `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its account-scoped mappings. 
+- **Explicit soft and hard refresh:** both refresh controls first render skeletons using the last successful per-directory counts in sessionStorage, then request `GET /auth/tree?refresh=true`. This authenticated route reloads the account row and rebuilds its directory/file metadata mappings from PostgreSQL; no preliminary count query or IndexedDB listing read is used. A successful response atomically replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. Hard refresh bypasses the existing IndexedDB listing without deleting it before the request; if PostgreSQL refresh fails, the last successful listing remains available.
 - **Website, cloud, and Android:** desktop, cloud and Android use the same process-local Python state manager. Full-cache
   rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
@@ -1512,6 +1512,8 @@ lifecycle in the Android app process.
 The Android app does not show an environment setup screen. On launch it reads
 the configuration asset bundled into the APK. The embedded FastAPI server and React frontend start when LOCAL fallback is selected.
 
+The Android WebView enables JavaScript and DOM storage; IndexedDB remains the frontend's local directory/clipboard cache and is separate from backend process memory. The embedded FastAPI entry point initializes the same Python `MemoryManager` as Windows and Linux. Local transfer progress is valid only for the process that owns its upload queue and browser file handles; after a local app-process restart, stale native progress is cleared and reported as interrupted. Hosted transfers remain independently reconciled against the hosted backend.
+
 The local build script reads these values from `core/utils/env.py`:
 
 - `DATABASE_URL`
@@ -1540,7 +1542,7 @@ changes that touch that file.
   on Android. The same PostgreSQL schema initialization and migration script
   runs on first boot and subsequent app starts. Windows/Linux continue using
   the existing `psycopg_pool` path.
-- Desktop and Android both use the same process-local Python state manager. No external state server or client package is required.
+- Desktop and Android both use the same process-local Python MemoryManager backed by native dictionaries, sets, and asyncio locks. No external state server, Redis-compatible client, or SQLite state fallback is used.
 - A dashboard reload or Android pull-to-refresh calls the authenticated
   `GET /auth/tree` endpoint and reads the existing process-local metadata cache.
   The refresh icon beside the clipboard/theme controls explicitly calls
