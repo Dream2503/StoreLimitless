@@ -531,12 +531,12 @@ try:
             CREATE INDEX IF NOT EXISTS idx_files_favorite
                 ON public.files (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
-            CREATE INDEX IF NOT EXISTS idx_files_tags_items
+            CREATE INDEX IF NOT EXISTS idx_files_tags
                 ON public.files USING GIN ((tags->'tags'));
             CREATE INDEX IF NOT EXISTS idx_directories_favorite
                 ON public.directories (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
-            CREATE INDEX IF NOT EXISTS idx_directories_tags_items
+            CREATE INDEX IF NOT EXISTS idx_directories_tags
                 ON public.directories USING GIN ((tags->'tags'));
             DROP INDEX IF EXISTS public.idx_files_last_opened;
         """)
