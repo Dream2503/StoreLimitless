@@ -297,7 +297,7 @@ class MemoryManager:
             case "Directory" | "File":
                 if " " in key:
                     key, id = key.rsplit(" ", 1)
-                    return bool(await cls.client.hash_contains(key, id))
+                    return bool(await cls._state.contains_field(key, id))
 
                 return bool(await cls._state.contains_key(key))
 
