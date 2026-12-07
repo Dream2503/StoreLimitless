@@ -484,7 +484,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -514,7 +514,6 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                                 {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
-                                                {progressPercent !== null && <span className="inline-flex min-w-0 items-center gap-1.5 text-[#3ecf8e]"><span className="h-1.5 w-12 overflow-hidden rounded-full bg-white/10"><span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: progressPercent + "%"}}/></span><span className="tabular-nums">{fileProgressLabel(file)}</span><button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}} aria-label={`Reset progress for ${file.name}`} title="Reset progress" className="text-[#7f9a89] hover:text-[#3ecf8e]"><span className="material-symbols-outlined text-[14px]" aria-hidden="true">restart_alt</span></button></span>}
                                             </p>
                                         </div>
                                     </div>
@@ -556,7 +555,18 @@ export default function DashboardWorkspace(props) {
                                         data-selection-ignore
                                         onClick={(event) => event.stopPropagation()}
                                         onDoubleClick={(event) => event.stopPropagation()}
-                                        className="flex justify-end gap-1">
+                                        className="flex min-w-0 items-center justify-end gap-1">
+                                        {progressPercent !== null && <div className="flex shrink-0 items-center gap-1 text-[#3ecf8e] sm:hidden" data-selection-ignore>
+                                            <span className="h-1.5 w-7 overflow-hidden rounded-full bg-white/10" title={"Reading progress " + Math.round(progressPercent) + "%"}>
+                                                <span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: progressPercent + "%"}}/>
+                                            </span>
+                                            <span className="text-[10px] tabular-nums">{fileProgressLabel(file)}</span>
+                                            <button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}}
+                                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#7f9a89] hover:bg-white/10 hover:text-[#3ecf8e]"
+                                                aria-label={"Reset progress for " + file.name} title="Reset progress">
+                                                <span className="material-symbols-outlined text-[13px]" aria-hidden="true">restart_alt</span>
+                                            </button>
+                                        </div>}
                                         {!isTrash && <button type="button"
                                             onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
                                             aria-label={file.favorite ? `Remove ${file.name} from favorites` : `Add ${file.name} to favorites`}
