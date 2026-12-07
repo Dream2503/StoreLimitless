@@ -254,12 +254,12 @@ async def get_file_tree(
         refresh: bool = Query(False, description="Explicitly rebuild this user's metadata cache from PostgreSQL"),
         username: str = Depends(get_current_username),
 ) -> JSONResponse:
-    """Return the authenticated user's complete file tree from MemoryManager or Android memory.
+    """Return a shallow Home listing by default, or the complete tree on explicit refresh.
 
-    Ordinary tree reads use the cache. A valid durable session can recover a
-    missing cache after restart; explicit refresh rebuilds it on demand. Android's
-    process-local cache is reconstructed from PostgreSQL on the next authorized
-    request after its embedded API process restarts.
+    Ordinary reads return Home, its immediate active child directories, and trash
+    records from process-local metadata. Nested active listings are fetched only
+    when opened. A valid durable session can recover a missing cache after restart;
+    explicit refresh rebuilds and returns the complete account tree from PostgreSQL.
     """
 
     if refresh:
