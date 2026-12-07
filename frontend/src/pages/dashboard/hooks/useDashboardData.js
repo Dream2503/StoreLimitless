@@ -455,8 +455,8 @@ export default function useDashboardData(currentFolder, navigate) {
     }, [currentFolder, treeLoaded, refreshDirectory]);
 
     // Hydrate the account-scoped IndexedDB snapshot before making a network
-    // request. Cached navigation is immediate; the ordinary tree endpoint then
-    // reconciles it with the backend's current process-local metadata.
+    // request. Cached content is available immediately; the dashboard then runs
+    // the same PostgreSQL-backed soft refresh used by a normal browser reload.
     useEffect(() => {
         let cancelled = false;
         const token = activeToken;
