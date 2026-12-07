@@ -14,6 +14,14 @@ from backend.database.connection import POOL, DirectoryDict, FileDict
 from core.utils import JsonObject, write_log
 from core.transfers.progress import Progress, sample_transfer_rate
 from core.transfers.single_flight import SingleFlight
+from backend.database.retry import retry_transient_read
+
+try:
+    from psycopg import InterfaceError, OperationalError
+except ImportError:  # Android uses its pg8000 adapter and does not install psycopg.
+    POSTGRES_CONNECTION_ERRORS: tuple[type[BaseException], ...] = ()
+else:
+    POSTGRES_CONNECTION_ERRORS = (OperationalError, InterfaceError)
 
 if TYPE_CHECKING:
     from backend.database.models import User, Directory, File
@@ -704,7 +712,26 @@ class MemoryManager:
 
                 # Synchronous PostgreSQL work must never block Android's embedded
                 # FastAPI event loop while the local metadata snapshot is rebuilt.
-                directories, files = await to_thread(load_metadata)
+                # A pooled connection can be severed by a transient SSL/network EOF.
+                # Retry the *whole* read so each attempt checks out a fresh connection;
+                # never retry a failed cursor on the same connection.
+                async def read_metadata() -> tuple[list[DirectoryDict], list[FileDict]]:
+                    try:
+                        return await to_thread(load_metadata)
+                    except POSTGRES_CONNECTION_ERRORS as error:
+                        write_log(
+                            "WARNING", Database, "METADATA CACHE", value.username,
+                            f"PostgreSQL connection interrupted during metadata rebuild; "
+                            f"retrying with a fresh connection ({type(error).__name__})",
+                        )
+                        raise
+
+                directories, files = await retry_transient_read(
+                    read_metadata,
+                    retryable_errors=POSTGRES_CONNECTION_ERRORS,
+                    attempts=3,
+                    base_delay=0.25,
+                )
                 user_mapping = {
                     "username": value.username,
                     "password": value.password,
