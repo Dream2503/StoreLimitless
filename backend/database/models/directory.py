@@ -45,22 +45,35 @@ class Directory(StoreLimitlessModel):
     async def save(self) -> None:
         """Insert the directory and cache it in MemoryManager. If its path already exists for the user, append a numbered suffix to make the path unique."""
 
-        if await Directory.get(self.username, path=self.path) is not None:
-            parent: Path = self.path.parent
-            name: str = self.path.name
-            i: int = 1
-
-            while await Directory.get(self.username, path=parent / name) is not None:
-                name = f"{self.path.name}({i})"
-                i += 1
-
-            self.path = parent / name
-
         with POOL.connection() as connection:
             try:
+                if self.path != Path("/home"):
+                    parent = connection.execute(
+                        """
+                        SELECT id
+                        FROM public.directories
+                        WHERE username = %s AND path = %s AND deleted_at IS NULL
+                        FOR UPDATE;
+                        """,
+                        (self.username, str(self.path.parent)),
+                    ).fetchone()
+                    if parent is None:
+                        raise ValueError("Parent directory no longer exists")
+
+                # The parent-row lock serializes concurrent name allocation in
+                # this folder, including creates from separate backend clients.
+                original_path = self.path
+                suffix = 0
+                while connection.execute(
+                    "SELECT 1 FROM public.directories WHERE username = %s AND path = %s LIMIT 1",
+                    (self.username, str(self.path)),
+                ).fetchone() is not None:
+                    suffix += 1
+                    self.path = original_path.with_name(f"{original_path.name}({suffix})")
+
                 inserted = cast("dict[str, int | str]", connection.execute(
                     """
-                    INSERT INTO directories (path, modified_at, deleted_at, username)
+                    INSERT INTO public.directories (path, modified_at, deleted_at, username)
                     VALUES (%s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
@@ -149,15 +162,27 @@ class Directory(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
+                current = connection.execute(
+                    """
+                    SELECT id
+                    FROM public.directories
+                    WHERE id = %s AND username = %s
+                    FOR UPDATE;
+                    """,
+                    (self.id, self.username),
+                ).fetchone()
+                if current is None:
+                    raise ValueError("Directory no longer exists for this user")
+
                 connection.execute(
                     """
-                    UPDATE directories
-                    SET path        = %s,
+                    UPDATE public.directories
+                    SET path = %s,
                         modified_at = %s,
-                        deleted_at  = %s
-                    WHERE id = %s;
+                        deleted_at = %s
+                    WHERE id = %s AND username = %s;
                     """,
-                    (str(self.path), self.modified_at, self.deleted_at, self.id),
+                    (str(self.path), self.modified_at, self.deleted_at, self.id, self.username),
                 )
                 connection.commit()
                 await MemoryManager.set(f"user:{self.username}:directories", self)
@@ -186,51 +211,18 @@ class Directory(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                owned_directory: dict[str, int] | None = connection.execute(
-                    """
-                    SELECT id
-                    FROM directories
-                    WHERE id = %s
-                      AND username = %s
-                        FOR UPDATE;
-                    """,
-                    (self.id, self.username),
-                ).fetchone()
-
-                if owned_directory is None:
-                    connection.commit()
-                    await MemoryManager.delete(f"user:{self.username}:directories {self.id}", "Directory")
-                    return
-
-                removed_files: list[dict[str, int | str]] = connection.execute(
-                    """
-                    DELETE
-                    FROM files
-                    WHERE directory_id = %s
-                    RETURNING id, username;
-                    """,
-                    (self.id,),
-                ).fetchall()
                 connection.execute(
-                    """
-                    DELETE
-                    FROM directories
-                    WHERE id = %s
-                      AND username = %s;
-                    """,
-                    (self.id, self.username),
+                    "SELECT public.storelimitless_delete_directory_tree(%s, %s);",
+                    (self.username, self.id),
                 )
                 connection.commit()
-
-                for removed_file in removed_files:
-                    await MemoryManager.delete(f"user:{removed_file['username']}:files {removed_file['id']}", "File")
-
-                await MemoryManager.delete(f"user:{self.username}:directories {self.id}", "Directory")
+                # The SQL function removes the complete subtree and all files in
+                # one transaction. Rebuild the account snapshot lazily afterward.
                 MemoryManager.mark_metadata_dirty(self.username)
 
             except Exception as e:
                 connection.rollback()
-                write_log("ERROR", Database, "DELETE DIRECTORY", str(self.id), f"Failed to delete directory: {e}")
+                write_log("ERROR", Database, "DELETE DIRECTORY", str(self.id), f"Failed to delete directory tree: {e}")
                 raise
 
     async def restore(self) -> None:
