@@ -37,7 +37,8 @@ function buildRecords(snapshot, userId) {
     }
 
     const homeMetadata = metadataByPath.get(HOME_PATH);
-    const directoryIdByPath = new Map([[HOME_PATH, String(homeMetadata?.id ?? homeMetadata?.directory_id ?? "home")]]);
+    const firstHomeFile = files.find((file) => normalizePath(file.directory || HOME_PATH) === HOME_PATH && file.directory_id != null);
+    const directoryIdByPath = new Map([[HOME_PATH, String(homeMetadata?.id ?? homeMetadata?.directory_id ?? firstHomeFile?.directory_id ?? "home")]]);
     for (const [path, folder] of folderByPath) {
         directoryIdByPath.set(path, String(folder.id ?? folder.directory_id ?? path));
     }
