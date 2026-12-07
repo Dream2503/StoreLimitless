@@ -165,8 +165,19 @@ async def search(
 
 
 @router.get("/directory")
-async def get_directory(directory: str, user: User = Depends(get_current_user)) -> JSONResponse:
+async def get_directory(
+    directory: str,
+    refresh: bool = Query(False, description="Rebuild this user's directory/file metadata cache from PostgreSQL"),
+    user: User = Depends(get_current_user),
+) -> JSONResponse:
     """Return the child directories and files at a requested path."""
+
+    if refresh:
+        refreshed_user = await User.get_from_database(user.username)
+        if refreshed_user is None:
+            raise HTTPException(status_code=404, detail="User not found while refreshing directory metadata")
+        user = refreshed_user
+        await MemoryManager.set(f"user:{user.username}", user)
 
     directory_obj: Directory | None = await Directory.get(user.username, path=Path(directory))
 

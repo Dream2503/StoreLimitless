@@ -115,9 +115,10 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /** Load one directory's direct children; used during a full tree scan. */
-    const fetchDirectory = useCallback(async (directoryPath, token) => {
+    const fetchDirectory = useCallback(async (directoryPath, token, {refreshFromPostgres = false} = {}) => {
         const path = normalizeDirectoryPath(directoryPath);
-        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}`, token,);
+        const refreshQuery = refreshFromPostgres ? "&refresh=true" : "";
+        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}${refreshQuery}`, token,);
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
         return {path, directoryRecords, fileRecords};
     }, []);
@@ -270,7 +271,7 @@ export default function useDashboardData(currentFolder, navigate) {
      * Refresh only one directory after a local write (for example, creating a
      * folder or completing an upload). This never walks the rest of the tree.
      */
-    const refreshDirectory = useCallback(async (requestedPath) => {
+    const refreshDirectory = useCallback(async (requestedPath, {refreshFromPostgres = false} = {}) => {
         const path = normalizeDirectoryPath(requestedPath);
         const pendingFullFetch = fullFetchPromiseRef.current;
         if (pendingFullFetch) {
@@ -289,7 +290,7 @@ export default function useDashboardData(currentFolder, navigate) {
         if (!API_URL) throw new Error("The API URL is not configured.");
 
         const requestVersion = treeVersionRef.current;
-        const result = await fetchDirectory(path, token);
+        const result = await fetchDirectory(path, token, {refreshFromPostgres});
         if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
         setLastSuccessfulFetchAt(Date.now());
 
@@ -356,7 +357,7 @@ export default function useDashboardData(currentFolder, navigate) {
                     return;
                 }
                 setLoadingFiles(true);
-                await refreshDirectory(path);
+                await refreshDirectory(path, {refreshFromPostgres: true});
             } catch (error) {
                 if (!cancelled && getToken() === token) {
                     console.warn("Could not load this directory:", error);
