@@ -10,7 +10,7 @@ from typing import cast
 from uuid import uuid4
 
 import aiofiles
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import pydantic
 from pydantic import BaseModel, Field
@@ -117,7 +117,12 @@ async def create_zip_download_link(
 
 
 @router.post("/create-folder")
-async def create_folder(directory: str, name: str, user: User = Depends(get_current_user)) -> JSONResponse:
+async def create_folder(
+    directory: str,
+    name: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    user: User = Depends(get_current_user),
+) -> JSONResponse:
     """Create a directory within the authenticated user’s filesystem."""
 
     folder: Directory = Directory(
@@ -125,7 +130,7 @@ async def create_folder(directory: str, name: str, user: User = Depends(get_curr
         modified_at=datetime.now(timezone.utc),
         username=user.username,
     )
-    await folder.save()
+    await folder.save(idempotency_key=idempotency_key)
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Created directory id={folder.id} path={folder.path}")
     return JSONResponse({
         "message": "Folder created successfully",
