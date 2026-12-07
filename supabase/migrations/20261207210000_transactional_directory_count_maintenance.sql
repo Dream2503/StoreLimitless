@@ -343,7 +343,7 @@ DECLARE
     v_directories_updated BIGINT;
     v_users_updated BIGINT;
 BEGIN
-    LOCK TABLE public.files, public.directories IN SHARE ROW EXCLUSIVE MODE;
+    LOCK TABLE public.directories, public.files IN SHARE ROW EXCLUSIVE MODE;
 
     WITH expected AS (
         SELECT
