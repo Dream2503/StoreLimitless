@@ -865,17 +865,14 @@ lifecycle logic in the appropriate hook, and shared helpers/constants in `consta
 
 ### Directory-tree cache and refresh behavior
 
-`useDashboardData.js` loads the full account tree through one authenticated `GET /auth/tree` request instead of repeatedly walking the tree with one
-`GET /auth/directory` call per folder and separate requests for Trash and storage metadata. The endpoint returns active and trashed directories,
-active
-and trashed file metadata, and the total storage usage in one response. To keep the payload smaller, the full-tree response omits Discord
-`links` for each file; those links are not needed to display or select files in the dashboard. The tree is held in a module-level in-memory cache
-scoped
-to the current account token.
+`useDashboardData.js` bootstraps the dashboard with Home and its immediate children through one authenticated
+`GET /auth/tree` request. Nested active directory listings are loaded only when opened through
+`GET /auth/directory?directory=...`; the browser does not recursively prefetch the storage hierarchy after login.
+The tree cache is account-scoped and indexed by the existing directory IDs and paths.
 
-- **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend reads directory/file metadata from the account's
-  existing process-local state cache. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
-  do not rebuild a warm cache from PostgreSQL.
+- **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend returns the Home row,
+  Home's immediate active child directories, and the trash records needed by the existing Trash view. Directory/file metadata
+  remains in the backend process-local cache, but active descendants are not serialized to the browser until their parent path is opened.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
   `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
 - **Explicit soft and hard refresh:** both refresh controls first render skeletons using the last successful per-directory counts in sessionStorage, then request `GET /auth/tree?refresh=true`. This authenticated route reloads the account row and rebuilds its directory/file metadata from PostgreSQL; no preliminary count query or IndexedDB listing read is used. A successful response atomically replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. Hard refresh bypasses the existing IndexedDB listing without deleting it before the request; if PostgreSQL refresh fails, the last successful listing remains available.
@@ -884,8 +881,7 @@ to the current account token.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
   upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
   session authorizes a single-flight metadata recovery without asking for credentials again.
-- **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
-  request.
+- **Folder navigation:** the URL remains `/home/...` and the Home directory retains its database ID. Each opened directory fetches only its direct children and files. A parent's folder record supplies the child's PostgreSQL-maintained `directory_count` and `file_count` for skeleton rendering; the child listing is then cached under its existing directory ID. Deep links load only the required ancestor chain before the requested directory, not unrelated descendants.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
   directory from the process-local metadata snapshot after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
@@ -893,8 +889,7 @@ to the current account token.
 
 The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads use the process-local Python state manager on every platform.
 
-The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
-polling. PostgreSQL remains the source of truth for account and filesystem metadata; the same process-local Python state manager on desktop, cloud and Android stores rebuildable metadata caches and transient coordination/job state.
+The shallow bootstrap keeps initial payloads small while preserving the existing full-tree endpoint for explicit soft/hard refresh. PostgreSQL remains the source of truth for account and filesystem metadata; the same process-local Python state manager on desktop, cloud and Android stores rebuildable metadata caches and transient coordination/job state.
 
 File listings store `total_parts` without transferring the `links` JSONB arrays.
 Content operations resolve owned files and load their ordered chunk references on
