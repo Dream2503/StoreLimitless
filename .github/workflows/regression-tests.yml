@@ -20,12 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+      - name: Compile backend and core Python sources
+        run: python -m compileall -q backend core
       - name: Run process-memory tests
         run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression
 
-  frontend:
-    name: Frontend lint and production build
+  frontend-lint:
+    name: Frontend lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -42,5 +43,22 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Lint frontend
         run: npm run lint
+
+  frontend-build:
+    name: Frontend production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
       - name: Build frontend
         run: npm run build
