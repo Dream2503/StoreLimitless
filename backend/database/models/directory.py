@@ -42,37 +42,14 @@ class Directory(StoreLimitlessModel):
             f"username={self.username!r})"
         )
 
-    async def save(self, *, idempotency_key: str | None = None) -> None:
-        """Create a directory once per optional request key and update its cache entry."""
+    async def save(self) -> None:
+        """Create a directory and update its cache entry."""
 
         if self.id is not None:
             return
 
-        requested_path = self.path
         with POOL.connection() as connection:
             try:
-                if idempotency_key:
-                    existing_request = connection.execute(
-                        """
-                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
-                        FROM public.directories
-                        WHERE username = %s AND create_request_id = %s;
-                        """,
-                        (self.username, idempotency_key),
-                    ).fetchone()
-                    if existing_request is not None:
-                        if str(existing_request["create_request_path"]) != str(requested_path):
-                            raise ValueError("Folder-create idempotency key was reused for a different path")
-                        self.id = int(existing_request["id"])
-                        self.path = Path(str(existing_request["path"]))
-                        self.public_slug = str(existing_request["public_slug"])
-                        self.modified_at = existing_request["modified_at"]
-                        self.deleted_at = existing_request["deleted_at"]
-                        connection.commit()
-                        await MemoryManager.set(f"user:{self.username}:directories", self)
-                        MemoryManager.mark_metadata_dirty(self.username)
-                        return
-
                 if self.path != Path("/home"):
                     parent = connection.execute(
                         """
@@ -85,28 +62,6 @@ class Directory(StoreLimitlessModel):
                     ).fetchone()
                     if parent is None:
                         raise ValueError("Parent directory no longer exists")
-
-                if idempotency_key:
-                    existing_request = connection.execute(
-                        """
-                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
-                        FROM public.directories
-                        WHERE username = %s AND create_request_id = %s;
-                        """,
-                        (self.username, idempotency_key),
-                    ).fetchone()
-                    if existing_request is not None:
-                        if str(existing_request["create_request_path"]) != str(requested_path):
-                            raise ValueError("Folder-create idempotency key was reused for a different path")
-                        self.id = int(existing_request["id"])
-                        self.path = Path(str(existing_request["path"]))
-                        self.public_slug = str(existing_request["public_slug"])
-                        self.modified_at = existing_request["modified_at"]
-                        self.deleted_at = existing_request["deleted_at"]
-                        connection.commit()
-                        await MemoryManager.set(f"user:{self.username}:directories", self)
-                        MemoryManager.mark_metadata_dirty(self.username)
-                        return
 
                 # The parent-row lock serializes concurrent name allocation in
                 # this folder, including creates from separate backend clients.
@@ -121,42 +76,12 @@ class Directory(StoreLimitlessModel):
 
                 inserted = connection.execute(
                     """
-                    INSERT INTO public.directories (
-                        path, modified_at, deleted_at, username,
-                        create_request_id, create_request_path
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (username, create_request_id)
-                    WHERE create_request_id IS NOT NULL
-                    DO NOTHING
+                    INSERT INTO public.directories (path, modified_at, deleted_at, username)
+                    VALUES (%s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
-                    (
-                        str(self.path), self.modified_at, self.deleted_at, self.username,
-                        idempotency_key, str(requested_path) if idempotency_key else None,
-                    ),
+                    (str(self.path), self.modified_at, self.deleted_at, self.username),
                 ).fetchone()
-
-                if inserted is None and idempotency_key:
-                    existing_request = connection.execute(
-                        """
-                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
-                        FROM public.directories
-                        WHERE username = %s AND create_request_id = %s;
-                        """,
-                        (self.username, idempotency_key),
-                    ).fetchone()
-                    if existing_request is None:
-                        raise RuntimeError("Folder-create idempotency conflict could not be resolved")
-                    if str(existing_request["create_request_path"]) != str(requested_path):
-                        raise ValueError("Folder-create idempotency key was reused for a different path")
-                    self.id = int(existing_request["id"])
-                    self.path = Path(str(existing_request["path"]))
-                    self.public_slug = str(existing_request["public_slug"])
-                    connection.commit()
-                    await MemoryManager.set(f"user:{self.username}:directories", self)
-                    MemoryManager.mark_metadata_dirty(self.username)
-                    return
 
                 if inserted is None:
                     raise RuntimeError("PostgreSQL did not return the inserted directory ID and public slug")
