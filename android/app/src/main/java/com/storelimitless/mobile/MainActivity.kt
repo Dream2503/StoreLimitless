@@ -63,7 +63,7 @@ class MainActivity : Activity() {
     private var updateDialog: AppUpdateDialog? = null
     private var updateProgress: UpdateProgress? = null
     private var readyUpdate: AppUpdate? = null
-    private var dismissedBuild: Long? = null
+    private var dismissedBuild: String? = null
     private var updateChecking = false
     private var updateForeground = false
     private var updateFailures = 0
@@ -831,7 +831,7 @@ class MainActivity : Activity() {
                         Log.w(TAG, "Automatic update check failed: ${result.reason}")
                         val reason = result.reason
                         if (updateForeground && reason != lastUpdateError &&
-                            listOf("versionCode", "signing key", "SHA-256", "Android package", "belongs to")
+                            listOf("versionCode", "signing key", "SHA-256", "build timestamp", "build metadata", "Android package", "belongs to")
                                 .any { reason.contains(it, ignoreCase = true) }) {
                             showMessage("StoreLimitless update could not be installed: $reason")
                         }
@@ -843,7 +843,7 @@ class MainActivity : Activity() {
                     else -> {
                         updateFailures = 0
                         lastUpdateError = null
-                        if (result is AppUpdateCheckResult.Available && result.update.versionCode != dismissedBuild) {
+                        if (result is AppUpdateCheckResult.Available && result.update.buildTimestampUtc != dismissedBuild) {
                             readyUpdate = result.update
                         }
                         UPDATE_INTERVAL_MS
@@ -872,9 +872,9 @@ class MainActivity : Activity() {
             it.show()
         }
         if (update != null) {
-            dialog.ready(update, formatUpdateTimestamp(update.assetUpdatedAt),
+            dialog.ready(update, formatUpdateTimestamp(update.buildTimestampUtc),
                 onInstall = {
-                    dismissedBuild = update.versionCode
+                    dismissedBuild = update.buildTimestampUtc
                     readyUpdate = null
                     renderUpdateDialog()
                     installAppUpdate(update.apkFile)
@@ -893,7 +893,8 @@ class MainActivity : Activity() {
 
     private fun formatUpdateTimestamp(value: String): String {
         return try {
-            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                isLenient = false
                 timeZone = TimeZone.getTimeZone("UTC")
             }
             val date = parser.parse(value) ?: return value
