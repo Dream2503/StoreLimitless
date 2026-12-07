@@ -42,12 +42,13 @@ class Directory(StoreLimitlessModel):
             f"username={self.username!r})"
         )
 
-    async def save(self) -> None:
-        """Insert the directory and cache it in MemoryManager. If its path already exists for the user, append a numbered suffix to make the path unique."""
+    async def save(self, *, idempotency_key: str | None = None) -> None:
+        """Create a directory once per optional request key and update its cache entry."""
 
         if self.id is not None:
             return
 
+        requested_path = self.path
         with POOL.connection() as connection:
             try:
                 if self.path != Path("/home"):
@@ -63,6 +64,27 @@ class Directory(StoreLimitlessModel):
                     if parent is None:
                         raise ValueError("Parent directory no longer exists")
 
+                if idempotency_key:
+                    existing_request = connection.execute(
+                        """
+                        SELECT id, path, public_slug, create_request_path
+                        FROM public.directories
+                        WHERE username = %s AND create_request_id = %s
+                        FOR UPDATE;
+                        """,
+                        (self.username, idempotency_key),
+                    ).fetchone()
+                    if existing_request is not None:
+                        if str(existing_request["create_request_path"]) != str(requested_path):
+                            raise ValueError("Folder-create idempotency key was reused for a different path")
+                        self.id = int(existing_request["id"])
+                        self.path = Path(str(existing_request["path"]))
+                        self.public_slug = str(existing_request["public_slug"])
+                        connection.commit()
+                        await MemoryManager.set(f"user:{self.username}:directories", self)
+                        MemoryManager.mark_metadata_dirty(self.username)
+                        return
+
                 # The parent-row lock serializes concurrent name allocation in
                 # this folder, including creates from separate backend clients.
                 original_path = self.path
@@ -74,14 +96,48 @@ class Directory(StoreLimitlessModel):
                     suffix += 1
                     self.path = original_path.with_name(f"{original_path.name}({suffix})")
 
-                inserted = cast("dict[str, int | str]", connection.execute(
+                inserted = connection.execute(
                     """
-                    INSERT INTO public.directories (path, modified_at, deleted_at, username)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO public.directories (
+                        path, modified_at, deleted_at, username,
+                        create_request_id, create_request_path
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (username, create_request_id)
+                    WHERE create_request_id IS NOT NULL
+                    DO NOTHING
                     RETURNING id, public_slug;
                     """,
-                    (str(self.path), self.modified_at, self.deleted_at, self.username),
-                ).fetchone())
+                    (
+                        str(self.path), self.modified_at, self.deleted_at, self.username,
+                        idempotency_key, str(requested_path) if idempotency_key else None,
+                    ),
+                ).fetchone()
+
+                if inserted is None and idempotency_key:
+                    existing_request = connection.execute(
+                        """
+                        SELECT id, path, public_slug, create_request_path
+                        FROM public.directories
+                        WHERE username = %s AND create_request_id = %s
+                        FOR UPDATE;
+                        """,
+                        (self.username, idempotency_key),
+                    ).fetchone()
+                    if existing_request is None:
+                        raise RuntimeError("Folder-create idempotency conflict could not be resolved")
+                    if str(existing_request["create_request_path"]) != str(requested_path):
+                        raise ValueError("Folder-create idempotency key was reused for a different path")
+                    self.id = int(existing_request["id"])
+                    self.path = Path(str(existing_request["path"]))
+                    self.public_slug = str(existing_request["public_slug"])
+                    connection.commit()
+                    await MemoryManager.set(f"user:{self.username}:directories", self)
+                    MemoryManager.mark_metadata_dirty(self.username)
+                    return
+
+                if inserted is None:
+                    raise RuntimeError("PostgreSQL did not return the inserted directory ID and public slug")
                 self.id = int(inserted["id"])
                 self.public_slug = str(inserted["public_slug"])
                 connection.commit()
@@ -90,7 +146,7 @@ class Directory(StoreLimitlessModel):
 
             except Exception as e:
                 connection.rollback()
-                write_log("ERROR", Database, "INSERT DIRECTORY", self.username, f"Failed to insert directory: {e}")
+                write_log("ERROR", Database, "SAVE DIRECTORY", self.username, f"Failed to save directory: {e}")
                 raise
 
     @classmethod
