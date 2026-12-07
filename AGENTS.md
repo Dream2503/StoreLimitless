@@ -284,6 +284,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Editing a saved clipboard entry now renders the existing composer inside that entry's card in place, replacing its displayed content while editing. It no longer opens a duplicate editor above the saved entries; creating new entries still uses the top composer.
+
 - **2026-12-07:** Removed the mobile Parts · Fewest first / Parts · Most first sort menu choices at the user's request. Parts metadata and the desktop table column remain unchanged; size sorting is retained.
 
 - **2026-12-07:** On mobile file rows, reading progress is placed in the right-aligned action group beside favorite/options controls instead of inside the metadata text line. Desktop progress retains its dedicated table column; zero-progress files still show no tracker.
@@ -302,5 +304,3 @@ Required maintenance procedure:
 
 
 - **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.
-
-- **2026-12-07:** Android non-video previews keep the viewer header as an overlay instead of reserving vertical space. Tapping the document/content toggles the header without hijacking clicks on interactive controls; video playback and desktop layout retain their existing header behavior. Android device validation pending.
