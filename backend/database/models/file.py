@@ -344,7 +344,7 @@ class File(StoreLimitlessModel):
                     # deletion uses the same directory -> file lock order.
                     observed = connection.execute(
                         """
-                        SELECT directory_id
+                        SELECT directory_id, deleted_at
                         FROM public.files
                         WHERE id = %s AND username = %s;
                         """,
@@ -370,7 +370,7 @@ class File(StoreLimitlessModel):
 
                     current = connection.execute(
                         """
-                        SELECT directory_id
+                        SELECT directory_id, deleted_at
                         FROM public.files
                         WHERE id = %s AND username = %s
                         FOR UPDATE;
@@ -379,7 +379,10 @@ class File(StoreLimitlessModel):
                     ).fetchone()
                     if current is None:
                         raise ValueError("File no longer exists for this user")
-                    if int(current["directory_id"]) != observed_directory_id:
+                    if (
+                        int(current["directory_id"]) != observed_directory_id
+                        or current["deleted_at"] != observed["deleted_at"]
+                    ):
                         connection.rollback()
                         if attempt < 2:
                             continue
@@ -701,7 +704,7 @@ class File(StoreLimitlessModel):
             try:
                 for attempt in range(3):
                     observed = connection.execute(
-                        "SELECT directory_id FROM public.files WHERE id = %s AND username = %s;",
+                        "SELECT directory_id, deleted_at FROM public.files WHERE id = %s AND username = %s;",
                         (self.id, self.username),
                     ).fetchone()
                     if observed is None:
@@ -722,7 +725,7 @@ class File(StoreLimitlessModel):
 
                     current = connection.execute(
                         """
-                        SELECT directory_id FROM public.files
+                        SELECT directory_id, deleted_at FROM public.files
                         WHERE id = %s AND username = %s
                         FOR UPDATE;
                         """,
@@ -737,8 +740,11 @@ class File(StoreLimitlessModel):
                             continue
                         raise ValueError("File moved concurrently; retry deletion")
 
+                    if current["deleted_at"] is None:
+                        raise ValueError("File is no longer in trash")
+
                     connection.execute(
-                        "DELETE FROM public.files WHERE id = %s AND username = %s;",
+                        "DELETE FROM public.files WHERE id = %s AND username = %s AND deleted_at IS NOT NULL;",
                         (self.id, self.username),
                     )
                     connection.commit()
