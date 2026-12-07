@@ -84,7 +84,7 @@ async def register(user: User) -> JSONResponse:
 
 
 @router.post("/login")
-async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str], Directory]:
+async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str | int], Directory]:
     """Authenticate a user and return its token, profile, and home directory."""
 
     username = credentials.username
@@ -114,6 +114,8 @@ async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, 
             "username": user.username,
             "first_name": user.first_name,
             "last_name": user.last_name,
+            "home_directory_count": user.home_directory_count,
+            "home_file_count": user.home_file_count,
         }, await user.home
     )
 
