@@ -343,6 +343,8 @@ class MemoryManager:
                             favorite=bool(record.get("favorite", False)),
                             tags=list(record.get("tags") or []),
                             public_slug=str(record.get("public_slug") or ""),
+                            directory_count=int(record.get("directory_count", 0) or 0),
+                            file_count=int(record.get("file_count", 0) or 0),
                             username=cast("str", record["username"]),
                         )
                         for record in records
@@ -377,6 +379,7 @@ class MemoryManager:
                 return items[0] if single else items
 
             case "User":
+                await cls.ensure_metadata(key.removeprefix("user:"))
                 data: dict[str, str] = await cls.client.hash_get_all(key)
 
                 if not data:
@@ -388,6 +391,8 @@ class MemoryManager:
                     first_name=data["first_name"],
                     last_name=data["last_name"],
                     created_at=datetime.fromisoformat(data["created_at"]),
+                    home_directory_count=int(data.get("home_directory_count", 0) or 0),
+                    home_file_count=int(data.get("home_file_count", 0) or 0),
                 )
 
     @classmethod
@@ -428,6 +433,8 @@ class MemoryManager:
                 "favorite": bool(record.get("favorite", False)),
                 "tags": list(record.get("tags") or []),
                 "public_slug": str(record.get("public_slug") or ""),
+                "directory_count": int(record.get("directory_count", 0) or 0),
+                "file_count": int(record.get("file_count", 0) or 0),
                 "username": str(record.get("username") or username),
                 "is_deleted": bool(record.get("deleted_at")),
             })
@@ -617,7 +624,7 @@ class MemoryManager:
                             SELECT id, path, modified_at, deleted_at,
                                    COALESCE(tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
                                    COALESCE(tags, '[]'::jsonb) AS tags,
-                                   public_slug, username
+                                   public_slug, directory_count, file_count, username
                             FROM directories
                             WHERE username = %s;
                             """,
@@ -659,6 +666,8 @@ class MemoryManager:
                     "first_name": value.first_name,
                     "last_name": value.last_name,
                     "created_at": value.created_at.isoformat(),
+                    "home_directory_count": str(value.home_directory_count),
+                    "home_file_count": str(value.home_file_count),
                 }
                 directory_mapping = {
                     str(directory["id"]): dumps(directory, default=str)
@@ -708,6 +717,8 @@ class MemoryManager:
                         "favorite": value.favorite,
                         "tags": value.tags,
                         "public_slug": value.public_slug,
+                        "directory_count": value.directory_count,
+                        "file_count": value.file_count,
                         "username": value.username,
                     },
                     default=str,
