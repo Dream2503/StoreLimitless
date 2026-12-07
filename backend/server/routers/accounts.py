@@ -290,8 +290,8 @@ def _validate_clipboard_image(image_data: str) -> tuple[str, int]:
 
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Clipboard image data is empty")
-    if len(image_bytes) >= MAX_CLIPBOARD_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
+    if len(image_bytes) > MAX_CLIPBOARD_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Clipboard files must be 10 MB or smaller")
     if base64.b64encode(image_bytes).decode("ascii") != encoded:
         raise HTTPException(status_code=400, detail="Clipboard image data is not canonical base64")
 
@@ -309,7 +309,7 @@ MAX_CLIPBOARD_FILE_BYTES = 10_000_000
 
 
 def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
-    """Validate an arbitrary base64 data URL and enforce a strict size below 10 MiB."""
+    """Validate an arbitrary base64 data URL and enforce the 10 MiB per-file maximum."""
 
     header, separator, encoded = file_data.partition(",")
     if not separator or not header.startswith("data:") or not header.endswith(";base64"):
@@ -329,7 +329,7 @@ def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
     # Reject an obviously oversized encoded payload before allocating decoded bytes.
     maximum_encoded_length = ((MAX_CLIPBOARD_FILE_BYTES + 2) // 3) * 4
     if len(encoded) > maximum_encoded_length:
-        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
+        raise HTTPException(status_code=413, detail="Clipboard files must be 10 MB or smaller")
 
     try:
         file_bytes = base64.b64decode(encoded, validate=True)
@@ -338,8 +338,8 @@ def _validate_clipboard_file(file_data: str) -> tuple[str, int]:
 
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Clipboard file data is empty")
-    if len(file_bytes) >= MAX_CLIPBOARD_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="Clipboard files must be strictly smaller than 10 MB")
+    if len(file_bytes) > MAX_CLIPBOARD_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Clipboard files must be 10 MB or smaller")
     if base64.b64encode(file_bytes).decode("ascii") != encoded:
         raise HTTPException(status_code=400, detail="Clipboard file data is not canonical base64")
 

@@ -150,8 +150,8 @@ const guideContent = {
         sections: [
             {
                 title: "Use the cross-device clipboard",
-                text: "Open Clipboard from the dashboard. Press Ctrl+V to paste text or a file, choose Add file to open the device file picker, or choose Write text to create a text clip. Files must be strictly smaller than 10 MB (10,000,000 bytes). Save entries to your account, then sign in with the same account on another device to retrieve, download, preview, or delete them.",
-                bullets: ["The clipboard accepts text and arbitrary file types strictly smaller than 10 MB.", "Images, PDFs, and audio files have built-in previews; other file types can be downloaded.", "Ctrl+V reads files exposed by the browser or WebView paste event. The Add file picker is available when the operating system does not expose a copied file to the page.", "The saved clipboard is account-synchronized; it is not an automatic mirror of every device's operating-system clipboard."],
+                text: "Open Clipboard from the dashboard. Press Ctrl+V to paste text or a file, open the single New clip composer, write text, and add multiple files there. Each clipboard attachment can be up to 10 MB (10,000,000 bytes). Save entries to your account, then sign in with the same account on another device to retrieve, download, preview, or delete them.",
+                bullets: ["The clipboard accepts text and up to 20 attachments, each no larger than 10 MB.", "Images, PDFs, and audio files have built-in previews; other file types can be downloaded.", "Ctrl+V reads files exposed by the browser or WebView paste event. The Add file picker is available when the operating system does not expose a copied file to the page.", "The saved clipboard is account-synchronized; it is not an automatic mirror of every device's operating-system clipboard."],
             },
             {
                 title: "Preview supported files",
