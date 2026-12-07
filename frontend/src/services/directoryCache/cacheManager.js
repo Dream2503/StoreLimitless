@@ -69,7 +69,7 @@ function buildRecords(snapshot, userId) {
                 ? directoryCount : childFolders.filter((item) => !item.is_deleted).length,
             file_count: Number.isSafeInteger(fileCount) && fileCount >= 0
                 ? fileCount : childFiles.filter((item) => !item.is_deleted).length,
-            fetchedAt: Date.now(),
+            fetchedAt: snapshot.fetchedAt ?? Date.now(),
             schemaVersion: CACHE_SCHEMA_VERSION,
             storageUsed: path === HOME_PATH ? (snapshot.storageUsed ?? null) : null,
         });
@@ -127,6 +127,7 @@ export async function readCachedDirectoryTree(token) {
                 fetched_at: directory.fetchedAt,
             })),
             storageUsed: directories.find((directory) => directory.path === HOME_PATH)?.storageUsed ?? null,
+            fetchedAt: Math.max(0, ...directories.map((directory) => Number(directory.fetchedAt) || 0)),
             schemaVersion: CACHE_SCHEMA_VERSION,
         };
     }

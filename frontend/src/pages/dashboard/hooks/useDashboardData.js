@@ -80,6 +80,7 @@ export default function useDashboardData(currentFolder, navigate) {
     const [folderRecords, setFolderRecords] = useState([]);
     const [directoryMetadata, setDirectoryMetadata] = useState([]);
     const [storageUsed, setStorageUsed] = useState(null);
+    const [lastSuccessfulFetchAt, setLastSuccessfulFetchAt] = useState(null);
     const [treeLoaded, setTreeLoaded] = useState(false);
     const [loadingFiles, setLoadingFiles] = useState(true);
     const [loadedFolder, setLoadedFolder] = useState(null);
@@ -210,6 +211,7 @@ export default function useDashboardData(currentFolder, navigate) {
                     });
 
                 const storageTotal = Number(treeData?.storage_used_bytes);
+                const fetchedAt = Date.now();
                 if (requestVersion !== treeVersionRef.current) return;
 
                 const normalizedMetadata = directoryData
@@ -224,9 +226,11 @@ export default function useDashboardData(currentFolder, navigate) {
                     folders: allDirectories,
                     directoryMetadata: normalizedMetadata,
                     storageUsed: Number.isFinite(storageTotal) && storageTotal >= 0 ? storageTotal : null,
+                    fetchedAt,
                 });
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                 cacheAccountRef.current = token;
+                setLastSuccessfulFetchAt(fetchedAt);
 
                 setFiles(allFiles);
                 setFolderRecords(allDirectories);
@@ -287,6 +291,7 @@ export default function useDashboardData(currentFolder, navigate) {
         const requestVersion = treeVersionRef.current;
         const result = await fetchDirectory(path, token);
         if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
+        setLastSuccessfulFetchAt(Date.now());
 
         const displayPath = displayDirectoryPath(path);
         const freshFolders = result.directoryRecords
@@ -376,6 +381,7 @@ export default function useDashboardData(currentFolder, navigate) {
         setFolderRecords([]);
         setDirectoryMetadata([]);
         setStorageUsed(null);
+        setLastSuccessfulFetchAt(null);
         setTreeLoaded(false);
         setLoadingFiles(Boolean(token));
         setLoadedFolder(null);
@@ -393,6 +399,7 @@ export default function useDashboardData(currentFolder, navigate) {
                 setFolderRecords(snapshot.folders);
                 setDirectoryMetadata(Array.isArray(snapshot.directoryMetadata) ? snapshot.directoryMetadata : []);
                 setStorageUsed(snapshot.storageUsed ?? null);
+                setLastSuccessfulFetchAt(snapshot.fetchedAt ?? null);
                 setTreeLoaded(true);
                 setLoadedFolder(currentFolderRef.current || "");
                 setLoadingFiles(false);
@@ -418,8 +425,9 @@ export default function useDashboardData(currentFolder, navigate) {
             folders: folderRecords,
             directoryMetadata,
             storageUsed,
+            fetchedAt: lastSuccessfulFetchAt,
         });
-    }, [files, folderRecords, directoryMetadata, storageUsed, treeLoaded]);
+    }, [files, folderRecords, directoryMetadata, storageUsed, lastSuccessfulFetchAt, treeLoaded]);
 
     // Derive each folder's apparent size from unique file records in that
     // subtree. The same file can be present in overlapping cached directory
