@@ -149,19 +149,34 @@ internal class AppUpdater(context: Context) {
             )
         }
 
+        val candidateBuild = try {
+            readApkBuildTimestamp(downloadedApk)
+        } catch (error: Exception) {
+            return reject(error.message ?: "GitHub's APK has no valid embedded build timestamp.")
+        }
+        Log.i(
+            TAG,
+            "GitHub APK build timestamp=${candidateBuild.value}; installed APK build timestamp=${installedBuild.value}"
+        )
+        if (candidateBuild.epochMillis <= installedBuild.epochMillis) {
+            Log.i(TAG, "No update: the GitHub APK is not newer than the installed build.")
+            downloadedApk.delete()
+            return remember(AppUpdateCheckResult.UpToDate)
+        }
+
         val currentVersionCode = packageVersionCode(installedPackage)
         val candidateVersionCode = packageVersionCode(candidatePackage)
         Log.i(
             TAG,
-            "Verified release candidate version=${candidatePackage.versionName} " +
-                "versionCode=$candidateVersionCode sha256=$downloadedDigest; " +
-                "installed version=${installedPackage.versionName} versionCode=$currentVersionCode sha256=$installedDigest"
+            "Newer GitHub build detected version=${candidatePackage.versionName} " +
+                "versionCode=$candidateVersionCode; installed version=${installedPackage.versionName} " +
+                "versionCode=$currentVersionCode; downloaded SHA-256 verified=$downloadedDigest"
         )
         if (candidateVersionCode <= currentVersionCode) {
             return reject(
-                "GitHub has a different APK, but its Android versionCode ($candidateVersionCode) " +
-                    "is not newer than the installed version ($currentVersionCode). " +
-                    "Build and upload it again so the versionCode increases."
+                "GitHub has a newer build timestamp, but Android cannot install it because its " +
+                    "versionCode ($candidateVersionCode) is not greater than the installed version " +
+                    "($currentVersionCode). Publish the newer APK with a higher versionCode."
             )
         }
 
@@ -185,7 +200,7 @@ internal class AppUpdater(context: Context) {
                 apkFile = downloadedApk,
                 versionName = candidatePackage.versionName ?: "new version",
                 versionCode = candidateVersionCode,
-                assetUpdatedAt = asset.updatedAt,
+                buildTimestampUtc = candidateBuild.value,
                 releasePageUrl = asset.releasePageUrl
             )
         ))
@@ -368,23 +383,65 @@ internal class AppUpdater(context: Context) {
         }
     }
 
-    private fun getCachedInstalledDigest(apk: File): String {
-        val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-        val fileFingerprint = "${apk.absolutePath}:${apk.length()}:${apk.lastModified()}"
-        val cachedFingerprint = preferences.getString(KEY_INSTALLED_APK_FINGERPRINT, null)
-        val cachedDigest = preferences.getString(KEY_INSTALLED_APK_SHA256, null)
-        if (fileFingerprint == cachedFingerprint && !cachedDigest.isNullOrBlank()) {
-            return cachedDigest
-        }
+    private data class BuildTimestamp(val value: String, val epochMillis: Long)
 
-        val digest = sha256(apk)
-        preferences.edit()
-            .putString(KEY_INSTALLED_APK_FINGERPRINT, fileFingerprint)
-            .putString(KEY_INSTALLED_APK_SHA256, digest)
-            .apply()
-        return digest
+    private fun readInstalledBuildTimestamp(installedPackage: PackageInfo): BuildTimestamp {
+        val embeddedTimestamp = runCatching {
+            appContext.assets.open("runtime/build-info.json").bufferedReader(Charsets.UTF_8).use { reader ->
+                JSONObject(reader.readText()).optString("buildTimestampUtc")
+            }
+        }.getOrNull()
+
+        if (!embeddedTimestamp.isNullOrBlank()) return parseBuildTimestamp(embeddedTimestamp)
+
+        // Older APKs predate embedded build timestamps. Android does not expose
+        // the APK compilation time, so use its install/update time conservatively.
+        // This protects a locally installed test build from an older GitHub APK.
+        val installedAt = installedPackage.lastUpdateTime.takeIf { it > 0L }
+            ?: throw IllegalStateException("The installed APK has no readable build or installation timestamp.")
+        Log.w(TAG, "Installed APK predates build timestamps; using Android package update time as a safe fallback.")
+        return BuildTimestamp(formatBuildTimestamp(installedAt), installedAt)
     }
 
+    private fun readApkBuildTimestamp(apk: File): BuildTimestamp {
+        ZipFile(apk).use { archive ->
+            val entry = archive.getEntry("assets/runtime/build-info.json")
+                ?: throw IllegalStateException("GitHub's APK is missing assets/runtime/build-info.json.")
+            if (entry.size <= 0L || entry.size > 64L * 1024L) {
+                throw IllegalStateException("GitHub's APK contains invalid build metadata.")
+            }
+            val buildInfo = archive.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { reader ->
+                JSONObject(reader.readText())
+            }
+            if (buildInfo.optInt("schema") != 1) {
+                throw IllegalStateException("GitHub's APK uses an unsupported build metadata schema.")
+            }
+            val timestamp = buildInfo.optString("buildTimestampUtc")
+            if (timestamp.isBlank() || timestamp == "null") {
+                throw IllegalStateException("GitHub's APK has no embedded UTC build timestamp.")
+            }
+            return parseBuildTimestamp(timestamp)
+        }
+    }
+
+    private fun parseBuildTimestamp(value: String): BuildTimestamp {
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val date = parser.parse(value)
+            ?: throw IllegalStateException("Invalid APK build timestamp: $value")
+        if (parser.format(date) != value) {
+            throw IllegalStateException("Invalid APK build timestamp: $value")
+        }
+        return BuildTimestamp(value, date.time)
+    }
+
+    private fun formatBuildTimestamp(epochMillis: Long): String {
+        return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(epochMillis))
+    }
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
@@ -444,9 +501,7 @@ internal class AppUpdater(context: Context) {
         private const val REPOSITORY = "Dream2503/Store-Limitless"
         private const val RELEASE_TAG = "v0.1.0"
         private const val APK_ASSET_NAME = "StoreLimitless.apk"
-        private const val PREFERENCES_NAME = "storelimitless_updater"
-        private const val KEY_INSTALLED_APK_FINGERPRINT = "installed_apk_fingerprint"
-        private const val KEY_INSTALLED_APK_SHA256 = "installed_apk_sha256"
+
         private const val CONNECT_TIMEOUT_MS = 6_000
         private const val READ_TIMEOUT_MS = 8_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
