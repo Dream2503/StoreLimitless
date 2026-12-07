@@ -200,9 +200,14 @@ BEGIN
       AND (d.path = root_path OR left(d.path, length(root_path) + 1) = root_path || '/')
       AND f.directory_id = d.id;
 
+    -- The root is already trashed, so its external parent was decremented
+    -- when it entered trash. Suppress child-parent trigger updates while
+    -- deleting rows that are themselves part of this same subtree deletion.
+    PERFORM set_config('storelimitless.skip_directory_parent_count', 'on', true);
     DELETE FROM public.directories
     WHERE username = p_username
       AND (path = root_path OR left(path, length(root_path) + 1) = root_path || '/');
+    PERFORM set_config('storelimitless.skip_directory_parent_count', 'off', true);
 END;
 $function$;
 
