@@ -437,8 +437,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
 
     useEffect(() => {
         const container = containerRef.current;
-        const pageLayer = pageLayerRef.current;
-        if (!container || !pageLayer) return undefined;
+        if (!container) return undefined;
         const geometry = touches => ({
             distance: Math.max(1, Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)),
             x: (touches[0].clientX + touches[1].clientX) / 2,
@@ -447,6 +446,8 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         const start = event => {
             if (event.touches.length !== 2) return;
             if (event.cancelable) event.preventDefault();
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
             const point = geometry(event.touches);
             const pages = Array.from(container.querySelectorAll("[data-pdf-page]"));
             const page = pages.find(node => {
@@ -481,6 +482,8 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             const pinch = pinchRef.current;
             if (!pinch) return;
             if (event.cancelable) event.preventDefault();
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
             const point = geometry(event.touches);
             // Update the final zoom/anchor synchronously. Only the transform
             // write is deferred, so touchend never commits a stale frame.
@@ -508,6 +511,8 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 zoomFrameRef.current = null;
             }
             if (!pinch) return;
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
             if (Math.abs(pinch.previewZoom - pinch.zoom) > 0.001) {
                 anchorRef.current = {
                     page: pinch.page,
@@ -537,9 +542,12 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             zoomFrameRef.current = null;
             pinchRef.current = null;
             anchorRef.current = null;
-            pageLayer.style.transform = "";
-            pageLayer.style.transformOrigin = "";
-            pageLayer.style.willChange = "";
+            const layer = pageLayerRef.current;
+            if (layer) {
+                layer.style.transform = "";
+                layer.style.transformOrigin = "";
+                layer.style.willChange = "";
+            }
         };
     }, []);
 
