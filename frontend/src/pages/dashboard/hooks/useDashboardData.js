@@ -157,7 +157,8 @@ export default function useDashboardData(currentFolder, navigate) {
             }
 
             try {
-                // Ordinary loads read the backend's Redis/SQLite metadata cache.
+                // Ordinary loads read the backend metadata cache: Redis on desktop/cloud,
+                // and the process-local in-memory adapter on Android.
                 // Only the explicit toolbar action requests a PostgreSQL rebuild.
                 const treeUrl = refreshFromPostgres
                     ? `${API_URL}/auth/tree?refresh=true`
