@@ -627,7 +627,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
 def _clipboard_lock(username: str):
     """Return a state-store lock so concurrent clients cannot overwrite each other's changes."""
 
-    return MemoryManager.client.lock(
+    return MemoryManager.lock(
         "clipboard:file:" + username,
         timeout=300,
         blocking_timeout=300,
