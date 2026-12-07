@@ -2,8 +2,9 @@ import {getDirectUploadApiUrl} from "../../api.js";
 import {endAuthSession, getToken} from "./utils.js";
 
 const DATABASE_NAME = "storelimitless-offline-cache";
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const CLIPBOARD_STORE = "clipboard";
+const DIRECTORY_STORE = "directory-trees";
 const memoryFallback = new Map();
 const inFlightSyncs = new Map();
 let databasePromise = null;
@@ -35,8 +36,16 @@ function openDatabase() {
             if (!database.objectStoreNames.contains(CLIPBOARD_STORE)) {
                 database.createObjectStore(CLIPBOARD_STORE, {keyPath: "account"});
             }
+            // Keep the shared database schema in sync with directoryCache.js.
+            if (!database.objectStoreNames.contains(DIRECTORY_STORE)) {
+                database.createObjectStore(DIRECTORY_STORE, {keyPath: "account"});
+            }
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+            const database = request.result;
+            database.onversionchange = () => database.close();
+            resolve(database);
+        };
         request.onerror = () => reject(request.error || new Error("Could not open local clipboard storage."));
         request.onblocked = () => reject(new Error("Local clipboard storage is blocked by another app window."));
     }).catch((error) => {
