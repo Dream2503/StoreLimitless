@@ -1,7 +1,7 @@
 /**
  * Phone-only top-edge reload. Gesture ownership is fixed at touch start;
  * the floating tray, player, controls and modal surfaces never own refresh.
- * This is a normal reload, not the explicit PostgreSQL metadata rebuild.
+ * The reload boots the dashboard through its normal PostgreSQL soft-refresh path.
  */
 export const REFRESH_THRESHOLD = 110;
 const DIRECTION_THRESHOLD = 12;
