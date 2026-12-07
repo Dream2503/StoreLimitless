@@ -20,6 +20,7 @@ import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDa
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
 import {syncClipboardCache} from "./dashboard/clipboardCache.js";
+import {clearSessionDirectoryCounts} from "./dashboard/directoryCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {openFileWith} from "./dashboard/openWith.js";
@@ -148,22 +149,25 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const [fileSort, setFileSort] = useState(null);
 
     const {
-        files, setFiles, folders, setFolders, storageUsed, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
+        files, setFiles, folders, setFolders, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
     } = useDashboardData(currentFolder, navigate);
 
-    const handleForceRefresh = useCallback(async () => {
+    const syncAfterRefresh = useCallback(async (hard) => {
         const token = getToken();
-        await fetchFiles(true);
+        await fetchFiles(true, {hard});
         if (!token) return;
 
         try {
-            // Wait until the server has rebuilt its account cache first. The
-            // clipboard endpoint uses the authenticated cached User record.
+            // Clipboard reads use the authenticated account metadata rebuilt by
+            // the same PostgreSQL refresh operation.
             await syncClipboardCache(token);
         } catch (error) {
             console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", error);
         }
     }, [fetchFiles]);
+
+    const handleSoftRefresh = useCallback(() => syncAfterRefresh(false), [syncAfterRefresh]);
+    const handleHardRefresh = useCallback(() => syncAfterRefresh(true), [syncAfterRefresh]);
 
     // Small dashboard-only mutations are optimistic. The current tree stays on
     // screen while the API write runs; only a failed write restores the old value.
@@ -986,6 +990,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         try {
             if (!await logoutAuthSession()) return;
             clearDashboardTreeCache(token);
+            clearSessionDirectoryCounts(token);
             clearAllUploadJobs();
             navigate("/");
         } catch (error) {
@@ -2973,7 +2978,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             dropTargetKey={dropTargetKey}
             pageError={pageError}
             fetchFiles={fetchFiles}
-            onForceRefresh={handleForceRefresh}
+            onSoftRefresh={handleSoftRefresh}
+            onHardRefresh={handleHardRefresh}
+            skeletonCounts={skeletonCounts}
             searchError={searchError}
             isSearching={isSearching}
             loadingFiles={loadingFiles}
