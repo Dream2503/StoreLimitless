@@ -1736,10 +1736,16 @@ SDK to already be configured.
 
 ### Android update and runtime refresh
 
-Every Android APK now contains `assets/runtime/build-info.json`, generated
-from deterministic fingerprints of the bundled backend/Python sources,
-Android runtime sources, dependencies, and frontend sources. On startup the
-app compares those fingerprints with the last successfully installed build.
+Every Android APK contains `assets/runtime/build-info.json`, including
+`buildTimestampUtc`: the UTC time when that set of APK inputs was built. The
+timestamp changes when the bundled runtime/frontend/build inputs change and is
+preserved when an unchanged APK is reused. On startup the updater downloads the
+published candidate and compares its embedded build timestamp with the
+installed APK's embedded build timestamp. It offers an update only when the
+GitHub APK was built strictly later. A locally built/tested APK whose timestamp
+is newer than the GitHub release is therefore kept, even when its SHA-256 or
+source fingerprints differ. For an older installed APK without this timestamp,
+Android's package install/update time is used as a conservative one-time fallback.
 
 - A changed frontend fingerprint forces a complete replacement of the
   extracted `files/frontend-dist` directory. It does not depend on the
@@ -1747,9 +1753,11 @@ app compares those fingerprints with the last successfully installed build.
 - A changed backend/runtime fingerprint clears disposable Python bytecode,
   WebView/application cache, and the temporary Python `.cache`, `.tmp`, and
   `.home` directories before the backend is imported and started.
-- The update checker bypasses HTTP caches, validates the APK SHA-256 when
-  GitHub supplies it, checks the package name/version/signing certificate,
-  and refuses to install a lower or equal Android `versionCode`.
+- The updater uses the embedded UTC build timestamp, not APK hashes or source
+  fingerprints, to decide whether GitHub is newer. GitHub APK SHA-256 is still
+  checked to validate downloaded bytes; package identity and signing certificate
+  are verified before offering installation. Android also requires the candidate
+  `versionCode` to be higher before the package installer can accept it.
 - The embedded API is asked to shut down before Android's package installer
   replaces the APK. On the next launch, the new build fingerprints are checked
   again before the local servers start.
@@ -1771,7 +1779,7 @@ Explorer to inspect them when the local servers fail to start.
 
 ### In-app update checks
 
-The app checks its configured GitHub release when opened and approximately every 90 seconds while visible, with shorter bounded retries for temporary errors and longer waits when GitHub rate-limits requests. Asset metadata is revalidated using ETag when available. A new APK downloads automatically with progress and checksum verification, followed by a themed Install update / Later dialog. Android's system installer still requires confirmation. Existing app data is not cleared. The updater cannot detect an APK until GitHub has finished publishing the replacement asset.
+The app checks its configured GitHub release when opened and approximately every 90 seconds while visible, with shorter bounded retries for temporary errors and longer waits when GitHub rate-limits requests. Release metadata is revalidated using ETag when available. The updater downloads the published APK and compares its embedded `buildTimestampUtc` with the installed APK's timestamp; a different APK hash alone never triggers an update. A strictly newer GitHub build downloads with progress and checksum verification, followed by a themed Install update / Later dialog. Android's system installer still requires confirmation. Existing app data is not cleared. The updater cannot detect an APK until GitHub has finished publishing the replacement asset.
 
 
 ### Android App Links
