@@ -10,7 +10,7 @@ from typing import cast
 from uuid import uuid4
 
 import aiofiles
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import pydantic
 from pydantic import BaseModel, Field
