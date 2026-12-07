@@ -321,7 +321,10 @@ class File(StoreLimitlessModel):
         result.sort(key=lambda file: file.name.casefold())
         return result
 
-    async def update(self, *, include_links: bool = True, refresh_metadata: bool = True) -> None:
+    async def update(
+        self, *, include_links: bool = True, refresh_metadata: bool = True,
+        allow_deleted_transition: bool = False,
+    ) -> None:
         """Persist file metadata and, when loaded, chunk references in their separate table."""
         if self.id is None:
             raise ValueError("File has no ID")
@@ -354,6 +357,8 @@ class File(StoreLimitlessModel):
                         raise ValueError("File no longer exists for this user")
 
                     observed_directory_id = int(observed["directory_id"])
+                    if not allow_deleted_transition and observed["deleted_at"] != self.deleted_at:
+                        raise ValueError("File trash state changed; refresh the file before updating it")
                     directory_ids = sorted({observed_directory_id, int(self.directory_id)})
                     locked_directories = connection.execute(
                         """
@@ -692,7 +697,7 @@ class File(StoreLimitlessModel):
 
         self.modified_at = datetime.now(timezone.utc)
         self.deleted_at = self.modified_at
-        await self.update(include_links=False)
+        await self.update(include_links=False, allow_deleted_transition=True)
 
     async def delete(self) -> None:
         """Permanently delete the file record from PostgreSQL and remove its individual MemoryManager cache entry."""
@@ -768,7 +773,7 @@ class File(StoreLimitlessModel):
 
         self.deleted_at = None
         self.modified_at = datetime.now(timezone.utc)
-        await self.update(include_links=False)
+        await self.update(include_links=False, allow_deleted_transition=True)
 
     @classmethod
     async def purge_expired(cls, username: str, older_than_days: int = 30) -> None:
