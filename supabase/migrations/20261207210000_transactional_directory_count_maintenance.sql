@@ -293,6 +293,10 @@ BEGIN
         RETURN;
     END IF;
 
+    IF v_root_path = '/home' THEN
+        RAISE EXCEPTION 'Home cannot be permanently deleted';
+    END IF;
+
     IF v_root_deleted_at IS NULL THEN
         RAISE EXCEPTION 'Directory must be in trash before permanent deletion';
     END IF;
