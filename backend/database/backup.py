@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-import redis
 from psycopg import sql
 
 from core.config import BACKUP_DIR
@@ -30,7 +29,6 @@ from core.utils.env import DATABASE_URL
 
 DIRECTORY_TABLE = "directories"
 FILE_TABLE = "files"
-CACHE_PATTERNS = ("user:*:directories", "user:*:files")
 CSV_BATCH_SIZE = 2_000
 
 
@@ -311,41 +309,6 @@ def _reset_identity_sequence(connection: psycopg.Connection[Any], table_name: st
     print(f"{table_name}: identity sequence reset to continue after ID {maximum_id or 0}.")
 
 
-def _clear_redis_model_caches() -> int:
-    """Clear only account file/directory hashes; preserve sessions and job state."""
-
-    client = redis.Redis.from_url(
-        "redis://localhost:6379",
-        decode_responses=True,
-        socket_connect_timeout=5,
-        socket_timeout=5,
-    )
-    deleted = 0
-
-    try:
-        client.ping()
-        for pattern in CACHE_PATTERNS:
-            batch: list[str] = []
-            for key in client.scan_iter(match=pattern, count=500):
-                batch.append(str(key))
-                if len(batch) >= 500:
-                    deleted += int(client.delete(*batch))
-                    batch.clear()
-
-            if batch:
-                deleted += int(client.delete(*batch))
-
-        print(f"Redis: invalidated {deleted} account file/directory cache hash(es).")
-        return deleted
-    except redis.RedisError as error:
-        raise RuntimeError(
-            "Could not invalidate Redis file/directory caches. "
-            "Start Redis at localhost:6379 and run backup.py again; the database transaction was rolled back."
-        ) from error
-    finally:
-        client.close()
-
-
 def _csv_value(value: object) -> object:
     """Serialize JSON-like database fields as JSON instead of Python repr strings."""
 
@@ -450,7 +413,10 @@ def create_backup() -> Path:
                 file_changes = _compact_file_ids(connection)
 
                 if directory_changes or file_changes:
-                    _clear_redis_model_caches()
+                    print(
+                        "ID compaction completed. Restart StoreLimitless before serving requests "
+                        "so process-local metadata caches are rebuilt from PostgreSQL."
+                    )
                 else:
                     print("No ID gaps found. Existing IDs were left unchanged.")
 
