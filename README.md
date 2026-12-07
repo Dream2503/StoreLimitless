@@ -6,6 +6,8 @@ streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash mana
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
+Deployment topology, single-process requirements, build inputs and provider responsibilities are documented in [DEPLOYMENT.md](DEPLOYMENT.md).
+
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
 > is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and produce all
@@ -158,7 +160,7 @@ the tunnel. The permanent CDN redirects anonymous public media reads to the curr
 and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
 No private API response is cached.
 
-**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. The FastAPI lifespan initializes this state before accepting requests and discards it on shutdown/restart. The API startup rejects spawned Uvicorn worker processes; deployments must not scale the backend horizontally unless a future architecture explicitly replaces this process-local coordination model. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory adapter periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
+**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn multi-worker mode, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
 The frontend keeps a five-minute discovery check as a safety net and forces discovery again
 when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
