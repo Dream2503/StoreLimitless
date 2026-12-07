@@ -1,6 +1,6 @@
 # Android-only embedded StoreLimitless server dependencies.
 # Deliberately excludes desktop-only psycopg, Playwright, asyncssh and
-# Python libtorrent. Desktop and Android share the same process-local Python state store.
+# Python libtorrent. Desktop and Android share the same standard-library process-local Python MemoryManager.
 # The native Android WebView replaces desktop Chromium/Playwright.
 fastapi==0.103.2
 uvicorn==0.23.2
