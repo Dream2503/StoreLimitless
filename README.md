@@ -1547,7 +1547,7 @@ changes that touch that file.
   `GET /auth/tree` endpoint and reads the existing process-local metadata cache.
   The refresh icon beside the clipboard/theme controls explicitly calls
   `GET /auth/tree?refresh=true` to rebuild the signed-in account's directory
-  and file hashes from PostgreSQL. A successful login performs the same rebuild.
+  and file mappings from PostgreSQL. A successful login performs the same rebuild.
   Account metadata is rebuilt from PostgreSQL after the backend restarts. Upload jobs, progress, locks, and transfer sessions are volatile and are not restored from a local database when the embedded server stops.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
