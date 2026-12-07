@@ -264,8 +264,16 @@ BEGIN
 END;
 $function$;
 
--- Normalize Phase Four backfill values against the complete internal-file exclusion list.
-SELECT public.storelimitless_reconcile_directory_counts();
+-- Normalize Phase Four backfill values and fail this migration if any counter is inconsistent.
+DO $verify$
+DECLARE result JSONB;
+BEGIN
+    result := public.storelimitless_reconcile_directory_counts();
+    IF COALESCE((result ->> 'verified')::BOOLEAN, FALSE) IS NOT TRUE THEN
+        RAISE EXCEPTION 'StoreLimitless transactional directory-count verification failed';
+    END IF;
+END;
+$verify$;
 
 COMMENT ON COLUMN public.files.upload_job_id IS
     'Upload-job idempotency key; retries reuse the already committed file row.';
