@@ -93,6 +93,7 @@ export default function DashboardWorkspace(props) {
         searchError,
         isSearching,
         loadingFiles,
+        skeletonCounts = {directory_count: 0, file_count: 0, known: false},
         isSearchBusy,
         filteredFolders,
         filteredFiles,
@@ -111,6 +112,15 @@ export default function DashboardWorkspace(props) {
         onToggleFileFavorite,
         onToggleFolderFavorite,
     } = props;
+
+    const folderSkeletons = Array.from(
+        {length: Math.min(24, Math.max(0, Number(skeletonCounts.directory_count) || 0))},
+        (_, index) => index,
+    );
+    const fileSkeletons = Array.from(
+        {length: Math.min(30, Math.max(0, Number(skeletonCounts.file_count) || 0))},
+        (_, index) => index,
+    );
 
     return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
         {/* Header */}
@@ -225,12 +235,45 @@ export default function DashboardWorkspace(props) {
                         {searchError}
                     </div>)}
 
-                {(loadingFiles || isSearchBusy) ? (<div className="flex flex-col items-center justify-center py-24 text-sm text-[#898989]">
-                    <span className="material-symbols-outlined mb-3 animate-spin text-[32px]" aria-hidden="true">
-                        progress_activity
-                    </span>
-                    {isSearchBusy ? "Searching cached files…" : "Loading your files and folders…"}
-                </div>) : (<>
+                {(loadingFiles || isSearchBusy) ? (isSearchBusy ? (
+                    <div className="flex flex-col items-center justify-center py-24 text-sm text-[#898989]">
+                        <span className="material-symbols-outlined mb-3 animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
+                        Searching cached files…
+                    </div>
+                ) : (
+                    <div className="space-y-8" aria-label="Loading directory contents" aria-busy="true">
+                        {folderSkeletons.length > 0 && <section>
+                            <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h3>
+                            <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                                {folderSkeletons.map(index => <div key={`folder-skeleton-${index}`}
+                                    className="h-[112px] animate-pulse rounded-lg border border-[#2e2e2e] bg-[#202020] p-4">
+                                    <div className="h-9 w-9 rounded-md bg-white/[0.07]"/>
+                                    <div className="mt-4 h-3 w-3/4 rounded bg-white/[0.07]"/>
+                                </div>)}
+                            </div>
+                        </section>}
+                        {fileSkeletons.length > 0 && <section>
+                            <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h3>
+                            <div className="divide-y divide-[#2e2e2e] overflow-hidden rounded-lg border border-[#2e2e2e]">
+                                {fileSkeletons.map(index => <div key={`file-skeleton-${index}`}
+                                    className="flex h-[58px] animate-pulse items-center gap-3 bg-[#202020] px-4">
+                                    <div className="h-8 w-8 shrink-0 rounded-md bg-white/[0.07]"/>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="h-3 w-2/5 rounded bg-white/[0.07]"/>
+                                        <div className="mt-2 h-2 w-1/5 rounded bg-white/[0.05]"/>
+                                    </div>
+                                    <div className="hidden h-3 w-16 rounded bg-white/[0.05] sm:block"/>
+                                </div>)}
+                            </div>
+                        </section>}
+                        {folderSkeletons.length === 0 && fileSkeletons.length === 0 && (
+                            <div className="flex items-center justify-center gap-3 py-16 text-sm text-[#898989]">
+                                <span className="material-symbols-outlined animate-spin text-[24px]" aria-hidden="true">progress_activity</span>
+                                Loading your files and folders…
+                            </div>
+                        )}
+                    </div>
+                )) : (<>
                     {isSearching && !searchError && (<p className="mb-4 text-xs text-[#707070]">
                         Search results across all folders
                     </p>)}
