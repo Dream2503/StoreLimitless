@@ -175,6 +175,8 @@ When investigating a feature, use repository-wide search to find all references 
 - If a change affects the public/stable proxy path, inspect `backend/cloudflare/worker.mjs` and the FastAPI/tunnel registration and discovery flow.
 - Avoid exposing internal service credentials or private upstream URLs in browser bundles or client-visible logs.
 
+- Directory browsing uses the frontend IndexedDB service layer under `frontend/src/services/directoryCache/`. Database version 4 stores directory metadata and immediate child-folder references in `directories`, individual file records in `files`, and indexes both stores by account plus directory/path. The v2 account-wide `directory-trees` snapshot is retained only as a read-once compatibility source; successful writes migrate it to the indexed layout. Cache identity is derived from the authenticated JWT subject (or the full custom session token), and cache writes replace only that account's rows atomically. PostgreSQL remains authoritative; failed requests must not overwrite a valid cache with an empty listing. The legacy adapter is `frontend/src/pages/dashboard/directoryCache.js`, and clipboard shares the same IndexedDB database opener/version.
+
 ## 7. Android-specific rules
 
 - Android uses the existing bundled React frontend. At startup `BackendSelection.kt` discovers and probes the registered hosted HTTPS tunnel first, using the embedded Chaquopy backend directly on failure (or to preserve active local transfers), without opening a Colab notebook or waiting for it to start. Remote WebView serves only APK-owned frontend assets under the established hosted frontend origin; do not expose runtime credentials or load remote HTML with native bridges. Native downloads, Media3 and cache operations use the selected backend; keep mode-specific session tokens and do not switch an active transfer between backends. The Gradle configuration is under `android/app/`.
@@ -287,6 +289,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+
+- **2026-12-07:** Directory listings are persisted as account-isolated IndexedDB directory and file records with user/directory indexes, schema-version metadata, fetch timestamps, immediate-child counts, and a v2 snapshot compatibility read. Dashboard cache hydration and targeted first-visit directory loading preserve the last successful listing when the network fails. Frontend build and live browser/Android validation pending.
 
 - **2026-12-07:** Android APKs embed `buildTimestampUtc`. Startup update checks compare installed and GitHub APK build timestamps and offer only a strictly newer GitHub build; SHA-256 is download integrity verification only. Legacy installed APKs without the timestamp use Android's package update time as a conservative fallback.
 

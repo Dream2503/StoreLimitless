@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
+import {getCachedDirectoryByPath} from "../../../services/directoryCache/cacheManager.js";
 import {
     deleteDirectoryTreeCache,
     readDirectoryTreeCache,
@@ -212,6 +213,18 @@ export default function useDashboardData(currentFolder, navigate) {
                 const normalizedMetadata = directoryData
                     .filter((folder) => folder && typeof folder.path === "string")
                     .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path)}));
+
+                // Persist the successful server snapshot before marking the tree
+                // ready. This creates indexed per-directory listings, including
+                // valid empty directories, for immediate future navigation.
+                await writeDirectoryTreeCache(token, {
+                    files: allFiles,
+                    folders: allDirectories,
+                    directoryMetadata: normalizedMetadata,
+                    storageUsed: Number.isFinite(storageTotal) && storageTotal >= 0 ? storageTotal : null,
+                });
+                if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
+
                 setFiles(allFiles);
                 setFolderRecords(allDirectories);
                 setDirectoryMetadata(normalizedMetadata);
@@ -314,11 +327,36 @@ export default function useDashboardData(currentFolder, navigate) {
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
-    // Folder navigation only changes which slice of the already loaded tree is
-    // displayed. It does not trigger directory or file requests.
+    // A cached directory is already present in the hydrated tree and can be
+    // shown immediately. A first visit with no IndexedDB listing fetches only
+    // that directory; a failed request never replaces existing state with [].
     useEffect(() => {
+        let cancelled = false;
+        const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
         setLoadedFolder(currentFolder || "");
-    }, [currentFolder]);
+        if (!treeLoaded || path === HOME_PATH) return () => { cancelled = true; };
+
+        const token = getToken();
+        if (!token) return () => { cancelled = true; };
+
+        (async () => {
+            try {
+                const cached = await getCachedDirectoryByPath(token, path);
+                if (cancelled || getToken() !== token || cached) return;
+                setLoadingFiles(true);
+                await refreshDirectory(path);
+            } catch (error) {
+                if (!cancelled && getToken() === token) {
+                    console.warn("Could not load this directory:", error);
+                    setPageError(error?.message || "Could not load this directory.");
+                }
+            } finally {
+                if (!cancelled && getToken() === token) setLoadingFiles(false);
+            }
+        })();
+
+        return () => { cancelled = true; };
+    }, [currentFolder, treeLoaded, refreshDirectory]);
 
     // Hydrate the account-scoped IndexedDB snapshot before making a network
     // request. Cached navigation is immediate; the ordinary tree endpoint then
