@@ -25,7 +25,7 @@ Supported startup paths already configure Uvicorn with `workers=1`:
 - Desktop/server runtime: `python -m core.main`
 - Android embedded runtime: started by the Android application through `android/app/src/main/python/mobile_runtime.py`
 
-The FastAPI lifespan validates the process and rejects spawned worker processes. If the hosting environment sets the standard `WEB_CONCURRENCY` variable, it must be exactly `1`; any other nonempty value causes startup to fail with a clear error. Do not run the API behind Gunicorn with multiple workers, Uvicorn `--workers` greater than one, multiple replicas, or an autoscaling backend service.
+The FastAPI lifespan validates the process and rejects spawned worker processes. If the hosting environment sets the standard `WEB_CONCURRENCY` variable, it must be exactly `1`; any other nonempty value causes startup to fail with a clear error. Gunicorn is rejected even with one worker; do not use Uvicorn `--workers` greater than one, multiple replicas, or an autoscaling backend service.
 
 Vercel and Cloudflare Worker deployment settings do not start or scale this backend. Keep their existing roles unchanged.
 
