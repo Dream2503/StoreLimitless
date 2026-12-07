@@ -878,8 +878,7 @@ to the current account token.
   do not rebuild a warm cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
   `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
-- **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
-  active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
+- **Explicit soft and hard refresh:** both refresh controls first render skeletons using the last successful per-directory counts in sessionStorage, then request `GET /auth/tree?refresh=true`. This authenticated route reloads the account row and rebuilds its directory/file metadata from PostgreSQL; no preliminary count query or IndexedDB listing read is used. A successful response atomically replaces the account's IndexedDB directory/file records, updates sessionStorage counts, and then replaces React state. Hard refresh bypasses the existing IndexedDB listing without deleting it before the request; if PostgreSQL refresh fails, the last successful listing remains available.
 - **Website, cloud, and Android:** desktop, cloud and Android use the same process-local Python state manager. Full-cache
   rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
