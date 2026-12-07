@@ -1,38 +1,78 @@
-import {useMemo} from "react";
+import {useEffect, useState} from "react";
+import {API_URL} from "../constants.js";
+import {getToken} from "../utils.js";
 
-/** Search the already-loaded in-memory file and folder caches without network calls. */
-export default function useGlobalFileSearch(searchQuery, activeTab, files, folders) {
-    const query = searchQuery.trim().toLocaleLowerCase();
-    const searchResults = useMemo(() => {
-        if (!query) return [];
-        return (Array.isArray(files) ? files : [])
-            .filter((file) => {
-                if (!file || !file.name || file.name === ".__folder__") return false;
-                if (activeTab === "trash" ? !file.is_deleted : file.is_deleted) return false;
-                return file.name.toLocaleLowerCase().includes(query);
-            })
-            .map((file) => ({
-                ...file, directory: file.directory || "", is_deleted: Boolean(file.is_deleted),
-            }));
-    }, [query, activeTab, files]);
+/** Search all account directories through the API without preloading the storage tree. */
+export default function useGlobalFileSearch(searchQuery, activeTab) {
+    const query = searchQuery.trim();
+    const [searchResults, setSearchResults] = useState([]);
+    const [folderSearchResults, setFolderSearchResults] = useState([]);
+    const [searchLoading, setSearchLoading] = useState(false);
+    const [searchError, setSearchError] = useState("");
 
-    const folderSearchResults = useMemo(() => {
-        if (!query) return [];
-        return (Array.isArray(folders) ? folders : [])
-            .filter((folder) => {
-                if (!folder || typeof folder.path !== "string") return false;
-                if (activeTab === "trash" ? !folder.is_deleted : folder.is_deleted) return false;
+    useEffect(() => {
+        if (!query) {
+            setSearchResults([]);
+            setFolderSearchResults([]);
+            setSearchLoading(false);
+            setSearchError("");
+            return undefined;
+        }
 
-                const folderName = folder.path.split("/").filter(Boolean).at(-1) || folder.path;
-                return folderName.toLocaleLowerCase().includes(query);
-            })
-            .sort((left, right) => {
-                const leftName = left.path.split("/").filter(Boolean).at(-1) || left.path;
-                const rightName = right.path.split("/").filter(Boolean).at(-1) || right.path;
-                return leftName.localeCompare(rightName, undefined, {sensitivity: "base"}) || left.path.localeCompare(right.path);
-            })
-            .map((folder) => ({...folder, is_deleted: Boolean(folder.is_deleted)}));
-    }, [query, activeTab, folders]);
+        const token = getToken();
+        if (!token || !API_URL) {
+            setSearchResults([]);
+            setFolderSearchResults([]);
+            setSearchLoading(false);
+            setSearchError(token ? "The API URL is not configured." : "Your session has expired.");
+            return undefined;
+        }
 
-    return {searchResults, folderSearchResults, searchLoading: false, searchError: ""};
+        const controller = new AbortController();
+        const params = new URLSearchParams({
+            query,
+            trash: activeTab === "trash" ? "true" : "false",
+        });
+        setSearchLoading(true);
+        setSearchError("");
+
+        fetch(`${API_URL}/auth/search?${params.toString()}`, {
+            headers: {Authorization: `Bearer ${token}`},
+            cache: "no-store",
+            signal: controller.signal,
+        }).then(async (response) => {
+            let data = null;
+            try {
+                data = await response.json();
+            } catch {
+                data = null;
+            }
+            if (!response.ok) {
+                throw new Error(data?.detail || data?.message || `Search failed (${response.status}).`);
+            }
+            return data;
+        }).then((data) => {
+            if (controller.signal.aborted) return;
+            setSearchResults((Array.isArray(data?.files) ? data.files : []).map((file) => ({
+                ...file,
+                directory: file.directory || "",
+                is_deleted: Boolean(file.is_deleted ?? file.deleted_at),
+            })));
+            setFolderSearchResults((Array.isArray(data?.directories) ? data.directories : []).map((folder) => ({
+                ...folder,
+                is_deleted: Boolean(folder.is_deleted ?? folder.deleted_at),
+            })));
+        }).catch((error) => {
+            if (controller.signal.aborted || error?.name === "AbortError") return;
+            setSearchResults([]);
+            setFolderSearchResults([]);
+            setSearchError(error?.message || "Could not search your files and folders.");
+        }).finally(() => {
+            if (!controller.signal.aborted) setSearchLoading(false);
+        });
+
+        return () => controller.abort();
+    }, [query, activeTab]);
+
+    return {searchResults, folderSearchResults, searchLoading, searchError};
 }
