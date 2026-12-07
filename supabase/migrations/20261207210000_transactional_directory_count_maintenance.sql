@@ -345,6 +345,16 @@ DECLARE
 BEGIN
     LOCK TABLE public.directories, public.files IN SHARE ROW EXCLUSIVE MODE;
 
+    INSERT INTO public.directories (path, modified_at, deleted_at, username)
+    SELECT '/home', NOW(), NULL, u.username
+    FROM public.users AS u
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM public.directories AS home
+        WHERE home.username = u.username AND home.path = '/home'
+    )
+    ON CONFLICT (path, username) DO NOTHING;
+
     WITH expected AS (
         SELECT
             parent.id,
@@ -392,22 +402,39 @@ BEGIN
     RETURN jsonb_build_object(
         'directories_updated', v_directories_updated,
         'users_updated', v_users_updated,
-        'verified', NOT EXISTS (
-            SELECT 1
-            FROM public.directories AS d
-            WHERE d.directory_count <> (
-                SELECT COUNT(*)::INTEGER
-                FROM public.directories AS child
-                WHERE child.username = d.username
-                  AND child.deleted_at IS NULL
-                  AND regexp_replace(child.path, '/[^/]+$', '') = d.path
+        'verified', (
+            NOT EXISTS (
+                SELECT 1
+                FROM public.directories AS d
+                WHERE d.directory_count <> (
+                    SELECT COUNT(*)::INTEGER
+                    FROM public.directories AS child
+                    WHERE child.username = d.username
+                      AND child.deleted_at IS NULL
+                      AND regexp_replace(child.path, '/[^/]+
+END;
+$function$;
+
+COMMENT ON COLUMN public.files.upload_job_id IS
+    'Optional upload-job idempotency key. A retry for the same job reuses its committed file row.';
+, '') = d.path
+                )
+                OR d.file_count <> (
+                    SELECT COUNT(*)::INTEGER
+                    FROM public.files AS f
+                    WHERE f.directory_id = d.id
+                      AND f.deleted_at IS NULL
+                      AND f.name <> '.clipboard.json'
+                )
             )
-            OR d.file_count <> (
-                SELECT COUNT(*)::INTEGER
-                FROM public.files AS f
-                WHERE f.directory_id = d.id
-                  AND f.deleted_at IS NULL
-                  AND f.name <> '.clipboard.json'
+            AND NOT EXISTS (
+                SELECT 1
+                FROM public.users AS u
+                LEFT JOIN public.directories AS home
+                  ON home.username = u.username AND home.path = '/home'
+                WHERE home.id IS NULL
+                   OR u.home_directory_count IS DISTINCT FROM home.directory_count
+                   OR u.home_file_count IS DISTINCT FROM home.file_count
             )
         )
     );
