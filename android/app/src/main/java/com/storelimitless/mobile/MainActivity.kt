@@ -881,7 +881,7 @@ class MainActivity : Activity() {
                     scheduleUpdateCheck()
                 },
                 onLater = {
-                    dismissedBuild = update.versionCode
+                    dismissedBuild = update.buildTimestampUtc
                     readyUpdate = null
                     renderUpdateDialog()
                     scheduleUpdateCheck()
