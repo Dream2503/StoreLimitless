@@ -84,8 +84,8 @@ async def register(user: User) -> JSONResponse:
 
 
 @router.post("/login")
-async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str | int], Directory]:
-    """Authenticate a user and return its token, profile, and home directory."""
+async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str | int]]:
+    """Authenticate a user and return its token plus minimal Home bootstrap metadata."""
 
     username = credentials.username
     password = credentials.password
@@ -104,6 +104,7 @@ async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, 
     access_token, session_id = await issue_session(user.username, request.headers.get("user-agent", ""))
 
     write_log("INFO", Database, "AUTH", user.username, "Login successful; durable device session created")
+    home_directory = await user.home
     return (
         {
             "message": "Login successful",
@@ -114,9 +115,10 @@ async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, 
             "username": user.username,
             "first_name": user.first_name,
             "last_name": user.last_name,
+            "home_directory_id": home_directory.id,
             "home_directory_count": user.home_directory_count,
             "home_file_count": user.home_file_count,
-        }, await user.home
+        }
     )
 
 
