@@ -109,11 +109,19 @@ internal class AppUpdater(context: Context) {
         val installedPackage = packageManager.getPackageInfo(appContext.packageName, signatureFlags)
         val installedBuild = readInstalledBuildTimestamp(installedPackage)
         Log.i(TAG, "Installed Android build timestamp=" + installedBuild.value)
-
-        postProgress(onProgress, UpdateProgress("Preparing download", totalBytes = asset.size))
         val updateDirectory = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val cacheKey = asset.sha256 ?: asset.id.toString() + "-" + asset.updatedAt.replace(Regex("[^A-Za-z0-9]"), "_")
         val downloadedApk = File(updateDirectory, "StoreLimitless-$cacheKey.apk")
+        val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val cachedTimestamp = preferences.getString(KEY_GITHUB_BUILD_TIMESTAMP_PREFIX + key, null)
+        val cachedGitHubBuild = cachedTimestamp?.let { runCatching { parseBuildTimestamp(it) }.getOrNull() }
+        if (cachedGitHubBuild != null && cachedGitHubBuild.epochMillis <= installedBuild.epochMillis) {
+            Log.i(TAG, "Cached GitHub build timestamp is not newer than the installed APK; skipping download.")
+            downloadedApk.delete()
+            return remember(AppUpdateCheckResult.UpToDate)
+        }
+
+        postProgress(onProgress, UpdateProgress("Preparing download", totalBytes = asset.size))
         // Without GitHub's immutable SHA-256 digest, never trust a previously
         // cached APK merely because its byte count happens to match.
         val cachedFileIsUsable = asset.sha256 != null &&
@@ -154,6 +162,7 @@ internal class AppUpdater(context: Context) {
         } catch (error: Exception) {
             return reject(error.message ?: "GitHub's APK has no valid embedded build timestamp.")
         }
+        preferences.edit().putString(KEY_GITHUB_BUILD_TIMESTAMP_PREFIX + key, candidateBuild.value).apply()
         Log.i(
             TAG,
             "GitHub APK build timestamp=${candidateBuild.value}; installed APK build timestamp=${installedBuild.value}"
@@ -497,6 +506,8 @@ internal class AppUpdater(context: Context) {
 
     companion object {
         private const val TAG = "StoreLimitlessUpdater"
+        private const val PREFERENCES_NAME = "storelimitless_updater"
+        private const val KEY_GITHUB_BUILD_TIMESTAMP_PREFIX = "github_build_timestamp:"
         private const val API_BASE = "https://api.github.com"
         private const val REPOSITORY = "Dream2503/Store-Limitless"
         private const val RELEASE_TAG = "v0.1.0"
