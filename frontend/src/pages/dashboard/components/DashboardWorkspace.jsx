@@ -1,4 +1,4 @@
-import {useRef, useState} from "react";
+import {useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
@@ -53,7 +53,6 @@ function fileProgressPercent(file) {
 
 export default function DashboardWorkspace(props) {
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
-    const sortPointerRef = useRef(false);
     const {
         active,
         setSidebarOpen,
