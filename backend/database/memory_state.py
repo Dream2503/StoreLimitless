@@ -1,7 +1,8 @@
-"""Process-local in-memory state store shared by desktop and Android backends.
+"""Native process-local state storage shared by desktop and Android.
 
-The state client keeps cache and operational state in ordinary Python data structures. PostgreSQL
-remains authoritative for account and filesystem metadata; transient upload state is discarded whenever the backend process stops.
+All values live in ordinary Python dictionaries, sets, and asyncio locks. The
+store is intentionally volatile: PostgreSQL remains authoritative for account
+and filesystem metadata, while transient jobs and progress disappear on restart.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ class StateLockNotOwnedError(StateLockError):
 
 
 class _StateLock:
-    """Async lock wrapper compatible with the async state client lock usage in this app."""
+    """Async context manager for one process-local keyed lock."""
 
     def __init__(self, lock: asyncio.Lock, blocking_timeout: float | None = None) -> None:
         self._lock = lock
@@ -36,7 +37,6 @@ class _StateLock:
             await self._lock.acquire()
             self._acquired = True
             return True
-
         if timeout is None:
             await self._lock.acquire()
         else:
@@ -62,48 +62,12 @@ class _StateLock:
         await self.release()
 
 
-class _StateTransaction:
-    """Small in-memory transaction for grouped metadata collection updates."""
-
-    def __init__(self, client: "MemoryStateClient", transaction: bool) -> None:
-        self._client = client
-        self.transaction = transaction
-        self._commands: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
-
-    def hash_get_all(self, name: str) -> "_StateTransaction":
-        self._commands.append(("hash_get_all", (name,), {}))
-        return self
-
-    def delete(self, *names: str) -> "_StateTransaction":
-        self._commands.append(("delete", names, {}))
-        return self
-
-    def hash_set(
-        self,
-        name: str,
-        key: str | None = None,
-        value: object | None = None,
-        mapping: Mapping[str, object] | None = None,
-        items: list[object] | None = None,
-    ) -> "_StateTransaction":
-        self._commands.append(("hash_set", (name,), {
-            "key": key,
-            "value": value,
-            "mapping": mapping,
-            "items": items,
-        }))
-        return self
-
-    async def execute(self) -> list[object]:
-        commands, self._commands = self._commands, []
-        return await self._client._execute_transaction(commands)
-
-
-class MemoryStateClient:
-    """Native Python state client used by every StoreLimitless backend."""
+class ProcessMemory:
+    """Typed, TTL-aware process memory for application records and collections."""
 
     def __init__(self) -> None:
-        self._data: dict[str, dict[str, object]] = {}
+        self._values: dict[str, object] = {}
+        self._expires_at: dict[str, float] = {}
         self._guard = asyncio.Lock()
         self._locks: dict[str, asyncio.Lock] = {}
         self._closed = False
@@ -112,88 +76,28 @@ class MemoryStateClient:
 
     def _ensure_open(self) -> None:
         if self._closed:
-            raise RuntimeError("In-memory state adapter is closed")
+            raise RuntimeError("Process memory is closed")
 
-    def _entry(self, name: str) -> dict[str, object] | None:
-        key = str(name)
-        entry = self._data.get(key)
-        expires_at = entry.get("expires_at") if entry is not None else None
-        if expires_at is not None and float(expires_at) <= time():
-            self._data.pop(key, None)
+    def _value(self, key: str) -> object | None:
+        name = str(key)
+        expiry = self._expires_at.get(name)
+        if expiry is not None and expiry <= time():
+            self._values.pop(name, None)
+            self._expires_at.pop(name, None)
             return None
-        return entry
-
-    def _ensure_type(self, name: str, kind: str) -> dict[str, object]:
-        entry = self._entry(name)
-        if entry is not None:
-            if entry["kind"] != kind:
-                raise TypeError("Invalid state value type")
-            return entry
-        value: object
-        if kind == "hash":
-            value = {}
-        elif kind == "set":
-            value = set()
-        else:
-            value = ""
-        entry = {"kind": kind, "value": value, "expires_at": None}
-        self._data[str(name)] = entry
-        return entry
+        return self._values.get(name)
 
     @staticmethod
     def _expiry(ttl_seconds: int | float | None) -> float | None:
         return time() + float(ttl_seconds) if ttl_seconds is not None else None
 
-    def _delete_unlocked(self, names: tuple[object, ...]) -> int:
-        deleted = 0
-        for name in names:
-            key = str(name)
-            self._entry(key)
-            if self._data.pop(key, None) is not None:
-                deleted += 1
-        return deleted
-
-    def _hash_get_all_unlocked(self, name: str) -> dict[str, str]:
-        entry = self._entry(name)
-        if entry is None:
-            return {}
-        if entry["kind"] != "hash":
-            raise TypeError("Invalid state value type")
-        return dict(entry["value"])  # type: ignore[arg-type]
-
-    def _hash_set_unlocked(
-        self,
-        name: str,
-        key: str | None,
-        value: object | None,
-        mapping: Mapping[str, object] | None,
-        items: list[object] | None,
-    ) -> int:
-        entries: dict[str, object] = dict(mapping or {})
-        if key is not None:
-            if value is None:
-                raise TypeError("hash_set() requires a value when a field is supplied")
-            entries[str(key)] = value
-        if items:
-            if len(items) % 2:
-                raise ValueError("hash_set items must contain field/value pairs")
-            entries.update({str(items[index]): items[index + 1] for index in range(0, len(items), 2)})
-        if not entries:
-            return 0
-
-        target = self._ensure_type(name, "hash")["value"]
-        assert isinstance(target, dict)
-        added = sum(1 for field in entries if str(field) not in target)
-        target.update({str(field): str(item_value) for field, item_value in entries.items()})
-        return added
-
     async def initialize(self) -> None:
-        """Verify the store and start its bounded periodic expiration sweep."""
-        await self.ping()
+        """Start periodic cleanup for expired values and unused keyed locks."""
+        self._ensure_open()
         if self._cleanup_task is None or self._cleanup_task.done():
             self._cleanup_task = asyncio.create_task(
                 self._cleanup_loop(),
-                name="storelimitless-memory-state-cleanup",
+                name="storelimitless-process-memory-cleanup",
             )
 
     async def ping(self) -> bool:
@@ -202,187 +106,203 @@ class MemoryStateClient:
             return True
 
     async def _cleanup_loop(self) -> None:
-        """Release expired entries and unused per-key locks without blocking requests."""
         try:
             while True:
                 await asyncio.sleep(self._cleanup_interval)
                 async with self._guard:
                     if self._closed:
                         return
-
                     now = time()
-                    expired = [
-                        key for key, entry in self._data.items()
-                        if entry.get("expires_at") is not None
-                        and float(entry["expires_at"]) <= now
-                    ]
+                    expired = [key for key, expiry in self._expires_at.items() if expiry <= now]
                     for key in expired:
-                        self._data.pop(key, None)
-
-                    # A lock is safe to forget only when it is unlocked and has
-                    # no queued waiters. Active holders/waiters retain the same
-                    # lock object and therefore preserve mutual exclusion.
-                    unused_locks = []
+                        self._values.pop(key, None)
+                        self._expires_at.pop(key, None)
+                    unused = []
                     for key, lock in self._locks.items():
                         waiters = getattr(lock, "_waiters", None)
                         if not lock.locked() and not waiters:
-                            unused_locks.append(key)
-                    for key in unused_locks:
+                            unused.append(key)
+                    for key in unused:
                         self._locks.pop(key, None)
         except asyncio.CancelledError:
             raise
 
     async def aclose(self) -> None:
-        """Stop expiration cleanup and release all process-local keys and locks."""
-        cleanup_task, self._cleanup_task = self._cleanup_task, None
-        if cleanup_task is not None and cleanup_task is not asyncio.current_task():
-            cleanup_task.cancel()
+        task, self._cleanup_task = self._cleanup_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
             try:
-                await cleanup_task
+                await task
             except asyncio.CancelledError:
                 pass
-
         async with self._guard:
             self._closed = True
-            self._data.clear()
+            self._values.clear()
+            self._expires_at.clear()
             self._locks.clear()
 
-    async def get(self, name: str) -> str | None:
+    async def get_value(self, key: str) -> str | None:
         async with self._guard:
             self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
+            value = self._value(key)
+            if value is None:
                 return None
-            if entry["kind"] != "string":
-                raise TypeError("Invalid state value type")
-            return str(entry["value"])
+            if not isinstance(value, str):
+                raise TypeError("Stored value is not a string")
+            return value
 
-    async def set(self, name: str, value: object, *, ttl_seconds: int | float | None = None) -> bool:
+    async def set_value(self, key: str, value: object, *, ttl_seconds: int | float | None = None) -> bool:
         async with self._guard:
             self._ensure_open()
-            self._data[str(name)] = {
-                "kind": "string",
-                "value": str(value),
-                "expires_at": self._expiry(ttl_seconds),
-            }
+            name = str(key)
+            self._values[name] = str(value)
+            expiry = self._expiry(ttl_seconds)
+            if expiry is None:
+                self._expires_at.pop(name, None)
+            else:
+                self._expires_at[name] = expiry
             return True
 
-    async def delete(self, *names: str) -> int:
+    async def delete(self, *keys: str) -> int:
         async with self._guard:
             self._ensure_open()
-            return self._delete_unlocked(names)
-
-    async def key_exists(self, *names: str) -> int:
-        async with self._guard:
-            self._ensure_open()
-            return sum(1 for name in names if self._entry(name) is not None)
-
-    async def set_ttl(self, name: str, ttl_seconds: int | float) -> bool:
-        async with self._guard:
-            self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
-                return False
-            entry["expires_at"] = self._expiry(ttl_seconds)
-            return True
-
-    async def hash_get_all(self, name: str) -> dict[str, str]:
-        async with self._guard:
-            self._ensure_open()
-            return self._hash_get_all_unlocked(name)
-
-    async def hash_get_all_many(self, names: tuple[str, ...] | list[str]) -> dict[str, dict[str, str]]:
-        normalized = tuple(dict.fromkeys(str(name) for name in names))
-        async with self._guard:
-            self._ensure_open()
-            return {name: self._hash_get_all_unlocked(name) for name in normalized}
-
-    async def hash_get(self, name: str, key: str) -> str | None:
-        async with self._guard:
-            self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
-                return None
-            if entry["kind"] != "hash":
-                raise TypeError("Invalid state value type")
-            values = entry["value"]
-            assert isinstance(values, dict)
-            value = values.get(str(key))
-            return str(value) if value is not None else None
-
-    async def hash_set(
-        self,
-        name: str,
-        key: str | None = None,
-        value: object | None = None,
-        mapping: Mapping[str, object] | None = None,
-        items: list[object] | None = None,
-    ) -> int:
-        async with self._guard:
-            self._ensure_open()
-            return self._hash_set_unlocked(name, key, value, mapping, items)
-
-    async def replace_hashes(self, hashes: Mapping[str, Mapping[str, object]]) -> None:
-        """Atomically replace the supplied hashes, leaving all unrelated keys intact."""
-        async with self._guard:
-            self._ensure_open()
-            for name, mapping in hashes.items():
-                key = str(name)
-                if not mapping:
-                    self._data.pop(key, None)
-                    continue
-                self._data[key] = {
-                    "kind": "hash",
-                    "value": {str(field): str(value) for field, value in mapping.items()},
-                    "expires_at": None,
-                }
-
-    async def hash_delete(self, name: str, *keys: str) -> int:
-        async with self._guard:
-            self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
-                return 0
-            if entry["kind"] != "hash":
-                raise TypeError("Invalid state value type")
-            values = entry["value"]
-            assert isinstance(values, dict)
-            removed = sum(1 for key in keys if values.pop(str(key), None) is not None)
-            if not values:
-                self._data.pop(str(name), None)
+            removed = 0
+            for key in keys:
+                name = str(key)
+                self._value(name)
+                if name in self._values:
+                    self._values.pop(name, None)
+                    removed += 1
+                self._expires_at.pop(name, None)
             return removed
 
-    async def hash_contains(self, name: str, key: str) -> bool:
+    async def contains_key(self, *keys: str) -> int:
         async with self._guard:
             self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
+            return sum(1 for key in keys if self._value(str(key)) is not None)
+
+    async def set_expiry(self, key: str, ttl_seconds: int | float) -> bool:
+        async with self._guard:
+            self._ensure_open()
+            name = str(key)
+            if self._value(name) is None:
                 return False
-            if entry["kind"] != "hash":
-                raise TypeError("Invalid state value type")
-            values = entry["value"]
-            assert isinstance(values, dict)
-            return str(key) in values
+            self._expires_at[name] = self._expiry(ttl_seconds) or time()
+            return True
 
-    async def set_add(self, name: str, *values: str) -> int:
+    def _mapping(self, key: str, *, create: bool = False) -> dict[str, str] | None:
+        value = self._value(key)
+        if value is None and create:
+            value = {}
+            self._values[str(key)] = value
+        if value is None:
+            return None
+        if not isinstance(value, dict) or any(not isinstance(field, str) for field in value):
+            raise TypeError("Stored value is not a string-keyed mapping")
+        return value
+
+    async def get_mapping(self, key: str) -> dict[str, str]:
         async with self._guard:
             self._ensure_open()
-            members = self._ensure_type(name, "set")["value"]
-            assert isinstance(members, set)
-            original = len(members)
-            members.update(str(value) for value in values)
-            return len(members) - original
+            return dict(self._mapping(key) or {})
 
-    async def set_remove(self, name: str, *values: str) -> int:
+    async def get_mappings(self, keys: tuple[str, ...] | list[str]) -> dict[str, dict[str, str]]:
+        names = tuple(dict.fromkeys(str(key) for key in keys))
         async with self._guard:
             self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
+            return {name: dict(self._mapping(name) or {}) for name in names}
+
+    async def get_field(self, key: str, field: str) -> str | None:
+        async with self._guard:
+            self._ensure_open()
+            mapping = self._mapping(key)
+            return mapping.get(str(field)) if mapping is not None else None
+
+    async def set_mapping(
+        self,
+        key: str,
+        field: str | None = None,
+        value: object | None = None,
+        *,
+        mapping: Mapping[str, object] | None = None,
+    ) -> int:
+        entries = {str(name): str(item) for name, item in (mapping or {}).items()}
+        if field is not None:
+            if value is None:
+                raise TypeError("A value is required when a field is supplied")
+            entries[str(field)] = str(value)
+        if not entries:
+            return 0
+        async with self._guard:
+            self._ensure_open()
+            target = self._mapping(key, create=True)
+            assert target is not None
+            added = sum(1 for name in entries if name not in target)
+            target.update(entries)
+            return added
+
+    async def replace_mappings(self, mappings: Mapping[str, Mapping[str, object]]) -> None:
+        """Atomically replace selected mapping records while preserving unrelated values."""
+        async with self._guard:
+            self._ensure_open()
+            for key, mapping in mappings.items():
+                name = str(key)
+                if not mapping:
+                    self._values.pop(name, None)
+                    self._expires_at.pop(name, None)
+                    continue
+                self._values[name] = {str(field): str(value) for field, value in mapping.items()}
+                self._expires_at.pop(name, None)
+
+    async def remove_fields(self, key: str, *fields: str) -> int:
+        async with self._guard:
+            self._ensure_open()
+            mapping = self._mapping(key)
+            if mapping is None:
                 return 0
-            if entry["kind"] != "set":
-                raise TypeError("Invalid state value type")
-            members = entry["value"]
-            assert isinstance(members, set)
+            removed = sum(1 for field in fields if mapping.pop(str(field), None) is not None)
+            if not mapping:
+                self._values.pop(str(key), None)
+                self._expires_at.pop(str(key), None)
+            return removed
+
+    async def contains_field(self, key: str, field: str) -> bool:
+        async with self._guard:
+            self._ensure_open()
+            mapping = self._mapping(key)
+            return mapping is not None and str(field) in mapping
+
+    def _members(self, key: str, *, create: bool = False) -> set[str] | None:
+        value = self._value(key)
+        if value is None and create:
+            value = set()
+            self._values[str(key)] = value
+        if value is None:
+            return None
+        if not isinstance(value, set):
+            raise TypeError("Stored value is not a set")
+        return value
+
+    async def get_members(self, key: str) -> set[str]:
+        async with self._guard:
+            self._ensure_open()
+            return set(self._members(key) or set())
+
+    async def add_members(self, key: str, *values: str) -> int:
+        async with self._guard:
+            self._ensure_open()
+            members = self._members(key, create=True)
+            assert members is not None
+            before = len(members)
+            members.update(str(value) for value in values)
+            return len(members) - before
+
+    async def remove_members(self, key: str, *values: str) -> int:
+        async with self._guard:
+            self._ensure_open()
+            members = self._members(key)
+            if members is None:
+                return 0
             removed = 0
             for value in values:
                 member = str(value)
@@ -390,52 +310,11 @@ class MemoryStateClient:
                     members.remove(member)
                     removed += 1
             if not members:
-                self._data.pop(str(name), None)
+                self._values.pop(str(key), None)
+                self._expires_at.pop(str(key), None)
             return removed
 
-    async def set_members(self, name: str) -> set[str]:
-        async with self._guard:
-            self._ensure_open()
-            entry = self._entry(name)
-            if entry is None:
-                return set()
-            if entry["kind"] != "set":
-                raise TypeError("Invalid state value type")
-            members = entry["value"]
-            assert isinstance(members, set)
-            return set(members)
-
-    def lock(
-        self,
-        name: str,
-        timeout: float | None = None,
-        blocking_timeout: float | None = None,
-        **kwargs: object,
-    ) -> _StateLock:
+    def lock(self, key: str, timeout: float | None = None, blocking_timeout: float | None = None, **kwargs: object) -> _StateLock:
         del timeout, kwargs
-        key = str(name)
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        return _StateLock(lock, blocking_timeout)
-
-    def transaction(self, transaction: bool = True, shard_hint: object | None = None) -> _StateTransaction:
-        del shard_hint
-        return _StateTransaction(self, transaction)
-
-    async def _execute_transaction(
-        self,
-        commands: list[tuple[str, tuple[object, ...], dict[str, object]]],
-    ) -> list[object]:
-        async with self._guard:
-            self._ensure_open()
-            results: list[object] = []
-            for command, args, kwargs in commands:
-                if command == "hash_get_all":
-                    results.append(self._hash_get_all_unlocked(str(args[0])))
-                elif command == "delete":
-                    results.append(self._delete_unlocked(args))
-                elif command == "hash_set":
-                    results.append(self._hash_set_unlocked(str(args[0]), **kwargs))  # type: ignore[arg-type]
-                else:
-                    raise NotImplementedError(f"Unsupported in-memory transaction command: {command}")
-            return results
-
+        name = str(key)
+        return _StateLock(self._locks.setdefault(name, asyncio.Lock()), blocking_timeout)
