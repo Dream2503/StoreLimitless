@@ -170,6 +170,55 @@ EXECUTE FUNCTION public.storelimitless_sync_user_home_counts();
 DO $verify$
 BEGIN
     IF EXISTS (
+        SELECT 1
+        FROM public.directories AS child
+        WHERE child.deleted_at IS NULL
+          AND child.path <> '/home'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.directories AS parent
+              WHERE parent.username = child.username
+                AND parent.path = regexp_replace(child.path, '/[^/]+
+        SELECT 1 FROM public.directories AS p
+        WHERE p.directory_count <> (
+            SELECT COUNT(*)::INTEGER FROM public.directories AS c
+            WHERE c.username = p.username AND c.deleted_at IS NULL
+              AND regexp_replace(c.path, '/[^/]+$', '') = p.path
+        )
+        OR p.file_count <> (
+            SELECT COUNT(*)::INTEGER FROM public.files AS f
+            WHERE f.directory_id = p.id AND f.deleted_at IS NULL
+              AND f.name <> '.clipboard.json'
+        )
+    ) THEN
+        RAISE EXCEPTION 'StoreLimitless directory count backfill verification failed';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.users AS u
+        LEFT JOIN public.directories AS h ON h.username = u.username AND h.path = '/home'
+        WHERE h.id IS NULL
+           OR u.home_directory_count IS DISTINCT FROM h.directory_count
+           OR u.home_file_count IS DISTINCT FROM h.file_count
+    ) THEN
+        RAISE EXCEPTION 'StoreLimitless Home counter synchronization verification failed';
+    END IF;
+END;
+$verify$;
+
+COMMENT ON COLUMN public.users.home_directory_count IS
+    'Active immediate child directories in /home; excludes descendants.';
+COMMENT ON COLUMN public.users.home_file_count IS
+    'Active immediate visible files in /home; excludes descendants and the internal clipboard file.';
+COMMENT ON COLUMN public.directories.directory_count IS
+    'Active immediate child directories; excludes descendants.';
+COMMENT ON COLUMN public.directories.file_count IS
+    'Active immediate visible files; excludes descendants and the internal clipboard file.', '')
+          )
+    ) THEN
+        RAISE WARNING 'StoreLimitless found active directories with no matching parent record; their own counts are still backfilled and no parent paths are invented';
+    END IF;
+
+    IF EXISTS (
         SELECT 1 FROM public.directories AS p
         WHERE p.directory_count <> (
             SELECT COUNT(*)::INTEGER FROM public.directories AS c
