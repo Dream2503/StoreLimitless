@@ -549,8 +549,6 @@ if [[ "$BUILD_LINUX" == "1" ]]; then
         echo "==> Reusing cached Linux build virtual environment"
     fi
     LINUX_PYTHON="$LINUX_VENV/bin/python"
-    # Remove the retired external state client from reused build environments.
-    "$LINUX_PYTHON" -m pip uninstall -y redis >/dev/null 2>&1 || true
     LINUX_DEPS_MARKER="$ROOT/build/linux-python-dependencies.sha256"
     LINUX_DEPS_FINGERPRINT="$(
         { sha256sum "$REQUIREMENTS"; "$LINUX_PYTHON" --version; } | sha256sum | awk '{print $1}'
@@ -673,8 +671,6 @@ if [[ "$BUILD_WINDOWS" == "1" ]]; then
 
     "$WINE_BIN" "$WINDOWS_PYTHON" -m pip --version \
         || die "pip is still unavailable in the Windows Python installation."
-    # Remove the retired external state client from reused build environments.
-    "$WINE_BIN" "$WINDOWS_PYTHON" -m pip uninstall -y redis >/dev/null 2>&1 || true
 
     WINDOWS_DEPS_MARKER="$ROOT/build/windows-python-dependencies.sha256"
     WINDOWS_DEPS_FINGERPRINT="$(
