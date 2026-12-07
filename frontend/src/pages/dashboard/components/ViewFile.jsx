@@ -727,7 +727,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                      visibility: active ? "visible" : "hidden",
                      pointerEvents: active ? "auto" : "none",
                  }}>
-        <header className={`${isAndroidNonVideo ? "absolute inset-x-0 top-0 z-30 bg-[#0b0f0c]/90 backdrop-blur-md" : "relative z-30 bg-[#0b0f0c]"} flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] px-3 py-2.5 sm:gap-3 sm:px-5 transition-[transform,opacity] duration-200 ease-out ${isVideoFullscreen && kind === "video" ? "hidden" : isAndroidNonVideo ? (androidHeaderVisible ? "translate-y-0 opacity-100" : "-translate-y-full opacity-0 pointer-events-none") : ""}`}>
+        <header className={`${isAndroidNonVideo ? "absolute inset-x-0 top-0 z-30" : "relative z-30"} flex min-h-14 shrink-0 items-center gap-2 border-b border-[#243229] bg-[#0b0f0c] px-3 py-2.5 sm:gap-3 sm:px-5 ${isVideoFullscreen && kind === "video" || isAndroidNonVideo && !androidHeaderVisible ? "hidden" : ""}`}>
             {canReturnToFolder && <button
                 type="button"
                 onClick={navigateToFolder}

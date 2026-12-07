@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var nativeMedia3Controller: NativeMedia3Controller;
     private val startupExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     @Volatile private var startupCancelled = false
+    @Volatile private var backendSwitchInProgress = false
     private var appUpdater: AppUpdater? = null
     private var updateDialog: AppUpdateDialog? = null
     private var updateProgress: UpdateProgress? = null
@@ -462,6 +463,108 @@ class MainActivity : Activity() {
         val callback = fullscreenCustomViewCallback
         fullscreenCustomViewCallback = null
         callback?.onCustomViewHidden()
+    }
+
+    private fun currentFrontendRoute(): String {
+        val uri = runCatching { URI(webView.url.orEmpty()) }.getOrNull() ?: return "/home"
+        val path = uri.rawPath?.ifEmpty { "/" } ?: "/home"
+        if (!path.startsWith("/") || path.startsWith("//") ||
+            path.split('/').any { it == "." || it == ".." } ||
+            path.any { it == '\\' || it.code < 32 || it.code == 127 }) return "/home"
+        val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+        return path + query
+    }
+
+    private fun dispatchBackendSwitchResult(status: String, mode: String? = null, message: String? = null) {
+        if (!::webView.isInitialized || isDestroyed || isFinishing) return
+        val detail = JSONObject().put("status", status)
+        if (mode != null) detail.put("mode", mode)
+        if (message != null) detail.put("message", message.take(1000))
+        val payload = detail.toString()
+        webView.post {
+            if (!isDestroyed && !isFinishing) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('storelimitless:backend-switch-result',{detail:$payload}));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun requestBackendSwitch(target: String) {
+        if (target != "local" && target != "cloud") {
+            dispatchBackendSwitchResult("error", message = "Unknown backend mode.")
+            return
+        }
+        synchronized(this) {
+            if (backendSwitchInProgress) {
+                dispatchBackendSwitchResult("busy", message = "A backend switch is already in progress.")
+                return
+            }
+            backendSwitchInProgress = true
+        }
+        startupExecutor.execute {
+            try {
+                val targetIsRemote = target == "cloud"
+                if (targetIsRemote == BackendSelection.isRemote) {
+                    dispatchBackendSwitchResult("switched", target)
+                    return@execute
+                }
+                if (MobileTransferScheduler.hasActiveTransfers(this)) {
+                    dispatchBackendSwitchResult("busy")
+                    return@execute
+                }
+
+                val route = currentFrontendRoute()
+                if (targetIsRemote) {
+                    val hostedOrigin = BackendSelection.discoverHosted()
+                    if (hostedOrigin == null) {
+                        dispatchBackendSwitchResult("offline")
+                        return@execute
+                    }
+                    BackendSelection.select(this, hostedOrigin)
+                } else {
+                    val module = EmbeddedPythonRuntime.start(this)
+                    val deadline = System.currentTimeMillis() + 120_000
+                    var ready = false
+                    while (!startupCancelled && System.currentTimeMillis() < deadline) {
+                        val status = module.callAttr("status_text").toString()
+                        when {
+                            status.startsWith("running:") -> {
+                                ready = true
+                                break
+                            }
+                            status.startsWith("failed:") -> {
+                                dispatchBackendSwitchResult("error", message = status.removePrefix("failed:").trim())
+                                return@execute
+                            }
+                        }
+                        Thread.sleep(250)
+                    }
+                    if (!ready) {
+                        dispatchBackendSwitchResult("error", message = "The local backend did not become ready within 120 seconds.")
+                        return@execute
+                    }
+                    BackendSelection.select(this, BackendSelection.LOCAL_API)
+                }
+
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    appPageReady = false
+                    dispatchBackendSwitchResult("switched", target)
+                    updateHandler.postDelayed({
+                        if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                            webView.loadUrl(frontendUrl + route)
+                        }
+                    }, 250)
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "Backend switch to $target failed", error)
+                dispatchBackendSwitchResult("error", message = error.message ?: "Backend switch failed.")
+            } finally {
+                backendSwitchInProgress = false
+            }
+        }
     }
 
     private fun startPreferredBackend() {
@@ -1240,6 +1343,11 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun isHostedBackend(): Boolean = BackendSelection.isRemote
+
+        @JavascriptInterface
+        fun requestBackendSwitch(target: String) {
+            this@MainActivity.requestBackendSwitch(target)
+        }
 
         @JavascriptInterface
         fun closeNativeVideo() {
