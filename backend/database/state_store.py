@@ -188,6 +188,14 @@ class MemoryManager:
         return await cls._state.contains_key(*keys)
 
     @classmethod
+    async def set_value(cls, key: str, value: object, *, ttl_seconds: int | float | None = None) -> bool:
+        return await cls._state.set_value(key, value, ttl_seconds=ttl_seconds)
+
+    @classmethod
+    async def contains_field(cls, key: str, field: str) -> bool:
+        return await cls._state.contains_field(key, field)
+
+    @classmethod
     async def set_expiry(cls, key: str, ttl_seconds: int | float) -> bool:
         return await cls._state.set_expiry(key, ttl_seconds)
 
