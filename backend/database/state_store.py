@@ -554,7 +554,7 @@ class MemoryManager:
     @classmethod
     async def _set(cls, key: str, value: Progress | User | Directory | File) -> None:
         """
-        Serialize a Progress, User, Directory, or File object into process-local state. Saving a User also refreshes the user’s directory and file cache hashes from
+        Serialize a Progress, User, Directory, or File object into process-local state. Saving a User also refreshes the user’s directory and file mapping records from
         PostgreSQL.
         """
 
