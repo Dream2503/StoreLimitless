@@ -187,7 +187,7 @@ def _set_directory_favorite(username: str, did: int, favorite: bool):
                 ELSE tags - 'favorite' END
             WHERE id = %s AND username = %s
             RETURNING COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
-                      COALESCE(tags->'items', '[]'::jsonb) AS tags
+                      COALESCE(tags->'tags', '[]'::jsonb) AS tags
             """,
             (favorite, did, username),
         ).fetchone()
