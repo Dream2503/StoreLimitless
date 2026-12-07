@@ -882,6 +882,7 @@ The tree cache is account-scoped and indexed by the existing directory IDs and p
   upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
   session authorizes a single-flight metadata recovery without asking for credentials again.
 - **Folder navigation:** the URL remains `/home/...` and the Home directory retains its database ID. Each opened directory fetches only its direct children and files. A parent's folder record supplies the child's PostgreSQL-maintained `directory_count` and `file_count` for skeleton rendering; the child listing is then cached under its existing directory ID. Deep links load only the required ancestor chain before the requested directory, not unrelated descendants.
+- **Global search and storage analysis:** global search uses the account-wide `GET /auth/search` endpoint instead of depending on whichever nested listings happen to be cached. Storage analysis loads the complete tree only when the user opens the analyzer; it is not part of login/bootstrap.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
   directory from the process-local metadata snapshot after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
