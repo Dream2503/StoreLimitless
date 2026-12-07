@@ -586,7 +586,7 @@ export default function ClipboardPage() {
                             maxLength={255}
                             placeholder="Title (optional)"
                             aria-label="Optional clipboard title"
-                            className="clipboard-textarea clipboard-title-input w-full h-10 rounded-lg border px-3 py-2 text-sm outline-none"
+                            className="clipboard-title-input block w-full shrink-0 rounded-lg border px-3 py-2 text-sm outline-none" style={{height: "40px", minHeight: "40px", maxHeight: "40px"}}
                         />
                         <textarea
                             ref={textareaRef}

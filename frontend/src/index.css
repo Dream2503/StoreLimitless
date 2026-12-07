@@ -1461,7 +1461,9 @@ html[data-theme="light"] .clipboard-page {
     -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
 }
 .clipboard-title-input {
-    min-height: 0; height: 40px; white-space: normal; overflow: hidden;
+    display: block; box-sizing: border-box; flex: 0 0 40px;
+    min-height: 40px; max-height: 40px; height: 40px;
+    white-space: normal; overflow: hidden;
 }
 .clipboard-textarea::placeholder, .clipboard-title-input::placeholder {color: var(--clipboard-subtle);}
 .clipboard-textarea:focus, .clipboard-title-input:focus {
