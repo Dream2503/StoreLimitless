@@ -161,5 +161,5 @@ export function saveHomeDirectoryCounts(token, profile) {
     return writeSessionDirectoryCounts(token, directoryId, {
         directory_count: profile?.home_directory_count,
         file_count: profile?.home_file_count,
-    });
+    }, "/home");
 }
