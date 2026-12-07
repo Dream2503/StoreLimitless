@@ -15,7 +15,7 @@ const HOME_PATH = "/home";
 // The durable directory snapshot lives in IndexedDB; React state remains the
 // active in-memory view for fast client-side navigation.
 export function clearDashboardTreeCache(token) {
-    if (token) void deleteDirectoryTreeCache(token);
+    return token ? deleteDirectoryTreeCache(token) : Promise.resolve(false);
 }
 
 function normalizeDirectoryPath(value) {
