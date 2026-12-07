@@ -14,7 +14,11 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.zip.ZipFile
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,7 +26,7 @@ internal data class AppUpdate(
     val apkFile: File,
     val versionName: String,
     val versionCode: Long,
-    val assetUpdatedAt: String,
+    val buildTimestampUtc: String,
     val releasePageUrl: String
 )
 
@@ -41,9 +45,10 @@ internal data class UpdateProgress(
 )
 
 /**
- * Checks the one configured GitHub release and downloads its StoreLimitless.apk
- * only when its SHA-256 differs from the installed APK. The activity remains
- * responsible for asking Android to install the downloaded package.
+ * Checks the configured GitHub APK and offers it only when its embedded UTC
+ * build timestamp is newer than the installed APK's embedded build timestamp.
+ * SHA-256 verifies downloaded bytes; it never decides whether an update exists.
+ * The activity remains responsible for asking Android to install the package.
  */
 internal class AppUpdater(context: Context) {
     private val appContext = context.applicationContext
@@ -102,18 +107,8 @@ internal class AppUpdater(context: Context) {
             PackageManager.GET_SIGNATURES
         }
         val installedPackage = packageManager.getPackageInfo(appContext.packageName, signatureFlags)
-        val installedApkPath = installedPackage.applicationInfo?.sourceDir
-            ?: throw IllegalStateException("Android could not locate the installed APK.")
-        val installedApk = File(installedApkPath)
-        if (!installedApk.isFile) {
-            throw IllegalStateException("The installed APK could not be read.")
-        }
-
-        val installedDigest = getCachedInstalledDigest(installedApk)
-        if (asset.sha256 != null && installedDigest.equals(asset.sha256, ignoreCase = true)) {
-            Log.i(TAG, "The installed APK matches the GitHub release asset.")
-            return remember(AppUpdateCheckResult.UpToDate)
-        }
+        val installedBuild = readInstalledBuildTimestamp(installedPackage)
+        Log.i(TAG, "Installed Android build timestamp=" + installedBuild.value)
 
         postProgress(onProgress, UpdateProgress("Preparing download", totalBytes = asset.size))
         val updateDirectory = File(appContext.cacheDir, "updates").apply { mkdirs() }
@@ -137,10 +132,6 @@ internal class AppUpdater(context: Context) {
         if (asset.sha256 != null && !downloadedDigest.equals(asset.sha256, ignoreCase = true)) {
             downloadedApk.delete()
             throw IllegalStateException("The downloaded APK failed GitHub's SHA-256 verification.")
-        }
-        if (downloadedDigest.equals(installedDigest, ignoreCase = true)) {
-            downloadedApk.delete()
-            return remember(AppUpdateCheckResult.UpToDate)
         }
 
         fun reject(reason: String): AppUpdateCheckResult {
