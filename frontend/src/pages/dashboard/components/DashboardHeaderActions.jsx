@@ -31,8 +31,13 @@ export default function DashboardHeaderActions({active, loadingFiles, onSoftRefr
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
         </button>
         <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50"
-                aria-label="Soft refresh from PostgreSQL" title="Refresh" onClick={() => void onSoftRefresh?.()}>
+                aria-label="Soft refresh from PostgreSQL" title="Soft refresh" onClick={() => void onSoftRefresh?.()}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">refresh</span>
+        </button>
+        <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50"
+                aria-label="Hard refresh and bypass local directory cache" title="Hard refresh"
+                onClick={() => void onHardRefresh?.()}>
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">sync</span>
         </button>
         <ThemeToggle/>
     </div>;
