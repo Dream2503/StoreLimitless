@@ -142,7 +142,7 @@ export default function useDashboardData(currentFolder, navigate) {
                 return;
             }
 
-            if (!background || hard || !treeLoaded) setLoadingFiles(true);
+            if (!background || hard) setLoadingFiles(true);
             setPageError("");
 
             if (hard) {
