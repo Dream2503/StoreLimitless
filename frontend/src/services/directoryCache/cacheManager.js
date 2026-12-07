@@ -75,6 +75,9 @@ function buildRecords(snapshot, userId) {
                 ? fileCount : childFiles.filter((item) => !item.is_deleted).length,
             fetchedAt: snapshot.fetchedAt ?? Date.now(),
             schemaVersion: CACHE_SCHEMA_VERSION,
+            contentsLoaded: Array.isArray(snapshot.loadedDirectoryPaths)
+                ? snapshot.loadedDirectoryPaths.includes(path)
+                : true,
             storageUsed: path === HOME_PATH ? (snapshot.storageUsed ?? null) : null,
         });
     }
@@ -121,6 +124,7 @@ export async function readCachedDirectoryTree(token) {
                 foldersById.set(String(folder.id ?? folder.path), folder);
             }
         }
+        const hasListingCompleteness = directories.some((directory) => typeof directory.contentsLoaded === "boolean");
         return {
             files: files.map((record) => record.file).filter(Boolean),
             folders: [...foldersById.values()],
@@ -130,6 +134,11 @@ export async function readCachedDirectoryTree(token) {
                 file_count: directory.file_count,
                 fetched_at: directory.fetchedAt,
             })),
+            // Older cache records were written only from complete tree snapshots.
+            // Treat those as loaded once; new records explicitly track lazy listings.
+            loadedDirectoryPaths: hasListingCompleteness
+                ? directories.filter((directory) => directory.contentsLoaded).map((directory) => directory.path)
+                : directories.map((directory) => directory.path),
             storageUsed: directories.find((directory) => directory.path === HOME_PATH)?.storageUsed ?? null,
             fetchedAt: Math.max(0, ...directories.map((directory) => Number(directory.fetchedAt) || 0)),
             schemaVersion: CACHE_SCHEMA_VERSION,
@@ -143,9 +152,15 @@ export async function readCachedDirectoryTree(token) {
     const done = transactionDone(tx);
     const legacy = await requestResult(tx.objectStore("directory-trees").get(legacyAccountKey(userId))).catch(() => null);
     await done;
-    return legacy?.snapshot && typeof legacy.snapshot === "object"
-        ? {...legacy.snapshot, fetchedAt: legacy.updatedAt ?? legacy.snapshot.fetchedAt ?? null}
-        : null;
+    if (!legacy?.snapshot || typeof legacy.snapshot !== "object") return null;
+    const legacyMetadata = Array.isArray(legacy.snapshot.directoryMetadata) ? legacy.snapshot.directoryMetadata : [];
+    return {
+        ...legacy.snapshot,
+        loadedDirectoryPaths: Array.isArray(legacy.snapshot.loadedDirectoryPaths)
+            ? legacy.snapshot.loadedDirectoryPaths
+            : legacyMetadata.map((directory) => normalizePath(directory.path)),
+        fetchedAt: legacy.updatedAt ?? legacy.snapshot.fetchedAt ?? null,
+    };
 }
 
 export async function writeCachedDirectoryTree(token, snapshot) {
