@@ -12,6 +12,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.util.Log
+import java.util.UUID
 
 /**
  * Keeps the WebView-owned upload queue alive while the app is backgrounded.
@@ -24,6 +25,8 @@ internal object MobileTransferScheduler {
     private const val TAG = "StoreLimitlessTransfer"
     private const val PREFS = "storelimitless_transfer_state"
     private const val ACTIVE = "active"
+    private const val OWNER_PROCESS = "owner_process"
+    private val PROCESS_SESSION_ID = UUID.randomUUID().toString()
     private const val JOB_ID = 44021
     private const val NOTIFICATION_CHANNEL_ID = "storelimitless-transfer-updates"
     private const val PROGRESS_NOTIFICATION_ID = 44024
@@ -35,6 +38,7 @@ internal object MobileTransferScheduler {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(ACTIVE, true)
+            .putString(OWNER_PROCESS, PROCESS_SESSION_ID)
             .commit()
         startOrSchedule(app)
     }
@@ -45,6 +49,7 @@ internal object MobileTransferScheduler {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(ACTIVE, false)
+            .remove(OWNER_PROCESS)
             .commit()
         app.getSystemService(NotificationManager::class.java)?.cancel(PROGRESS_NOTIFICATION_ID)
 
@@ -122,10 +127,45 @@ internal object MobileTransferScheduler {
             .getBoolean(ACTIVE, false)
     }
 
+    /**
+     * A local upload queue and its browser File handles live only in the current
+     * app process. A new process cannot resume them, so never restore an old
+     * persistent "active" flag as if the transfer were still progressing.
+     * Hosted transfers may continue independently and are reconciled by polling.
+     */
+    @Synchronized
+    fun reconcileProcessSession(context: Context): Boolean {
+        val app = context.applicationContext
+        if (!hasActiveTransfers(app)) return false
+        val preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val owner = preferences.getString(OWNER_PROCESS, null)
+        if (owner != PROCESS_SESSION_ID && !BackendSelection.wasRemote(app)) {
+            finish(app)
+            showInterrupted(app)
+            return false
+        }
+        return true
+    }
+
     @Synchronized
     fun restoreActiveState(context: Context) {
         val app = context.applicationContext
-        if (hasActiveTransfers(app)) startOrSchedule(app)
+        if (reconcileProcessSession(app)) startOrSchedule(app)
+    }
+
+    fun showInterrupted(context: Context) {
+        val app = context.applicationContext
+        createNotificationChannel(app)
+        app.getSystemService(NotificationManager::class.java)?.cancel(PROGRESS_NOTIFICATION_ID)
+        val notification = notificationBuilder(app)
+            .setContentTitle("Local transfer interrupted")
+            .setContentText("StoreLimitless restarted before this transfer could be resumed. Start it again.")
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setProgress(0, 0, false)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        app.getSystemService(NotificationManager::class.java)?.notify(RESULT_NOTIFICATION_ID, notification)
     }
 
     private fun startOrSchedule(context: Context) {
