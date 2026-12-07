@@ -1,45 +1,7 @@
-import {useEffect, useState} from "react";
 import {NAV_ITEMS} from "../constants.js";
 import {canClearLocalTransferCache, formatFileSize} from "../utils.js";
 
 export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache, onUploadClick, onCreateFolderClick, onStorageClick, onLibraryClick, onSessionsClick, storageUsed}) {
-    const [cloudMode, setCloudMode] = useState(() => Boolean(window.AndroidTransfers?.isHostedBackend?.()));
-    const [switchingBackend, setSwitchingBackend] = useState(false);
-    const [backendNotice, setBackendNotice] = useState("");
-
-    useEffect(() => {
-        const handleSwitchResult = event => {
-            const detail = event.detail || {};
-            setSwitchingBackend(false);
-            if (detail.status === "switched") {
-                setCloudMode(detail.mode === "cloud");
-                setBackendNotice("");
-            } else if (detail.status === "offline") {
-                setBackendNotice("Cloud mode is unavailable because the hosted backend or its tunnel is offline. Your local server is still running. Start the cloud backend and tunnel, then retry.");
-            } else if (detail.status === "busy") {
-                setBackendNotice("Finish or cancel active transfers before switching backends. This keeps uploads and downloads connected to the server that started them.");
-            } else if (detail.status === "error") {
-                setBackendNotice(detail.message || "The backend could not be switched.");
-            }
-        };
-        window.addEventListener("storelimitless:backend-switch-result", handleSwitchResult);
-        return () => window.removeEventListener("storelimitless:backend-switch-result", handleSwitchResult);
-    }, []);
-
-    const isAndroidApp = typeof window !== "undefined" && typeof window.AndroidTransfers?.requestBackendSwitch === "function";
-    const switchBackend = () => {
-        const target = cloudMode ? "local" : "cloud";
-        if (!isAndroidApp || switchingBackend) return;
-        setBackendNotice("");
-        setSwitchingBackend(true);
-        try {
-            window.AndroidTransfers.requestBackendSwitch(target);
-        } catch (error) {
-            setSwitchingBackend(false);
-            setBackendNotice(error?.message || "Could not request a backend switch.");
-        }
-    };
-
     return (<nav className="flex h-[100dvh] max-h-[100dvh] w-60 min-h-0 flex-col border-r border-[#2e2e2e] bg-[#171717]">
         {/* Brand */}
         <div className="flex h-14 items-center gap-2.5 border-b border-[#2e2e2e] px-4">
@@ -116,22 +78,6 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
             </button>
 
             <div className="flex flex-col gap-0.5 border-t border-[#2e2e2e] pt-3">
-                {isAndroidApp && <>
-                    <button type="button" onClick={switchBackend} disabled={switchingBackend}
-                        className="flex h-9 items-center gap-2.5 rounded-md border border-[#315440] bg-[#1c2c22] px-2.5 text-left text-xs font-medium text-[#bcebd0] transition-colors hover:border-[#3ecf8e]/70 hover:bg-[#243a2c] disabled:cursor-wait disabled:opacity-60">
-                        <span className="material-symbols-outlined text-[18px] text-[#3ecf8e]" aria-hidden="true">{switchingBackend ? "progress_activity" : "swap_horiz"}</span>
-                        {switchingBackend ? "Switching backend…" : cloudMode ? "Switch to local mode" : "Switch to cloud mode"}
-                    </button>
-                    {backendNotice && <div role="alert" className="rounded-lg border border-[#765d32] bg-[#292317] px-3 py-2 text-[11px] leading-5 text-[#f2d79d]">
-                        <div className="flex items-start gap-2">
-                            <span className="material-symbols-outlined mt-0.5 text-[16px]" aria-hidden="true">info</span>
-                            <span className="min-w-0 flex-1">{backendNotice}</span>
-                            <button type="button" onClick={() => setBackendNotice("")} aria-label="Dismiss backend notice" className="text-[#d9bd80] hover:text-white">
-                                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
-                            </button>
-                        </div>
-                    </div>}
-                </>}
                 <button type="button" onClick={onSessionsClick} className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] hover:bg-white/5 hover:text-[#fafafa]"><span className="material-symbols-outlined text-[18px]" aria-hidden="true">devices</span>Signed-in devices</button>
                 {canClearLocalTransferCache() && <button
                     type="button"
