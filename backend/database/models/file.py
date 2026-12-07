@@ -69,7 +69,7 @@ class File(StoreLimitlessModel):
             self.links = await MemoryManager.load_file_links(self)
             self.links_loaded = True
 
-    def _save_to_database(self) -> None:
+    def _save_to_database(self, idempotency_key: str | None = None) -> None:
         """Choose an available active filename and insert its metadata in one synchronous PostgreSQL transaction."""
 
         if not self.links_loaded:
@@ -84,6 +84,36 @@ class File(StoreLimitlessModel):
                 ).fetchone()
                 if owner is None:
                     raise ValueError("Upload destination no longer exists")
+                if idempotency_key:
+                    committed = connection.execute(
+                        """
+                        SELECT id, directory_id, username, name, public_slug
+                        FROM public.files
+                        WHERE upload_job_id = %s
+                        FOR UPDATE;
+                        """,
+                        (idempotency_key,),
+                    ).fetchone()
+                    if committed is not None:
+                        if (
+                            committed["username"] != self.username
+                            or int(committed["directory_id"]) != self.directory_id
+                        ):
+                            raise ValueError("Upload job was already committed to a different owner or directory")
+                        self.id = int(committed["id"])
+                        self.name = str(committed["name"])
+                        self.public_slug = str(committed["public_slug"])
+                        connection.execute(
+                            """
+                            INSERT INTO public.file_links (file_id, links)
+                            VALUES (%s, %s)
+                            ON CONFLICT (file_id) DO NOTHING;
+                            """,
+                            (self.id, Jsonb(self.links)),
+                        )
+                        connection.commit()
+                        return
+
                 existing = connection.execute(
                     """
                     SELECT 1
@@ -124,9 +154,10 @@ class File(StoreLimitlessModel):
                     """
                     INSERT INTO public.files (
                         directory_id, username, name, type, size, description,
-                        modified_at, deleted_at
+                        modified_at, deleted_at, upload_job_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (upload_job_id) WHERE upload_job_id IS NOT NULL DO NOTHING
                     RETURNING id, public_slug;
                     """,
                     (
@@ -138,8 +169,40 @@ class File(StoreLimitlessModel):
                         self.description,
                         self.modified_at,
                         self.deleted_at,
+                        idempotency_key,
                     ),
                 ).fetchone()
+
+                if inserted is None and idempotency_key:
+                    committed = connection.execute(
+                        """
+                        SELECT id, directory_id, username, name, public_slug
+                        FROM public.files
+                        WHERE upload_job_id = %s
+                        FOR UPDATE;
+                        """,
+                        (idempotency_key,),
+                    ).fetchone()
+                    if committed is None:
+                        raise RuntimeError("Upload idempotency conflict could not be resolved")
+                    if (
+                        committed["username"] != self.username
+                        or int(committed["directory_id"]) != self.directory_id
+                    ):
+                        raise ValueError("Upload job was already committed to a different owner or directory")
+                    self.id = int(committed["id"])
+                    self.name = str(committed["name"])
+                    self.public_slug = str(committed["public_slug"])
+                    connection.execute(
+                        """
+                        INSERT INTO public.file_links (file_id, links)
+                        VALUES (%s, %s)
+                        ON CONFLICT (file_id) DO NOTHING;
+                        """,
+                        (self.id, Jsonb(self.links)),
+                    )
+                    connection.commit()
+                    return
 
                 if inserted is None:
                     raise RuntimeError("PostgreSQL did not return the inserted file ID and public slug")
@@ -161,17 +224,19 @@ class File(StoreLimitlessModel):
                 write_log("ERROR", Database, "INSERT FILE", self.username, f"Failed to insert file: {error}")
                 raise
 
-    async def save(self) -> None:
+    async def save(self, *, idempotency_key: str | None = None) -> None:
         """
         Insert file metadata using an indexed, directory-scoped PostgreSQL lookup without blocking the async event loop.
         Cache the saved file in MemoryManager after the database transaction commits.
         """
 
+        if self.id is not None:
+            return
         if self.description is None and not self.metadata_checked:
             from core.file_metadata import describe_remote
             self.description = await describe_remote(self)
             self.metadata_checked = True
-        await to_thread(self._save_to_database)
+        await to_thread(self._save_to_database, idempotency_key)
 
         try:
             await MemoryManager.set(f"user:{self.username}:files", self)
@@ -274,13 +339,40 @@ class File(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                # The same directory lock guards rename, move and restore
-                # against simultaneous uploads. Existing duplicate rows are
-                # not destructively migrated.
-                connection.execute(
-                    "SELECT id FROM directories WHERE id = %s AND username = %s FOR UPDATE",
-                    (self.directory_id, self.username),
+                current = connection.execute(
+                    """
+                    SELECT directory_id
+                    FROM public.files
+                    WHERE id = %s AND username = %s
+                    FOR UPDATE;
+                    """,
+                    (self.id, self.username),
+                ).fetchone()
+                if current is None:
+                    raise ValueError("File no longer exists for this user")
+
+                directory_ids = sorted({int(current["directory_id"]), int(self.directory_id)})
+                locked_directories = connection.execute(
+                    """
+                    SELECT id, deleted_at
+                    FROM public.directories
+                    WHERE username = %s AND id = ANY(%s)
+                    ORDER BY id
+                    FOR UPDATE;
+                    """,
+                    (self.username, directory_ids),
+                ).fetchall()
+                if len(locked_directories) != len(directory_ids):
+                    raise ValueError("Source or destination directory no longer exists")
+                destination_row = next(
+                    (row for row in locked_directories if int(row["id"]) == self.directory_id),
+                    None,
                 )
+                if destination_row is None or destination_row["deleted_at"] is not None:
+                    raise ValueError("Destination directory is no longer active")
+
+                # PostgreSQL triggers update the old/new directory counters
+                # atomically with this file-row update.
                 if self.deleted_at is None:
                     conflict = connection.execute(
                         "SELECT 1 FROM files WHERE username = %s AND directory_id = %s AND name = %s AND deleted_at IS NULL AND id <> %s LIMIT 1",
