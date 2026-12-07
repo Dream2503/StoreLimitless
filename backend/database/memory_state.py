@@ -107,6 +107,8 @@ class MemoryStateClient:
         self._guard = asyncio.Lock()
         self._locks: dict[str, asyncio.Lock] = {}
         self._closed = False
+        self._cleanup_task: asyncio.Task[None] | None = None
+        self._cleanup_interval = 30.0
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -186,16 +188,60 @@ class MemoryStateClient:
         return added
 
     async def initialize(self) -> None:
-        """Verify that the process-local state store is available."""
+        """Verify the store and start its bounded periodic expiration sweep."""
         await self.ping()
+        if self._cleanup_task is None or self._cleanup_task.done():
+            self._cleanup_task = asyncio.create_task(
+                self._cleanup_loop(),
+                name="storelimitless-memory-state-cleanup",
+            )
 
     async def ping(self) -> bool:
         async with self._guard:
             self._ensure_open()
             return True
 
+    async def _cleanup_loop(self) -> None:
+        """Release expired entries and unused per-key locks without blocking requests."""
+        try:
+            while True:
+                await asyncio.sleep(self._cleanup_interval)
+                async with self._guard:
+                    if self._closed:
+                        return
+
+                    now = time()
+                    expired = [
+                        key for key, entry in self._data.items()
+                        if entry.get("expires_at") is not None
+                        and float(entry["expires_at"]) <= now
+                    ]
+                    for key in expired:
+                        self._data.pop(key, None)
+
+                    # A lock is safe to forget only when it is unlocked and has
+                    # no queued waiters. Active holders/waiters retain the same
+                    # lock object and therefore preserve mutual exclusion.
+                    unused_locks = []
+                    for key, lock in self._locks.items():
+                        waiters = getattr(lock, "_waiters", None)
+                        if not lock.locked() and not waiters:
+                            unused_locks.append(key)
+                    for key in unused_locks:
+                        self._locks.pop(key, None)
+        except asyncio.CancelledError:
+            raise
+
     async def aclose(self) -> None:
-        """Close the adapter and release all process-local keys and locks."""
+        """Stop expiration cleanup and release all process-local keys and locks."""
+        cleanup_task, self._cleanup_task = self._cleanup_task, None
+        if cleanup_task is not None and cleanup_task is not asyncio.current_task():
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except asyncio.CancelledError:
+                pass
+
         async with self._guard:
             self._closed = True
             self._data.clear()
