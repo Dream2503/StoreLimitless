@@ -158,7 +158,7 @@ class Directory(StoreLimitlessModel):
         return result
 
     async def update(self) -> None:
-        """Persist the directory path and state to PostgreSQL and update its MemoryManager cache entry. Raise ValueError if the directory has no ID."""
+        """Persist trash/restore state to PostgreSQL and refresh the account's directory metadata cache. Path changes use the atomic tree-move RPC."""
 
         if self.id is None:
             raise ValueError("Directory has no ID")
