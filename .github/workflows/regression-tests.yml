@@ -23,7 +23,7 @@ jobs:
       - name: Compile backend and core Python sources
         run: python -m compileall -q backend core
       - name: Run process-memory tests
-        run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression
+        run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression tests.test_database_retry
 
   frontend-lint:
     name: Frontend lint
