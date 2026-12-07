@@ -620,6 +620,8 @@ async def directory_delete(did: int, user: User = Depends(get_current_user)) -> 
 
     if directory.username != user.username:
         raise HTTPException(status_code=403, detail="Access denied")
+    if Path(directory.path) == Path("/home"):
+        raise HTTPException(status_code=400, detail="The Home directory cannot be deleted")
 
     await directory.move_to_trash()
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Moved directory to trash id={did} path={directory.path}")
