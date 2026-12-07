@@ -127,7 +127,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /** Fetch the complete tree and account storage total in one API request. */
-    const fetchFiles = useCallback((refreshFromPostgres = false, {hard = false, background = false} = {}) => {
+    const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
         // Show the previous sessionStorage-count skeleton immediately, even when
         // an initial cache hydration/tree request is already in flight.
         if (refreshFromPostgres) setLoadingFiles(true);
@@ -136,8 +136,8 @@ export default function useDashboardData(currentFolder, navigate) {
         // An explicit database refresh must run after an already-started cache read.
         const pendingFetch = fullFetchPromiseRef.current;
         if (pendingFetch) {
-            if ((!refreshFromPostgres && !hard) || (pendingFetch.refreshFromPostgres && (!hard || pendingFetch.hard))) return pendingFetch;
-            return pendingFetch.catch(() => {}).then(() => fetchFiles(refreshFromPostgres, {hard, background}));
+            if (!refreshFromPostgres || pendingFetch.refreshFromPostgres) return pendingFetch;
+            return pendingFetch.catch(() => {}).then(() => fetchFiles(refreshFromPostgres, {background}));
         }
 
         const requestVersion = ++treeVersionRef.current;
@@ -154,15 +154,13 @@ export default function useDashboardData(currentFolder, navigate) {
                 return;
             }
 
-            if (!background || hard) setLoadingFiles(true);
+            if (!background) setLoadingFiles(true);
             setPageError("");
 
             try {
-                // Both explicit refresh controls bypass IndexedDB and request a fresh
-                // PostgreSQL-backed metadata rebuild. Keep the last React listing and
-                // IndexedDB snapshot intact until the replacement succeeds, so a
-                // failed refresh cannot destroy the last usable copy. Hard refresh
-                // therefore bypasses, rather than prematurely deleting, the cache.
+                // A soft refresh rebuilds metadata from PostgreSQL while retaining
+                // the last React listing and IndexedDB snapshot until the replacement
+                // succeeds, so a failed refresh cannot destroy the usable local copy.
                 const treeUrl = refreshFromPostgres
                     ? `${API_URL}/auth/tree?refresh=true`
                     : `${API_URL}/auth/tree`;
@@ -310,7 +308,6 @@ export default function useDashboardData(currentFolder, navigate) {
         })();
 
         request.refreshFromPostgres = refreshFromPostgres;
-        request.hard = hard;
         fullFetchPromiseRef.current = request;
         const clearRequest = () => {
             if (fullFetchPromiseRef.current === request) fullFetchPromiseRef.current = null;
@@ -498,11 +495,14 @@ export default function useDashboardData(currentFolder, navigate) {
                 }
                 setLoadingFiles(false);
             }
-            void fetchFiles(false, {background: Boolean(snapshot)});
+            // Every dashboard page load, including a normal browser reload, performs
+            // the soft-refresh path after cache hydration. Cached content remains
+            // available while PostgreSQL supplies the fresh directory tree.
+            void fetchFiles(true, {background: Boolean(snapshot)});
         }).catch((error) => {
             if (cancelled || getToken() !== token) return;
             console.warn("Could not hydrate the local directory cache:", error);
-            void fetchFiles();
+            void fetchFiles(true);
         });
 
         return () => { cancelled = true; };
