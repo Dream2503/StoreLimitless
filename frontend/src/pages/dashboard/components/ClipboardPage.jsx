@@ -567,6 +567,87 @@ export default function ClipboardPage() {
         }
     }, [items, navigate]);
 
+    const renderComposer = (inline = false) => (
+                    <div className="clipboard-card-heading flex items-center justify-between gap-3 border-b px-4 py-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{inline ? "edit" : "edit_note"}</span>
+                            <h3 className="text-sm font-semibold">{inline ? "Edit clipboard entry" : "New clipboard entry"}</h3>
+                        </div>
+                        <span className="clipboard-muted text-[10px] tabular-nums">
+                            {preparingFile ? "Preparing attachments…" : `${draft.length.toLocaleString()} characters · ${fileDrafts.length} attachment(s)`}
+                        </span>
+                    </div>
+                    <div className="space-y-3 p-4">
+                        <input
+                            type="text"
+                            value={titleDraft}
+                            onChange={(event) => setTitleDraft(event.target.value)}
+                            maxLength={255}
+                            placeholder="Title (optional)"
+                            aria-label="Optional clipboard title"
+                            className="clipboard-textarea clipboard-title-input w-full h-10 rounded-lg border px-3 py-2 text-sm outline-none"
+                        />
+                        <textarea
+                            ref={textareaRef}
+                            autoFocus
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                                if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                                    event.preventDefault();
+                                    event.currentTarget.form?.requestSubmit();
+                                }
+                            }}
+                            rows={7}
+                            wrap="off"
+                            placeholder="Paste or type text here…"
+                            aria-label="Clipboard text"
+                            className="clipboard-textarea w-full resize-y rounded-lg border px-3 py-3 text-sm leading-6 outline-none"
+                        />
+                        {fileDrafts.length > 0 && <div className="space-y-2">
+                            <p className="clipboard-muted text-[11px] font-medium">Attachments ({fileDrafts.length}/{MAX_CLIPBOARD_ATTACHMENTS})</p>
+                            {fileDrafts.map((attachment, index) => (
+                                <div key={`${attachment.name}-${index}`} className="clipboard-image-draft flex flex-wrap items-center gap-3 rounded-lg border p-3">
+                                    {attachment.mimeType.startsWith("image/") ? (
+                                        <img src={attachment.dataUrl} alt={attachment.name} className="clipboard-image-draft-preview"/>
+                                    ) : (
+                                        <div className="clipboard-empty-icon flex h-12 w-12 shrink-0 items-center justify-center rounded-lg">
+                                            <span className="material-symbols-outlined text-[25px]" aria-hidden="true">
+                                                {attachment.mimeType === "application/pdf" ? "picture_as_pdf" : attachment.mimeType.startsWith("audio/") ? "audio_file" : "draft"}
+                                            </span>
+                                        </div>
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                        <p className="truncate text-xs font-semibold">{attachment.name}</p>
+                                        <p className="clipboard-muted mt-1 text-[10px]">{(attachment.size / 1024).toFixed(0)} KB · {attachment.mimeType}</p>
+                                    </div>
+                                    <button type="button" onClick={() => setFileDrafts((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                                            disabled={saving} className="clipboard-secondary-button">Remove</button>
+                                </div>
+                            ))}
+                        </div>}
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <p className="clipboard-muted mr-2 text-[11px]">
+                                    {preparingFile ? "Preparing files…" : "Ctrl+Enter to save"}
+                                </p>
+                                <button type="button" onClick={chooseFile} disabled={saving || preparingFile || fileDrafts.length >= MAX_CLIPBOARD_ATTACHMENTS}
+                                        className="clipboard-secondary-button">Add files</button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button type="button" onClick={resetComposer}
+                                        disabled={saving || preparingFile} className="clipboard-secondary-button">Cancel</button>
+                                <button type="submit" disabled={saving || preparingFile || (!fileDrafts.length && !draft.trim())}
+                                        className="clipboard-primary-button">
+                                    <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{saving ? "progress_activity" : "save"}</span>
+                                    {saving ? "Saving…" : editingItemId ? "Update entry" : "Save entry"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </form>
+    );
+
     return <div className="clipboard-page min-h-screen" onPaste={handlePagePaste}>
         <input
             ref={fileInputRef}
@@ -632,85 +713,7 @@ export default function ClipboardPage() {
             {notice && <div role="status" className="clipboard-notice mb-4 rounded-lg px-3 py-2.5 text-xs">{notice}</div>}
             {error && <div role="alert" className="clipboard-error mb-4 rounded-lg px-3 py-2.5 text-xs">{error}</div>}
 
-            {composerOpen && <form onSubmit={saveClip} className="clipboard-composer mb-6 overflow-hidden rounded-xl border">
-                <div className="clipboard-card-heading flex items-center justify-between gap-3 border-b px-4 py-3">
-                    <div className="flex min-w-0 items-center gap-2">
-                        <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{editingItemId ? "edit" : "edit_note"}</span>
-                        <h3 className="text-sm font-semibold">{editingItemId ? "Edit clipboard entry" : "New clipboard entry"}</h3>
-                    </div>
-                    <span className="clipboard-muted text-[10px] tabular-nums">
-                        {preparingFile ? "Preparing attachments…" : `${draft.length.toLocaleString()} characters · ${fileDrafts.length} attachment(s)`}
-                    </span>
-                </div>
-                <div className="space-y-3 p-4">
-                    <input
-                        type="text"
-                        value={titleDraft}
-                        onChange={(event) => setTitleDraft(event.target.value)}
-                        maxLength={255}
-                        placeholder="Title (optional)"
-                        aria-label="Optional clipboard title"
-                        className="clipboard-textarea clipboard-title-input w-full h-10 rounded-lg border px-3 py-2 text-sm outline-none"
-                    />
-                    <textarea
-                        ref={textareaRef}
-                        autoFocus
-                        value={draft}
-                        onChange={(event) => setDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                                event.preventDefault();
-                                event.currentTarget.form?.requestSubmit();
-                            }
-                        }}
-                        rows={7}
-                        wrap="off"
-                        placeholder="Paste or type text here…"
-                        aria-label="Clipboard text"
-                        className="clipboard-textarea w-full resize-y rounded-lg border px-3 py-3 text-sm leading-6 outline-none"
-                    />
-                    {fileDrafts.length > 0 && <div className="space-y-2">
-                        <p className="clipboard-muted text-[11px] font-medium">Attachments ({fileDrafts.length}/{MAX_CLIPBOARD_ATTACHMENTS})</p>
-                        {fileDrafts.map((attachment, index) => (
-                            <div key={`${attachment.name}-${index}`} className="clipboard-image-draft flex flex-wrap items-center gap-3 rounded-lg border p-3">
-                                {attachment.mimeType.startsWith("image/") ? (
-                                    <img src={attachment.dataUrl} alt={attachment.name} className="clipboard-image-draft-preview"/>
-                                ) : (
-                                    <div className="clipboard-empty-icon flex h-12 w-12 shrink-0 items-center justify-center rounded-lg">
-                                        <span className="material-symbols-outlined text-[25px]" aria-hidden="true">
-                                            {attachment.mimeType === "application/pdf" ? "picture_as_pdf" : attachment.mimeType.startsWith("audio/") ? "audio_file" : "draft"}
-                                        </span>
-                                    </div>
-                                )}
-                                <div className="min-w-0 flex-1">
-                                    <p className="truncate text-xs font-semibold">{attachment.name}</p>
-                                    <p className="clipboard-muted mt-1 text-[10px]">{(attachment.size / 1024).toFixed(0)} KB · {attachment.mimeType}</p>
-                                </div>
-                                <button type="button" onClick={() => setFileDrafts((current) => current.filter((_, fileIndex) => fileIndex !== index))}
-                                        disabled={saving} className="clipboard-secondary-button">Remove</button>
-                            </div>
-                        ))}
-                    </div>}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <p className="clipboard-muted mr-2 text-[11px]">
-                                {preparingFile ? "Preparing files…" : "Ctrl+Enter to save"}
-                            </p>
-                            <button type="button" onClick={chooseFile} disabled={saving || preparingFile || fileDrafts.length >= MAX_CLIPBOARD_ATTACHMENTS}
-                                    className="clipboard-secondary-button">Add files</button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <button type="button" onClick={resetComposer}
-                                    disabled={saving || preparingFile} className="clipboard-secondary-button">Cancel</button>
-                            <button type="submit" disabled={saving || preparingFile || (!fileDrafts.length && !draft.trim())}
-                                    className="clipboard-primary-button">
-                                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{saving ? "progress_activity" : "save"}</span>
-                                {saving ? "Saving…" : editingItemId ? "Update entry" : "Save entry"}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </form>}
+            {composerOpen && !editingItemId && renderComposer(false)}
 
             <div className="mb-3 flex items-center justify-between gap-3">
                 <h3 className="text-sm font-semibold">Saved entries</h3>
@@ -781,8 +784,9 @@ export default function ClipboardPage() {
                                     </button>
                                 </div>
                             </div>
-                            {textContent && <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{textContent}</pre>}
-                            {attachments.length > 0 && <div className="space-y-2 px-4 py-3">
+                            {editingItemId === item.id && renderComposer(true)}
+                            {editingItemId !== item.id && textContent && <pre className="clipboard-entry-content whitespace-pre-wrap break-words px-4 py-4 text-sm leading-6">{textContent}</pre>}
+                            {editingItemId !== item.id && attachments.length > 0 && <div className="space-y-2 px-4 py-3">
                                 {attachments.map((attachment) => {
                                     const mimeType = getClipboardItemMimeType(attachment);
                                     const image = isClipboardImage(attachment);
