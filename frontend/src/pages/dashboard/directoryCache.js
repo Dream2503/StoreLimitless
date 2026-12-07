@@ -17,8 +17,8 @@ function accountKey(token) {
 }
 
 function normalizePath(value) {
-    let path = String(value ?? "").trim().replace(/\\\\/g, "/").replace(/\\/{2,}/g, "/");
-    path = path.replace(/\\/$/, "");
+    let path = String(value ?? "").trim().replaceAll("\\\\", "/").replace(/\/{2,}/g, "/");
+    path = path.replace(/\/$/, "");
     if (!path || path === "/" || path === "home" || path === "/home") return "/home";
     if (path.startsWith("home/")) return `/${path}`;
     return path.startsWith("/") ? path : `/home/${path}`;
@@ -60,9 +60,9 @@ async function runTransaction(storeName, mode, operation) {
             request.onsuccess = () => { result = request.result; };
             request.onerror = () => reject(request.error || new Error("Local cache request failed."));
         }
-        transaction.oncomplete = () => resolve(result);
-        transaction.onerror = () => reject(transaction.error || new Error("Local cache transaction failed."));
-        transaction.onabort = () => reject(transaction.error || new Error("Local cache transaction was aborted."));
+        transaction.oncomplete = () => { db.close(); resolve(result); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error("Local cache transaction failed.")); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error("Local cache transaction was aborted.")); };
     });
 }
 
