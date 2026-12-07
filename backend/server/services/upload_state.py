@@ -1583,7 +1583,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
 
             latest_metadata["finalizing"] = True
             await MemoryManager.set_json(upload_job_key(job_id), latest_metadata)
-            await file.save(idempotency_key=job_id)
+            await file.save()
             write_log(
                 "INFO",
                 Database,
