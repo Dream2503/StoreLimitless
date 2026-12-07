@@ -23,10 +23,10 @@ export async function replaceCachedDirectories(userId, records, transaction = nu
     const tx = transaction || db.transaction(["directories"], "readwrite");
     const done = transaction ? null : transactionDone(tx);
     const store = tx.objectStore("directories");
-    await new Promise((resolve) => clearIndexedStoreForUser(store, userId, () => {
+    await new Promise((resolve, reject) => clearIndexedStoreForUser(store, userId, () => {
         for (const record of records) store.put(record);
         resolve();
-    }));
+    }, reject));
     if (!transaction) await done;
 }
 
@@ -34,6 +34,6 @@ export async function deleteCachedDirectories(userId, transaction = null) {
     const db = transaction ? null : await openCacheDatabase();
     const tx = transaction || db.transaction(["directories"], "readwrite");
     const done = transaction ? null : transactionDone(tx);
-    await new Promise((resolve) => clearIndexedStoreForUser(tx.objectStore("directories"), userId, resolve));
+    await new Promise((resolve, reject) => clearIndexedStoreForUser(tx.objectStore("directories"), userId, resolve, reject));
     if (!transaction) await done;
 }
