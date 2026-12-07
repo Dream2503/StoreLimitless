@@ -158,6 +158,8 @@ the tunnel. The permanent CDN redirects anonymous public media reads to the curr
 and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
 No private API response is cached.
 
+**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. The FastAPI lifespan initializes this state before accepting requests and discards it on shutdown/restart. The API startup rejects spawned Uvicorn worker processes; deployments must not scale the backend horizontally unless a future architecture explicitly replaces this process-local coordination model. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service.
+
 The frontend keeps a five-minute discovery check as a safety net and forces discovery again
 when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
 fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the browser
@@ -372,10 +374,10 @@ Android continues to use its native directory renderer.
 
 At a high level, startup then does the following:
 
-1. Initializes the process-local Python state manager with empty transient state.
-2. Initializes the storage/cache services and verifies their readiness.
+1. Initializes the storage/cache services and prepares the Discord client.
+2. Creates the FastAPI server on port `8000`; its lifespan initializes the process-local Python state manager with empty transient state and starts the disk scheduler before requests are accepted.
 3. Reinitializes the disposable cached-part directory.
-4. Creates the FastAPI server on port `8000`.
+
 5. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
 6. Starts the Discord client in a separate thread.
 7. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
