@@ -1241,7 +1241,7 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                             await sleep(0)
 
                     item["_finalizing"] = True
-                    await remote_file.save(idempotency_key=f"{group_id}:{index}")
+                    await remote_file.save()
                     # Match the database conflict-resolution name if a duplicate existed.
                     final_name = remote_file.name
                     if final_name != actual_name:
