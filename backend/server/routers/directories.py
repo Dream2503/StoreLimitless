@@ -282,7 +282,42 @@ async def get_file_tree(
     for file in file_records:
         file["directory"] = directory_path_by_id.get(int(file.get("directory_id") or 0), "")
 
+    # Ordinary dashboard bootstrap is intentionally shallow: Home plus its
+    # immediate active children provide the metadata needed for lazy navigation.
+    # Keep the complete metadata in MemoryManager, but do not serialize every
+    # active descendant to the browser after login/reload. Explicit refreshes
+    # still return the complete PostgreSQL-rebuilt tree.
     storage_used_bytes = sum(max(0, int(file.get("size") or 0)) for file in file_records)
+    if not refresh:
+        home_directory = next(
+            (directory for directory in directory_records if str(directory.get("path")) == "/home" and not directory.get("is_deleted")),
+            None,
+        )
+        if home_directory is not None:
+            home_id = int(home_directory["id"])
+            deleted_directory_ids = {
+                int(directory["id"])
+                for directory in directory_records
+                if directory.get("is_deleted") and directory.get("id") is not None
+            }
+            directory_records = [
+                directory
+                for directory in directory_records
+                if directory.get("is_deleted")
+                or str(directory.get("path")) == "/home"
+                or (
+                    not directory.get("is_deleted")
+                    and Path(str(directory.get("path") or "")).parent == Path("/home")
+                )
+            ]
+            file_records = [
+                file
+                for file in file_records
+                if int(file.get("directory_id") or 0) == home_id
+                or bool(file.get("is_deleted"))
+                or int(file.get("directory_id") or 0) in deleted_directory_ids
+            ]
+
     return JSONResponse(
         {
             "directories": directory_records,
