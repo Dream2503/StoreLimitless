@@ -284,6 +284,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Removed the mobile Parts · Fewest first / Parts · Most first sort menu choices at the user's request. Parts metadata and the desktop table column remain unchanged; size sorting is retained.
+
 - **2026-12-07:** On mobile file rows, reading progress is placed in the right-aligned action group beside favorite/options controls instead of inside the metadata text line. Desktop progress retains its dedicated table column; zero-progress files still show no tracker.
 
 - **2026-12-07:** Root `build.sh` accepts a lowercase `false` argument. `./build.sh false` is a shorthand for the full `all` build with `BUILD_PUBLISH=0`; app artifacts are validated and retained locally without GitHub release creation or uploads. The separate Vercel deployment in `all` remains enabled.
@@ -302,5 +304,3 @@ Required maintenance procedure:
 - **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.
 
 - **2026-12-07:** Android non-video previews keep the viewer header as an overlay instead of reserving vertical space. Tapping the document/content toggles the header without hijacking clicks on interactive controls; video playback and desktop layout retain their existing header behavior. Android device validation pending.
-
-- **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.
