@@ -1852,3 +1852,50 @@ textarea.source-syntax-input::selection {
         -webkit-text-fill-color: HighlightText;
     }
 }
+
+
+/* Dashboard loading placeholders: preserve the existing card and file-row geometry. */
+:root {
+    --sl-skeleton-base: #292929;
+    --sl-skeleton-surface: #1f1f1f;
+    --sl-skeleton-highlight: rgba(255, 255, 255, 0.13);
+}
+:root[data-theme="light"] {
+    --sl-skeleton-base: #e5eaf0;
+    --sl-skeleton-surface: #f8fafc;
+    --sl-skeleton-highlight: rgba(255, 255, 255, 0.88);
+}
+.sl-skeleton-shimmer {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: var(--sl-skeleton-surface);
+}
+.sl-skeleton-shimmer::after {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    pointer-events: none;
+    content: "";
+    transform: translateX(-100%);
+    background: linear-gradient(
+        100deg,
+        transparent 18%,
+        var(--sl-skeleton-highlight) 48%,
+        transparent 78%
+    );
+    animation: sl-skeleton-shimmer 1.55s ease-in-out infinite;
+}
+.sl-skeleton-block {
+    background-color: var(--sl-skeleton-base);
+}
+@keyframes sl-skeleton-shimmer {
+    100% { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sl-skeleton-shimmer::after {
+        animation: none;
+        transform: none;
+        opacity: 0.28;
+    }
+}
