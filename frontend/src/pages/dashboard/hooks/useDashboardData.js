@@ -88,6 +88,8 @@ export default function useDashboardData(currentFolder, navigate) {
     const navigateRef = useRef(navigate);
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
+    const cacheAccountRef = useRef(null);
+    const activeToken = getToken();
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
 
@@ -224,6 +226,7 @@ export default function useDashboardData(currentFolder, navigate) {
                     storageUsed: Number.isFinite(storageTotal) && storageTotal >= 0 ? storageTotal : null,
                 });
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
+                cacheAccountRef.current = token;
 
                 setFiles(allFiles);
                 setFolderRecords(allDirectories);
@@ -283,7 +286,7 @@ export default function useDashboardData(currentFolder, navigate) {
 
         const requestVersion = treeVersionRef.current;
         const result = await fetchDirectory(path, token);
-        if (requestVersion !== treeVersionRef.current) return;
+        if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
 
         const displayPath = displayDirectoryPath(path);
         const freshFolders = result.directoryRecords
@@ -367,7 +370,16 @@ export default function useDashboardData(currentFolder, navigate) {
     // reconciles it with the backend's current process-local metadata.
     useEffect(() => {
         let cancelled = false;
-        const token = getToken();
+        const token = activeToken;
+        cacheAccountRef.current = null;
+        setFiles([]);
+        setFolderRecords([]);
+        setDirectoryMetadata([]);
+        setStorageUsed(null);
+        setTreeLoaded(false);
+        setLoadingFiles(Boolean(token));
+        setLoadedFolder(null);
+
         if (!token) {
             void fetchFiles();
             return () => { cancelled = true; };
@@ -376,6 +388,7 @@ export default function useDashboardData(currentFolder, navigate) {
         readDirectoryTreeCache(token).then((snapshot) => {
             if (cancelled || getToken() !== token) return;
             if (snapshot && Array.isArray(snapshot.files) && Array.isArray(snapshot.folders)) {
+                cacheAccountRef.current = token;
                 setFiles(snapshot.files);
                 setFolderRecords(snapshot.folders);
                 setDirectoryMetadata(Array.isArray(snapshot.directoryMetadata) ? snapshot.directoryMetadata : []);
@@ -386,19 +399,19 @@ export default function useDashboardData(currentFolder, navigate) {
             }
             void fetchFiles(false, {background: Boolean(snapshot)});
         }).catch((error) => {
-            if (cancelled) return;
+            if (cancelled || getToken() !== token) return;
             console.warn("Could not hydrate the local directory cache:", error);
             void fetchFiles();
         });
 
         return () => { cancelled = true; };
-    }, [fetchFiles]);
+    }, [fetchFiles, activeToken]);
 
     // Persist the latest successful tree and all known immediate-child counts.
     // This effect also captures optimistic React updates after local mutations.
     useEffect(() => {
         const token = getToken();
-        if (!treeLoaded || !token) return;
+        if (!treeLoaded || !token || cacheAccountRef.current !== token) return;
         writeSessionDirectoryCountsFromRecords(token, directoryMetadata);
         void writeDirectoryTreeCache(token, {
             files,
