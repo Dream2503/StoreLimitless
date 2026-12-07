@@ -169,7 +169,7 @@ async def backend_health() -> dict[str, str]:
     try:
         if not disk_scheduler_running():
             raise RuntimeError("Disk scheduler not ready")
-        if not await wait_for(MemoryManager.client.ping(), timeout=2):
+        if not await wait_for(MemoryManager.ping(), timeout=2):
             raise RuntimeError("Process-local state not ready")
     except Exception:
         raise HTTPException(status_code=503, detail="Backend not ready")
