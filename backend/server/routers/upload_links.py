@@ -317,10 +317,10 @@ async def upload_link(
             raise HTTPException(status_code=404, detail="The shared StoreLimitless file no longer exists")
 
         job_id = (
-            uuid5(
+            str(uuid5(
                 NAMESPACE_URL,
                 f"storelimitless-copy:{user.username}:{batch_id}:{source_username}:{source_file_id}:{directory_obj.id}",
-            )
+            ))
             if batch_id else str(uuid4())
         )
         copied_file = File(
