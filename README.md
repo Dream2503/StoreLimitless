@@ -1754,8 +1754,7 @@ Android's package install/update time is used as a conservative one-time fallbac
 
 This is intentionally a **clean runtime refresh, not an uninstall/data wipe**.
 The app preserves the shared StoreLimitless files, transfer records, backups,
-logs, and WebView login storage. The obsolete legacy `redis.sqlite3` database is retired
-during upgrade; Android upload progress, locks, and transfer-session state now
+logs, and WebView login storage. Android upload progress, locks, and transfer-session state
 exist only while the embedded backend process is running. Android's package installer still requires the normal
 system confirmation for an APK update; an ordinary app cannot silently
 uninstall/reinstall itself.
