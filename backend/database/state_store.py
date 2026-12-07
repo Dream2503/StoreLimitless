@@ -102,7 +102,7 @@ class MemoryManager:
         raise TypeError("MemoryManager cannot be instantiated")
 
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
-    client: Any
+    _state: Any
     _metadata_flights = SingleFlight[None]()
     _link_flights = SingleFlight[list[tuple[str, str | None]]]()
     FILE_LINK_TTL_SECONDS = 3600
@@ -132,16 +132,16 @@ class MemoryManager:
         """Initialize a fresh process-local state store for this backend runtime."""
 
         del android
-        from backend.database.memory_state import MemoryStateClient
+        from backend.database.memory_state import ProcessMemory
         from core.storage import Database
 
         cls._dirty_accounts.clear()
         cls._account_cache_locks.clear()
         cls._metadata_flights = SingleFlight[None]()
         cls._link_flights = SingleFlight[list[tuple[str, str | None]]]()
-        cls.client = MemoryStateClient()
+        cls._state = ProcessMemory()
         try:
-            await cls.client.initialize()
+            await cls._state.initialize()
         except Exception as error:
             write_log(
                 "ERROR", Database, "MEMORY STATE", "server",
@@ -156,9 +156,9 @@ class MemoryManager:
     async def close(cls) -> None:
         """Close the process-local state store and discard transient records."""
 
-        client = getattr(cls, "client", None)
-        if client is not None:
-            await client.aclose()
+        state = getattr(cls, "_state", None)
+        if state is not None:
+            await state.aclose()
         from core.storage import Database
         write_log("INFO", Database, "MEMORY STATE", "server", "Process-local state store closed")
 
@@ -174,24 +174,70 @@ class MemoryManager:
         return await operation(*args, **kwargs)
 
     @classmethod
+    async def ping(cls) -> bool:
+        """Report whether the process-local state manager is initialized."""
+        return await cls._state.ping()
+
+    @classmethod
+    def lock(cls, key: str, *, timeout: float | None = None, blocking_timeout: float | None = None):
+        """Return a process-local lock for coordinating one logical operation."""
+        return cls._state.lock(key, timeout=timeout, blocking_timeout=blocking_timeout)
+
+    @classmethod
+    async def contains_key(cls, *keys: str) -> int:
+        return await cls._state.contains_key(*keys)
+
+    @classmethod
+    async def set_expiry(cls, key: str, ttl_seconds: int | float) -> bool:
+        return await cls._state.set_expiry(key, ttl_seconds)
+
+    @classmethod
+    async def get_mapping(cls, key: str) -> dict[str, str]:
+        return await cls._state.get_mapping(key)
+
+    @classmethod
+    async def get_field(cls, key: str, field: str) -> str | None:
+        return await cls._state.get_field(key, field)
+
+    @classmethod
+    async def set_field(cls, key: str, field: str, value: object) -> int:
+        return await cls._state.set_mapping(key, field, value)
+
+    @classmethod
+    async def remove_fields(cls, key: str, *fields: str) -> int:
+        return await cls._state.remove_fields(key, *fields)
+
+    @classmethod
+    async def get_members(cls, key: str) -> set[str]:
+        return await cls._state.get_members(key)
+
+    @classmethod
+    async def add_members(cls, key: str, *values: str) -> int:
+        return await cls._state.add_members(key, *values)
+
+    @classmethod
+    async def remove_members(cls, key: str, *values: str) -> int:
+        return await cls._state.remove_members(key, *values)
+
+    @classmethod
     async def get_json(cls, key: str) -> object | None:
         """Read an arbitrary JSON-serializable value stored in process memory."""
 
-        value: str | None = await cls.client.get(key)
+        value: str | None = await cls._state.get_value(key)
         return loads(value) if value is not None else None
 
     @classmethod
     async def set_json(cls, key: str, value: object, *, ttl_seconds: int | None = None) -> bool:
         """Store JSON data, with an optional time-to-live."""
 
-        result = await cls.client.set(key, dumps(value, default=str), ttl_seconds=ttl_seconds)
+        result = await cls._state.set_value(key, dumps(value, default=str), ttl_seconds=ttl_seconds)
         return bool(result)
 
     @classmethod
     async def delete_key(cls, key: str) -> None:
         """Delete a process-local record regardless of its stored value type."""
 
-        await cls.client.delete(key)
+        await cls._state.delete(key)
 
     @staticmethod
     def _file_links_key(file: File) -> str:
@@ -246,14 +292,14 @@ class MemoryManager:
 
         match type:
             case "Progress" | "User":
-                return bool(await cls.client.key_exists(key))
+                return bool(await cls._state.contains_key(key))
 
             case "Directory" | "File":
                 if " " in key:
                     key, id = key.rsplit(" ", 1)
                     return bool(await cls.client.hash_contains(key, id))
 
-                return bool(await cls.client.key_exists(key))
+                return bool(await cls._state.contains_key(key))
 
     @classmethod
     async def get(cls, key: str, type: ValueTypes) -> Progress | Directory | list[Directory] | File | list[File] | User:
@@ -263,7 +309,7 @@ class MemoryManager:
 
         match type:
             case "Progress":
-                data: dict[str, str] = await cls.client.hash_get_all(key)
+                data: dict[str, str] = await cls._state.get_mapping(key)
 
                 if not data:
                     raise KeyError(key)
@@ -318,7 +364,7 @@ class MemoryManager:
 
                 if single:
                     key, item_id = key.rsplit(" ", 1)
-                    value: str | None = await cls.client.hash_get(key, item_id)
+                    value: str | None = await cls._state.get_field(key, item_id)
 
                     if value is None:
                         raise KeyError(item_id)
@@ -326,7 +372,7 @@ class MemoryManager:
                     values = [value]
 
                 else:
-                    values = list((await cls.client.hash_get_all(key)).values())
+                    values = list((await cls._state.get_mapping(key)).values())
 
                     if not values:
                         return []
@@ -380,7 +426,7 @@ class MemoryManager:
 
             case "User":
                 await cls.ensure_metadata(key.removeprefix("user:"))
-                data: dict[str, str] = await cls.client.hash_get_all(key)
+                data: dict[str, str] = await cls._state.get_mapping(key)
 
                 if not data:
                     raise KeyError(key)
@@ -407,18 +453,9 @@ class MemoryManager:
         file_key = f"user:{username}:files"
         names = (directory_key, file_key)
 
-        hash_get_all_many = getattr(cls.client, "hash_get_all_many", None)
-        if callable(hash_get_all_many):
-            hashes = await hash_get_all_many(names)
-            directory_values = hashes.get(directory_key, {}).values()
-            file_values = hashes.get(file_key, {}).values()
-        else:
-            pipeline = cls.client.transaction(transaction=False)
-            pipeline.hash_get_all(directory_key)
-            pipeline.hash_get_all(file_key)
-            directory_hash, file_hash = await pipeline.execute()
-            directory_values = directory_hash.values()
-            file_values = file_hash.values()
+        mappings = await cls._state.get_mappings(names)
+        directory_values = mappings.get(directory_key, {}).values()
+        file_values = mappings.get(file_key, {}).values()
 
         directories: list[dict[str, object]] = []
         for encoded in directory_values:
@@ -483,17 +520,17 @@ class MemoryManager:
 
         match type:
             case "Progress" | "User":
-                await cls.client.delete(key)
+                await cls._state.delete(key)
 
             case "Directory" | "File":
                 if " " in key:
                     key: str
                     id: str
                     key, id = key.rsplit(" ", 1)
-                    await cls.client.hash_delete(key, id)
+                    await cls._state.remove_fields(key, id)
 
                 else:
-                    await cls.client.delete(key)
+                    await cls._state.delete(key)
 
     @classmethod
     async def set(cls, key: str, value: Progress | User | Directory | File) -> None:
@@ -518,7 +555,7 @@ class MemoryManager:
         if isinstance(value, Progress):
             # Derive rates from backend-observed byte deltas. The state manager keeps the last
             # sample so a browser refresh never has to estimate the authoritative rate.
-            previous: dict[str, str] = await cls.client.hash_get_all(key)
+            previous: dict[str, str] = await cls._state.get_mapping(key)
             now_monotonic = monotonic()
             now_wall = time()
             stage = _metric_stage(value)
@@ -584,7 +621,7 @@ class MemoryManager:
             value.last_updated_at = now_wall
             items = [item for item in getattr(value, "torrent_items", []) if isinstance(item, dict)]
             value.file_counts = _file_progress_counts(items) if value.ingestion_type else {}
-            await cls.client.hash_set(key, mapping={
+            await cls._state.set_mapping(key, mapping={
                 "name": value.name,
                 "message": value.message,
                 "transfer": value.transfer,
@@ -678,24 +715,13 @@ class MemoryManager:
                     for file in files
                 }
 
-                replace_hashes = getattr(cls.client, "replace_hashes", None)
-                if callable(replace_hashes):
-                    # An optimized adapter can replace all three account metadata hashes in one
-                    # operation instead of issuing thousands of individual writes.
-                    await replace_hashes({
-                        key: user_mapping,
-                        f"{key}:directories": directory_mapping,
-                        f"{key}:files": file_mapping,
-                    })
-                else:
-                    pipeline = cls.client.transaction(transaction=True)
-                    pipeline.delete(key, f"{key}:directories", f"{key}:files")
-                    pipeline.hash_set(key, mapping=user_mapping)
-                    if directory_mapping:
-                        pipeline.hash_set(f"{key}:directories", mapping=directory_mapping)
-                    if file_mapping:
-                        pipeline.hash_set(f"{key}:files", mapping=file_mapping)
-                    await pipeline.execute()
+                # Replace the three account-scoped mappings atomically. No
+                # external state service or compatibility pipeline is involved.
+                await cls._state.replace_mappings({
+                    key: user_mapping,
+                    f"{key}:directories": directory_mapping,
+                    f"{key}:files": file_mapping,
+                })
                 write_log("INFO", Database, "METADATA CACHE", value.username,
                           f"Rebuilt {len(directories)} directories and {len(files)} files in {monotonic() - started:.3f}s")
 
@@ -705,7 +731,7 @@ class MemoryManager:
             if value.id is None:
                 raise ValueError("Directory has no ID")
 
-            await cls.client.hash_set(
+            await cls._state.set_mapping(
                 key,
                 str(value.id),
                 dumps(
@@ -732,7 +758,7 @@ class MemoryManager:
             if value.links_loaded:
                 await cls.set_json(cls._file_links_key(value), value.links, ttl_seconds=cls.FILE_LINK_TTL_SECONDS)
 
-            await cls.client.hash_set(
+            await cls._state.set_mapping(
                 key,
                 str(value.id),
                 dumps(
