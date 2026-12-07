@@ -19,6 +19,7 @@ const FILE_SORT_OPTIONS = [
 function fileProgressLabel(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state) return "";
+    if (state.kind === "image") return "Viewed";
     if (state.kind === "video" || state.kind === "audio") {
         const seconds = Math.max(0, Math.floor(Number(state.position_seconds) || 0));
         const hours = Math.floor(seconds / 3600);
@@ -44,6 +45,7 @@ function fileProgressLabel(file) {
 function fileProgressPercent(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state || !state.kind) return null;
+    if (state.kind === "image") return 100;
     const bounded = value => Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
     const visibleProgress = value => {
         const percent = bounded(value);
@@ -55,9 +57,11 @@ function fileProgressPercent(file) {
     }
     if (state.kind === "pdf" && Number(state.page_count) > 0) return visibleProgress(100 * Number(state.page || 1) / Number(state.page_count));
     if (state.kind === "office" && state.unit === "slide" && Number(state.slide_count) > 0) {
+        if (Number(state.slide_count) === 1) return 100;
         return visibleProgress(100 * (Number(state.slide || 1) - 1 + (Number(state.offset) || 0)) / Math.max(1, Number(state.slide_count) - 1));
     }
     if (state.kind === "office" && state.unit === "document") return visibleProgress(100 * Number(state.scroll_ratio || 0));
+    if (state.kind === "text" && Number(state.line_count) === 1 && Number(file.size) > 0) return 100;
     if (state.kind === "text" && Number(state.line_count) > 1) return visibleProgress(100 * (Number(state.line || 1) - 1) / (Number(state.line_count) - 1));
     if (state.kind === "markdown") return visibleProgress(100 * Number(state.scroll_ratio || 0));
     return null;
