@@ -967,11 +967,13 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 }
             }));
 
+            // Deletions, restores and permanent removals change parent counts.
+            // Rebuild once after the batch so cached listings cannot resurrect items.
+            await fetchFiles();
             const failures = outcomes.filter((result) => !result.ok);
             if (failures.length) {
                 const firstFailures = failures.slice(0, 3).map(({item, message}) => `${item.name}: ${message}`).join("; ");
                 const more = failures.length > 3 ? `; and ${failures.length - 3} more` : "";
-                await fetchFiles();
                 setPageError(`${topLevelItems.length - failures.length} item(s) processed. ${failures.length} failed: ${firstFailures}${more}. The view has been refreshed.`);
             }
         })().catch((error) => {
@@ -1757,6 +1759,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                         })));
                     }
                 }
+                // Reconcile both source and destination listings and their
+                // transactional child counts after the server confirms the move.
+                await fetchFiles();
             } catch (error) {
                 console.error("Background move failed:", error);
                 await fetchFiles();
@@ -1889,6 +1894,14 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             setFiles((current) => current.map((file) => ({
                 ...file, directory: replacePathPrefix(file.directory || "", oldPath, newPath),
             })));
+        }
+
+        if (item.type === "file") {
+            await refreshDirectory(item.directory || "/home");
+        } else {
+            // Folder renames rewrite descendant paths; rebuild metadata and counts
+            // from the server so the IndexedDB subtree cannot retain old paths.
+            await fetchFiles();
         }
 
         setRenameTarget(null);
