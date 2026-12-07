@@ -166,6 +166,20 @@ export default function PublicFolder() {
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const isSearching = Boolean(normalizedQuery);
 
+    const folderSizes = useMemo(() => {
+        const sizes = new Map();
+        for (const folder of allFolders) {
+            const path = String(folder.path || "");
+            sizes.set(path, allFiles.reduce((total, file) => {
+                const filePath = String(file.folder_path || "");
+                return filePath === path || filePath.startsWith(path + "/")
+                    ? total + Math.max(0, Number(file.size) || 0)
+                    : total;
+            }, 0));
+        }
+        return sizes;
+    }, [allFiles, allFolders]);
+
     const visibleFolders = useMemo(() => {
         const candidates = isSearching
             ? allFolders
@@ -211,19 +225,6 @@ export default function PublicFolder() {
         [allFiles],
     );
 
-    const folderSizes = useMemo(() => {
-        const sizes = new Map();
-        for (const folder of allFolders) {
-            const path = String(folder.path || "");
-            sizes.set(path, allFiles.reduce((total, file) => {
-                const filePath = String(file.folder_path || "");
-                return filePath === path || filePath.startsWith(path + "/")
-                    ? total + Math.max(0, Number(file.size) || 0)
-                    : total;
-            }, 0));
-        }
-        return sizes;
-    }, [allFiles, allFolders]);
 
     const selectableItems = useMemo(() => [
         ...visibleFolders.map((folder) => ({
