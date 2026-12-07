@@ -74,4 +74,4 @@ The Cloudflare Worker receives the derived `TUNNEL_REGISTRATION_KEY`, not the ra
 
 ## Configuration audit boundaries
 
-The current repository contains no Docker or Compose deployment, no GitHub Actions workflow, and no standalone backend hosting manifest to edit. The Vercel configuration is frontend-only. Do not add placeholder deployment providers, empty service definitions, or extra services merely to create files for this audit.
+The current repository contains no Docker or Compose deployment, no GitHub Actions workflow, and no standalone backend hosting manifest to edit. There is no committed environment template; the local-only `core/utils/env.py` remains the source-build configuration and must not be replaced with a committed secrets template. The Vercel configuration is frontend-only. Do not add placeholder deployment providers, empty service definitions, or extra services merely to create files for this audit.
