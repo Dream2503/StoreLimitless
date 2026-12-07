@@ -978,7 +978,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (lastQueuedPositionRef.current !== null &&
             (exact ? lastQueuedPositionRef.current === position : Math.abs(lastQueuedPositionRef.current - position) < 0.5)) return;
         lastQueuedPositionRef.current = position;
-        void queuePlaybackCheckpoint(activityFileId, {position_seconds: position, duration_seconds: length}, activityTokenRef.current)
+        void queuePlaybackCheckpoint(activityFileId, {media_kind: "video", position_seconds: position, duration_seconds: length}, activityTokenRef.current)
             .catch(() => {
                 if (lastQueuedPositionRef.current === position) lastQueuedPositionRef.current = null;
             });
