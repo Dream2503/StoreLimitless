@@ -32,6 +32,10 @@ class MobileTransferForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!MobileTransferScheduler.reconcileProcessSession(this)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         Thread({
             try {
                 EmbeddedPythonRuntime.start(applicationContext)
