@@ -202,7 +202,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             frontend_task: asyncio.Task[None] | None = None
 
             try:
-                await MemoryManager.initialize(android=True)
                 await asyncio.to_thread(_verify_database)
                 await Storage.initialize_cache()
 
@@ -219,14 +218,14 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                     )
                     discord_thread.start()
 
-                from core.ingestion.queue import start_disk_scheduler, disk_scheduler_running
-                await start_disk_scheduler()
+                from core.ingestion.queue import disk_scheduler_running
 
                 api_config = Config(
                     app,
                     lifespan="on",
                     host="0.0.0.0",
                     port=8000,
+                    workers=1,
                     log_level="warning",
                     access_log=False,
                     timeout_graceful_shutdown=5,
@@ -289,13 +288,9 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
 
-                # Also handles failure before ASGI lifespan shutdown begins.
-                from core.ingestion.queue import stop_disk_scheduler
+                # ASGI lifespan owns upload-worker, scheduler, and memory-state shutdown.
                 from backend.server.services.upload_state import shutdown_upload_workers
-                try:
-                    await shutdown_upload_workers()
-                finally:
-                    await stop_disk_scheduler()
+                await shutdown_upload_workers()
 
                 from core.discord_storage import Discord
 
