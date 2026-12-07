@@ -10,7 +10,7 @@ from pathlib import Path
 from time import time
 from typing import cast
 from urllib.parse import SplitResult, parse_qs, unquote, urlsplit
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
@@ -316,6 +316,13 @@ async def upload_link(
         if source_file is None or source_file.username != source_username:
             raise HTTPException(status_code=404, detail="The shared StoreLimitless file no longer exists")
 
+        job_id = (
+            uuid5(
+                NAMESPACE_URL,
+                f"storelimitless-copy:{user.username}:{batch_id}:{source_username}:{source_file_id}:{directory_obj.id}",
+            ).hex
+            if batch_id else str(uuid4())
+        )
         copied_file = File(
             directory_id=cast("int", directory_obj.id),
             name=source_file.name,
@@ -326,9 +333,7 @@ async def upload_link(
             links=list(source_file.links),
             username=user.username,
         )
-        await copied_file.save()
-
-        job_id = str(uuid4())
+        await copied_file.save(idempotency_key=job_id)
         progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", copied_file.size)
         progress.transfer = copied_file.size
         await MemoryManager.set(job_id, progress)
