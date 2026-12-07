@@ -244,6 +244,7 @@ def android_source_fingerprint() -> str:
         ROOT / "android" / "gradle.properties",
         ROOT / "android" / "gradle",
         ROOT / "android" / "build_android.py",
+        ROOT / "core" / "utils" / "env.py",
         ROOT / "scripts" / "internal" / "build-android.sh",
         ANDROID_DIR / "requirements-mobile.txt",
         ROOT / "frontend" / "src",
@@ -277,11 +278,14 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "frontend" / "index.html",
         ROOT / "frontend" / "vite.config.js",
     ])
+    runtime_config_fingerprint = fingerprint_sources([GENERATED_CONFIG, GENERATED_CA_CERT])
     previous_info: dict[str, Any] = {}
     try:
         previous_info = json.loads(GENERATED_BUILD_INFO.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         pass
+    if not isinstance(previous_info, dict):
+        previous_info = {}
 
     previous_timestamp = previous_info.get("buildTimestampUtc", "")
     unchanged_artifact = (
@@ -290,6 +294,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         and previous_info.get("versionName") == version_name
         and previous_info.get("backendFingerprint") == backend_fingerprint
         and previous_info.get("frontendFingerprint") == frontend_fingerprint
+        and previous_info.get("runtimeConfigFingerprint") == runtime_config_fingerprint
     )
     try:
         datetime.strptime(previous_timestamp, "%Y-%m-%dT%H:%M:%SZ")
@@ -307,6 +312,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         "buildTimestampUtc": build_timestamp,
         "backendFingerprint": backend_fingerprint,
         "frontendFingerprint": frontend_fingerprint,
+        "runtimeConfigFingerprint": runtime_config_fingerprint,
     }
     write_text_if_changed(
         GENERATED_BUILD_INFO,
