@@ -179,7 +179,7 @@ class Directory(StoreLimitlessModel):
 
                     observed_path = Path(str(observed["path"]))
                     parent_path = str(observed_path.parent)
-                    lock_ids = connection.execute(
+                    connection.execute(
                         """
                         SELECT id
                         FROM public.directories
