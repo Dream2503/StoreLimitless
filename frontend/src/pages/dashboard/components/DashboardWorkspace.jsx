@@ -19,7 +19,7 @@ const FILE_SORT_OPTIONS = [
 function fileProgressLabel(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state) return "";
-    if (state.kind === "video") {
+    if (state.kind === "video" || state.kind === "audio") {
         const seconds = Math.max(0, Math.floor(Number(state.position_seconds) || 0));
         const hours = Math.floor(seconds / 3600);
         const minutes = Math.floor((seconds % 3600) / 60);
@@ -37,7 +37,7 @@ function fileProgressPercent(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state || !state.kind) return null;
     const bounded = value => Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
-    if (state.kind === "video") {
+    if (state.kind === "video" || state.kind === "audio") {
         const duration = Number(state.duration_seconds), position = Number(state.position_seconds);
         return duration > 0 ? bounded(100 * position / duration) : null;
     }

@@ -492,7 +492,78 @@ try:
                         resume_state = CASE
                             WHEN fa.position_seconds > 0 AND fa.duration_seconds > 0 THEN
                                 jsonb_build_object(
-                                    'kind', 'video',
+                                    'kind', CASE
+                                        WHEN left(lower(COALESCE(f.type, '')), 6) = 'audio/'
+                                          OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|m4b|ogg|opus|aac|wma|aiff|ape)
+                            WHEN fa.resume_state IS NOT NULL AND fa.resume_state <> '{}'::jsonb
+                                THEN fa.resume_state
+                            ELSE COALESCE(f.resume_state, '{}'::jsonb)
+                        END
+                    FROM public.file_activity AS fa
+                    WHERE fa.file_id = f.id AND fa.username = f.username;
+
+                    -- The dependency audit found no external FKs, policies,
+                    -- triggers, or views referencing this table.
+                    DROP TABLE public.file_activity;
+                END IF;
+            END;
+            $activity_migration$;
+
+            ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_object;
+            ALTER TABLE public.files ADD CONSTRAINT ck_files_tags_object
+                CHECK (
+                    jsonb_typeof(tags) = 'object'
+                    AND jsonb_typeof(COALESCE(tags->'tags', '[]'::jsonb)) = 'array'
+                    AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
+                ) NOT VALID;
+            ALTER TABLE public.files VALIDATE CONSTRAINT ck_files_tags_object;
+
+            ALTER TABLE public.directories DROP CONSTRAINT IF EXISTS ck_directories_tags_object;
+            ALTER TABLE public.directories ADD CONSTRAINT ck_directories_tags_object
+                CHECK (
+                    jsonb_typeof(tags) = 'object'
+                    AND jsonb_typeof(COALESCE(tags->'tags', '[]'::jsonb)) = 'array'
+                    AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
+                ) NOT VALID;
+            ALTER TABLE public.directories VALIDATE CONSTRAINT ck_directories_tags_object;
+
+            CREATE INDEX IF NOT EXISTS idx_files_favorite
+                ON public.files (username, modified_at DESC)
+                WHERE tags @> '{"favorite":true}'::jsonb;
+            CREATE INDEX IF NOT EXISTS idx_directories_favorite
+                ON public.directories (username, modified_at DESC)
+                WHERE tags @> '{"favorite":true}'::jsonb;
+            -- Directory deletion checks use directory_id alone. The existing
+            -- (username, directory_id, name) lookup index cannot cover the FK.
+            CREATE INDEX IF NOT EXISTS idx_files_directory_id
+                ON public.files (directory_id);
+            -- Tag search currently uses substring matching over normalized JSON.
+            -- Avoid maintaining unused GIN indexes until a containment query uses them.
+            DROP INDEX IF EXISTS public.idx_files_tags;
+            DROP INDEX IF EXISTS public.idx_directories_tags;
+            DROP INDEX IF EXISTS public.idx_files_last_opened;
+        """)
+        connection.commit()
+
+
+except Exception as e:
+    from core.storage import Database
+    from core.utils import sanitize_sensitive_urls, write_log
+
+    write_log(
+        "ERROR",
+        Database,
+        "DATABASE INIT",
+        "server",
+        f"PostgreSQL connection or schema initialization failed: {type(e).__name__}: "
+        f"{sanitize_sensitive_urls(str(e))[:300]}",
+    )
+    raise
+
+
+                                        THEN 'audio'
+                                        ELSE 'video'
+                                    END,
                                     'position_seconds', fa.position_seconds,
                                     'duration_seconds', fa.duration_seconds
                                 )

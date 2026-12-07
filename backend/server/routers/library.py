@@ -22,10 +22,10 @@ _COLUMNS = """
     COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
         FROM jsonb_array_elements_text(COALESCE(f.tags->'tags', '[]'::jsonb))
         WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
-    CASE WHEN f.resume_state->>'kind' = 'video'
+    CASE WHEN f.resume_state->>'kind' IN ('video', 'audio')
          THEN COALESCE((f.resume_state->>'position_seconds')::double precision, 0)
          ELSE 0 END AS position_seconds,
-    CASE WHEN f.resume_state->>'kind' = 'video'
+    CASE WHEN f.resume_state->>'kind' IN ('video', 'audio')
          THEN COALESCE((f.resume_state->>'duration_seconds')::double precision, 0)
          ELSE 0 END AS duration_seconds,
     f.resume_state
@@ -40,7 +40,7 @@ _MODES = {
     "all": ("TRUE", "lower(f.name), f.id"),
     "favorites": ("f.tags @> '{\"favorite\":true}'::jsonb", "lower(f.name), f.id"),
     "recent": ("f.modified_at IS NOT NULL", "f.modified_at DESC, f.id DESC"),
-    "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' <> 'video' OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.modified_at DESC, f.id DESC"),
+    "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' NOT IN ('video', 'audio') OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.modified_at DESC, f.id DESC"),
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
@@ -57,6 +57,7 @@ class ActivityUpdate(BaseModel):
     clear_activity: bool = False
     position_seconds: float | None = None
     duration_seconds: float | None = None
+    media_kind: Literal["video", "audio"] | None = None
     resume_state: dict[str, Any] | None = None
 
 
@@ -178,6 +179,8 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         raise HTTPException(422, "Conflicting activity update")
     if (position is None) != (duration is None):
         raise HTTPException(422, "Position and duration must be provided together")
+    if payload.media_kind is not None and position is None:
+        raise HTTPException(422, "Media kind requires a playback position")
     if position is not None:
         if not isfinite(position) or not isfinite(duration) or not 0 <= position <= duration <= 315360000 or duration <= 0:
             raise HTTPException(422, "Invalid playback position")
@@ -224,10 +227,14 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
                     (username, fid),
                 )
             else:
-                video_state = {"kind": "video", "position_seconds": position, "duration_seconds": duration}
+                playback_state = {
+                    "kind": payload.media_kind or "video",
+                    "position_seconds": position,
+                    "duration_seconds": duration,
+                }
                 connection.execute(
                     "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
-                    (json.dumps(video_state, separators=(",", ":"), allow_nan=False), username, fid),
+                    (json.dumps(playback_state, separators=(",", ":"), allow_nan=False), username, fid),
                 )
         if resume_state is not None:
             connection.execute(

@@ -426,7 +426,7 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
         if (!Number.isFinite(length) || length <= 0 || !Number.isFinite(position) || position < 0) return;
         if (lastAudioPositionRef.current !== null && Math.abs(lastAudioPositionRef.current - position) < 0.5 && !finished) return;
         lastAudioPositionRef.current = position;
-        void queuePlaybackCheckpoint(activityFileId, {position_seconds:position,duration_seconds:length}, token).catch(() => {
+        void queuePlaybackCheckpoint(activityFileId, {media_kind:"audio",position_seconds:position,duration_seconds:length}, token).catch(() => {
             if (lastAudioPositionRef.current === position) lastAudioPositionRef.current = null;
         });
     }, [activityFileId, src]);
