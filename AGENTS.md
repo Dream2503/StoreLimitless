@@ -290,6 +290,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Phase Fourteen adds process-memory regression coverage for idempotent initialization, keyed-lock concurrency, independent lock keys, TTL expiry, volatile restart behavior, and cleanup shutdown. GitHub Actions now runs these backend unit tests plus frontend lint and production build on pushes and pull requests to `main`. Database integration, full upload/download orchestration, browser behavior, and native platform/device tests remain separate environment-dependent validation tasks.
+
+
 - **2026-12-07:** Dashboard bootstrap now returns Home plus its immediate active children instead of serializing every active descendant. Nested listings hydrate lazily by path while retaining the existing directory IDs, file `directory_id` foreign keys, and `/home/...` routes. IndexedDB records track whether each directory's own listing is loaded; parent-provided child counts remain available for skeletons, and deep links fetch only their required ancestor chain. Global search uses `/auth/search`; storage analysis loads the complete tree only when opened. Explicit soft/hard refresh still rebuilds the complete tree from PostgreSQL.
 
 
