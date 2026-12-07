@@ -252,6 +252,7 @@ The root `build.sh` is not a harmless compile shortcut:
 | Command | Current documented effect |
 |---|---|
 | `./build.sh` | Builds Linux/Windows LOCAL and CLOUD desktop executables, deploys the Vercel frontend, builds Android, and builds all five local release artifacts |
+| `./build.sh false` or `./build.sh all false` | Runs the complete `all` build, but sets `BUILD_PUBLISH=0`; all five artifacts stay local and no GitHub release is created or updated. The separate Vercel deployment still runs. |
 | `./build.sh frontend` | Deploys the Vercel frontend, builds Android, and replaces only the APK release asset |
 | `./build.sh backend` | Builds the four desktop executables, builds Android, and produces release artifacts without deploying Vercel |
 | `./build.sh android` | Builds Android and replaces only the APK release asset |
@@ -283,6 +284,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Root `build.sh` accepts a lowercase `false` argument. `./build.sh false` is a shorthand for the full `all` build with `BUILD_PUBLISH=0`; app artifacts are validated and retained locally without GitHub release creation or uploads. The separate Vercel deployment in `all` remains enabled.
+
 - **2026-12-07:** Clipboard composer title is a compact, single-line 40px input; the main text editor retains its larger multiline sizing.
 
 - **2026-12-07:** Dashboard progress resets remain optimistic and file/folder favorites use per-item serialized background queues. Rapid favorite toggles update the UI immediately, coalesce intermediate states, and persist the latest requested value without refreshing the directory tree. Failed final writes restore only the affected item. Folder-card action controls appear on hover or keyboard focus-visible, and do not stay open from mouse-click focus.
@@ -301,5 +304,3 @@ Required maintenance procedure:
 - **2026-12-05:** Optimize browser/Android PDF previews by virtualizing page DOM to a viewport window with binary-searched page geometry, retaining continuous scroll, direct page jumps and resume positions. Fetch the first 256 KiB PDF range in parallel with the PDF.js main module and worker, and cap touch-display canvas scale at 1.5 to reduce raster work. Keep PDF.js range validation and on-demand current/next-page preparation. Device and large-file rendering benchmarks pending.
 
 - **2026-12-05:** Account-synced file resume state covers video/audio time checkpoints, PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Restore after metadata and layout are ready; debounce progress, flush on viewer exit, serialize writes through the per-file checkpoint queue, and keep public previews history-free.
-
-- **2026-12-05:** Android/browser PDF previews read cached storage-part byte ranges directly from disk instead of loading an entire 10 MiB part for each small PDF request. PDF.js now prepares only the current page and its immediate successor, avoids fetching the complete PDF solely for background prefetch, and starts page rendering without an artificial 90 ms delay. Preserve range validation, cache LRU recency, page geometry, zoom and navigation. Device performance validation pending.

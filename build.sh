@@ -4,17 +4,46 @@
 # Public entry point:
 #   ./build.sh           Pull and build affected targets only
 #   ./build.sh all       Full desktop + Vercel frontend + Android release
+#   ./build.sh false     Same full build, but keep release artifacts local (no GitHub uploads)
+#   ./build.sh all false Same full build, but keep release artifacts local (no GitHub uploads)
 #   ./build.sh frontend  Vercel frontend only
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
-#   ./build.sh android    Android APK only; preserve all other release assets
-#   ./build.sh proxy      Deploy only the Cloudflare CDN Worker
+#   ./build.sh android   Android APK only; preserve all other release assets
+#   ./build.sh proxy     Deploy only the Cloudflare CDN Worker
 #
+# A trailing lowercase 'false' disables GitHub release creation and asset uploads.
 # All builders are kept under scripts/internal. Release publishing is performed
 # here so the selected mode controls exactly which GitHub assets are replaced.
 
 set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# Optional CLI publishing flag. A lone lowercase 'false' is shorthand for a
+# complete 'all' build; when supplied after a mode it keeps that mode's
+# artifacts local and skips GitHub release creation/uploads.
+PUBLISH_ARGUMENT=""
+if [[ "${1:-}" == "false" ]]; then
+    if [[ "$#" -ne 1 ]]; then
+        echo "Usage: ./build.sh false (or ./build.sh <mode> false)." >&2
+        exit 2
+    fi
+    set -- all
+    PUBLISH_ARGUMENT="false"
+elif [[ "$#" -eq 2 ]]; then
+    if [[ "$2" != "false" ]]; then
+        echo "The optional second argument must be lowercase false." >&2
+        exit 2
+    fi
+    set -- "$1"
+    PUBLISH_ARGUMENT="false"
+elif [[ "$#" -gt 2 ]]; then
+    echo "Usage: ./build.sh [mode] [false]." >&2
+    exit 2
+fi
+if [[ "$PUBLISH_ARGUMENT" == "false" ]]; then
+    export BUILD_PUBLISH=0
+fi
 
 # A Linux subreaper owns this invocation before any dependency preparation,
 # workers or uploaders start. Preserve the foreground terminal for sudo/CLI tools.
@@ -192,6 +221,14 @@ Usage:
   ./build.sh all
       Explicit full desktop + Android + website release.
 
+  ./build.sh false
+      Same complete build as 'all', but keep artifacts local and skip all
+      GitHub release creation and asset uploads.
+
+  ./build.sh all false
+      Same as 'all false'. A trailing lowercase 'false' can also follow
+      another supported mode, for example './build.sh backend false'.
+
   ./build.sh web
       Deploy only the Vercel website; do not rebuild or upload binaries.
 
@@ -217,7 +254,7 @@ Environment overrides:
   GITHUB_RELEASE_TAG=v0.1.0
   GITHUB_REPO=Dream2503/Store-Limitless
   BUILD_JOBS=4 (desktop PyInstaller workers; defaults to all four variants concurrently)
-  BUILD_PUBLISH=auto (publish to writable public or private repositories; 0 = local output, 1 = require publication)
+  BUILD_PUBLISH=auto (publish to writable repositories; 0 = local output, 1 = require publication; CLI 'false' sets 0)
   BUILD_PULL=0 (optional: skip git pull and use the current checkout)
 USAGE
 }
