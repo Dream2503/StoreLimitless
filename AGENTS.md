@@ -143,7 +143,7 @@ When investigating a feature, use repository-wide search to find all references 
 
 ### process-local state and job state
 
-- Inspect the process-local state client, serialization/deserialization code, key naming, expiration behavior, and every producer/consumer before changing cached or job data.
+- Inspect the process-local `MemoryManager`, serialization/deserialization code, key naming, expiration behavior, and every producer/consumer before changing cached or job data.
 - process-local state state may be transient. Do not make it the only copy of information required to recover durable files.
 - **File chunk references:** PostgreSQL keeps display metadata in `public.files` and the ordered `[message_reference, cdn_url_or_null]` pairs in the one-to-one `public.file_links` table. Never add chunk JSON back to `files`. Login, explicit refresh and listing queries read only `jsonb_array_length(file_links.links)` as `total_parts`; they must not fetch or deserialize the link arrays. Listing models remain unloaded and carry a part count; never overwrite links from an unloaded model. Individual content operations hydrate the selected file on demand, with owner/version-scoped process-local state keys and expiry. File metadata plus chunk-reference inserts/replacements must commit atomically; CDN URL refreshes update only `file_links`. Deleting a file cascades to its `file_links` row. The generic tree-record mapper accepts `total_parts` and legacy cached `links` values without hydrating source links. Normal startup skips schema DDL when direct pg_catalog row checks confirm the current schema. Do not use information_schema.columns or deparse defaults for the readiness probe; these may acquire application relation locks. Actual migrations retain bounded lock/statement waits. Desktop shutdown closes the PostgreSQL pool.
 - **Directory/file metadata cache policy:** User.get() and warm tree/directory reads remain cache-only. Explicit password login or GET /auth/tree?refresh=true rebuilds the account cache; additionally, after successful durable device-session authorization, a missing account cache is rebuilt through single-flight recovery so restarts do not require a login. GET /auth/directory?directory=...&refresh=true is reserved for a first-visit IndexedDB cache miss and rebuilds the account metadata cache from PostgreSQL before returning that directory. Never recover metadata for an unauthenticated request. Ordinary navigation, reload, and upload completion must not rebuild a warm cache.
@@ -230,7 +230,7 @@ Run `node --check backend/cloudflare/worker.mjs` and disposable routing checks b
 
 ### Python and shell checks
 
-The standalone Python test suite, live integration harness and interactive runner were removed at the user's request. Validate changes directly with the relevant non-publishing syntax, lint, compile and manual smoke checks before release. Use a disposable environment for manual checks involving uploads, account mutations or external providers. No automated release gate is provided.
+Focused Python unit tests live under `tests/` and can be run with `python -m unittest discover -s tests`. Also validate relevant non-publishing syntax, lint, compile and manual smoke checks before release. Use a disposable environment for manual checks involving uploads, account mutations or external providers. No automated GitHub Actions release gate is configured.
 
 Run focused checks for the files changed. Common syntax checks include:
 
