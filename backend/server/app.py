@@ -113,10 +113,10 @@ async def lifespan(application: FastAPI):
             "multiple worker processes cannot share in-memory state."
         )
 
-    await MemoryManager.initialize()
-    write_log("INFO", Database, "LIFECYCLE", "server",
-              "Process-local state manager initialized; transient state starts empty")
     try:
+        await MemoryManager.initialize()
+        write_log("INFO", Database, "LIFECYCLE", "server",
+                  "Process-local state manager initialized; transient state starts empty")
         await start_disk_scheduler()
         try:
             # DHT bootstrap happens on native threads while the server is idle.
