@@ -54,7 +54,7 @@ class Directory(StoreLimitlessModel):
                 if idempotency_key:
                     existing_request = connection.execute(
                         """
-                        SELECT id, path, public_slug, create_request_path
+                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
                         FROM public.directories
                         WHERE username = %s AND create_request_id = %s;
                         """,
@@ -66,6 +66,8 @@ class Directory(StoreLimitlessModel):
                         self.id = int(existing_request["id"])
                         self.path = Path(str(existing_request["path"]))
                         self.public_slug = str(existing_request["public_slug"])
+                        self.modified_at = existing_request["modified_at"]
+                        self.deleted_at = existing_request["deleted_at"]
                         connection.commit()
                         await MemoryManager.set(f"user:{self.username}:directories", self)
                         MemoryManager.mark_metadata_dirty(self.username)
@@ -87,7 +89,7 @@ class Directory(StoreLimitlessModel):
                 if idempotency_key:
                     existing_request = connection.execute(
                         """
-                        SELECT id, path, public_slug, create_request_path
+                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
                         FROM public.directories
                         WHERE username = %s AND create_request_id = %s
                         FOR UPDATE;
@@ -100,6 +102,8 @@ class Directory(StoreLimitlessModel):
                         self.id = int(existing_request["id"])
                         self.path = Path(str(existing_request["path"]))
                         self.public_slug = str(existing_request["public_slug"])
+                        self.modified_at = existing_request["modified_at"]
+                        self.deleted_at = existing_request["deleted_at"]
                         connection.commit()
                         await MemoryManager.set(f"user:{self.username}:directories", self)
                         MemoryManager.mark_metadata_dirty(self.username)
@@ -137,7 +141,7 @@ class Directory(StoreLimitlessModel):
                 if inserted is None and idempotency_key:
                     existing_request = connection.execute(
                         """
-                        SELECT id, path, public_slug, create_request_path
+                        SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
                         FROM public.directories
                         WHERE username = %s AND create_request_id = %s
                         FOR UPDATE;
