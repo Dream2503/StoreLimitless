@@ -568,6 +568,7 @@ export default function ClipboardPage() {
     }, [items, navigate]);
 
     const renderComposer = (inline = false) => (
+                    <form onSubmit={saveClip} className={"clipboard-composer overflow-hidden rounded-xl border " + (inline ? "m-3" : "mb-6")}>
                     <div className="clipboard-card-heading flex items-center justify-between gap-3 border-b px-4 py-3">
                         <div className="flex min-w-0 items-center gap-2">
                             <span className="material-symbols-outlined clipboard-accent" aria-hidden="true">{inline ? "edit" : "edit_note"}</span>
