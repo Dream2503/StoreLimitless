@@ -374,13 +374,11 @@ Android continues to use its native directory renderer.
 
 At a high level, startup then does the following:
 
-1. Initializes the storage/cache services and prepares the Discord client.
+1. Initializes the reusable on-disk chunk-cache bookkeeping and prepares the Discord client session.
 2. Creates the FastAPI server on port `8000`; its lifespan initializes the process-local Python state manager with empty transient state and starts the disk scheduler before requests are accepted.
-3. Reinitializes the disposable cached-part directory.
-
-5. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
-6. Starts the Discord client in a separate thread.
-7. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
+3. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
+4. Starts the Discord client in a separate thread.
+5. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
 
 The app's current startup sequence relies on Discord becoming ready before it announces that the services are available. A bad Discord token,
 inaccessible dump channel, missing permissions, or gateway startup failure can therefore prevent the startup sequence from reaching its ready state.
