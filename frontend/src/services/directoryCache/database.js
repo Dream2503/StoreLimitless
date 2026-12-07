@@ -81,20 +81,17 @@ export function transactionDone(transaction) {
     });
 }
 
-export function clearIndexedStoreForUser(store, userId) {
-    return new Promise((resolve, reject) => {
-        const request = store.index("by-user").openKeyCursor(IDBKeyRange.only(userId));
-        request.onsuccess = () => {
-            const cursor = request.result;
-            if (!cursor) {
-                resolve();
-                return;
-            }
-            store.delete(cursor.primaryKey);
-            cursor.continue();
-        };
-        request.onerror = () => reject(request.error || new Error("Could not clear account cache records."));
-    });
+export function clearIndexedStoreForUser(store, userId, onComplete = () => {}) {
+    const request = store.index("by-user").openKeyCursor(IDBKeyRange.only(userId));
+    request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+            onComplete();
+            return;
+        }
+        store.delete(cursor.primaryKey);
+        cursor.continue();
+    };
 }
 
 export function requestResult(request) {
