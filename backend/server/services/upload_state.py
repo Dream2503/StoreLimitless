@@ -141,7 +141,7 @@ async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> 
 
 
 def upload_chunk_progress_key(job_id: str) -> str:
-    """Build the MemoryManager hash for display-only bytes currently arriving in each chunk."""
+    """Build the process-memory mapping key for display-only bytes currently arriving in each chunk."""
 
     return f"upload:chunk-progress:{job_id}"
 
