@@ -382,7 +382,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         // A single authenticated recovery probe is shared by all eight lanes.
         // It verifies the existing job and committed ranges before any retransmission.
-        const recover = (process-local statecover = false, initialDelay = 0) => {
+        const recover = (rediscover = false, initialDelay = 0) => {
             if (recoveryPromise) return recoveryPromise;
             recoveryPromise = (async () => {
                 let delay = 1000;
@@ -397,7 +397,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         continue;
                     }
                     try {
-                        if (process-local statecover && Date.now() - lastDiscoveryAt >= MAX_RECOVERY_DELAY_MS) {
+                        if (rediscover && Date.now() - lastDiscoveryAt >= MAX_RECOVERY_DELAY_MS) {
                             lastDiscoveryAt = Date.now();
                             uploadApiUrl = await getDirectUploadApiUrl({force: true});
                         }
@@ -444,7 +444,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     } catch (error) {
                         checkActive();
                         if (error.fatal) throw error;
-                        process-local statecover = true;
+                        rediscover = true;
                         await waitForRetry(delay);
                         delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
                     }
