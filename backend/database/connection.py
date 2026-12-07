@@ -197,6 +197,8 @@ try:
                 directory_count INTEGER NOT NULL DEFAULT 0,
                 file_count INTEGER NOT NULL DEFAULT 0,
                 public_slug TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
+                create_request_id TEXT,
+                create_request_path TEXT,
                 username    TEXT        NOT NULL,
 
                 CONSTRAINT ck_directories_public_slug_format
@@ -334,6 +336,13 @@ try:
             ALTER TABLE directories ALTER COLUMN public_slug SET NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS uq_directories_public_slug
                 ON directories (public_slug);
+
+            ALTER TABLE public.directories
+                ADD COLUMN IF NOT EXISTS create_request_id TEXT,
+                ADD COLUMN IF NOT EXISTS create_request_path TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_directories_create_request_id
+                ON public.directories (username, create_request_id)
+                WHERE create_request_id IS NOT NULL;
 
             ALTER TABLE directories DROP CONSTRAINT IF EXISTS ck_directories_public_slug_format;
             ALTER TABLE directories ADD CONSTRAINT ck_directories_public_slug_format
