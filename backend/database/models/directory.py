@@ -21,6 +21,8 @@ class Directory(StoreLimitlessModel):
 
     id: int | None = None
     path: Path
+    directory_count: int = 0
+    file_count: int = 0
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     favorite: bool = False
@@ -68,6 +70,7 @@ class Directory(StoreLimitlessModel):
                 self.public_slug = str(inserted["public_slug"])
                 connection.commit()
                 await MemoryManager.set(f"user:{self.username}:directories", self)
+                MemoryManager.mark_metadata_dirty(self.username)
 
             except Exception as e:
                 connection.rollback()
@@ -158,6 +161,7 @@ class Directory(StoreLimitlessModel):
                 )
                 connection.commit()
                 await MemoryManager.set(f"user:{self.username}:directories", self)
+                MemoryManager.mark_metadata_dirty(self.username)
 
             except Exception as e:
                 connection.rollback()
@@ -222,6 +226,7 @@ class Directory(StoreLimitlessModel):
                     await MemoryManager.delete(f"user:{removed_file['username']}:files {removed_file['id']}", "File")
 
                 await MemoryManager.delete(f"user:{self.username}:directories {self.id}", "Directory")
+                MemoryManager.mark_metadata_dirty(self.username)
 
             except Exception as e:
                 connection.rollback()
