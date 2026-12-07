@@ -23,6 +23,8 @@ class Directory(StoreLimitlessModel):
     path: Path
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
+    favorite: bool = False
+    tags: list[str] = Field(default_factory=list)
     public_slug: str = ""
     username: str
 

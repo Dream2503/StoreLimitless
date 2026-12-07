@@ -18,9 +18,10 @@ router = APIRouter()
 
 _COLUMNS = """
     CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
-    f.favorite, COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
-        FROM jsonb_array_elements_text(f.tags) WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
-    f.last_opened,
+    COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
+    COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
+        FROM jsonb_array_elements_text(COALESCE(f.tags->'items', '[]'::jsonb))
+        WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
     CASE WHEN f.resume_state->>'kind' = 'video'
          THEN COALESCE((f.resume_state->>'position_seconds')::double precision, 0)
          ELSE 0 END AS position_seconds,
@@ -37,13 +38,13 @@ _FROM = """
 """
 _MODES = {
     "all": ("TRUE", "lower(f.name), f.id"),
-    "favorites": ("f.favorite IS TRUE", "lower(f.name), f.id"),
-    "recent": ("f.last_opened IS NOT NULL", "f.last_opened DESC, f.id DESC"),
-    "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' <> 'video' OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.last_opened DESC NULLS LAST, f.id DESC"),
+    "favorites": ("f.tags @> '{\"favorite\":true}'::jsonb", "lower(f.name), f.id"),
+    "recent": ("f.modified_at IS NOT NULL", "f.modified_at DESC, f.id DESC"),
+    "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' <> 'video' OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.modified_at DESC, f.id DESC"),
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
-    "tagged": ("jsonb_array_length(f.tags) > 0", "lower(f.name), f.id"),
+    "tagged": ("jsonb_array_length(COALESCE(f.tags->'items', '[]'::jsonb)) > 0", "lower(f.name), f.id"),
 }
 
 
@@ -194,30 +195,43 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         if owned is None:
             raise HTTPException(404, "File not found")
         if payload.favorite is not None:
-            connection.execute("UPDATE public.files SET favorite = %s WHERE username = %s AND id = %s", (payload.favorite, username, fid))
+            connection.execute(
+                """UPDATE public.files
+                   SET tags = CASE WHEN %s
+                       THEN jsonb_set(tags, '{favorite}', 'true'::jsonb, true)
+                       ELSE tags - 'favorite' END
+                   WHERE username = %s AND id = %s""",
+                (payload.favorite, username, fid),
+            )
         if tags is not None:
-            connection.execute("UPDATE public.files SET tags = %s::jsonb WHERE username = %s AND id = %s",
-                               (json.dumps(tags, ensure_ascii=False), username, fid))
-        if payload.opened:
-            connection.execute("UPDATE public.files SET last_opened = NOW() WHERE username = %s AND id = %s", (username, fid))
-        elif payload.clear_recent:
-            connection.execute("UPDATE public.files SET last_opened = NULL WHERE username = %s AND id = %s", (username, fid))
-        if payload.clear_activity:
-            connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb, last_opened = NULL WHERE username = %s AND id = %s", (username, fid))
-        elif payload.clear_playback:
-            connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s", (username, fid))
+            connection.execute(
+                """UPDATE public.files
+                   SET tags = jsonb_set(tags, '{items}', %s::jsonb, true)
+                   WHERE username = %s AND id = %s""",
+                (json.dumps(tags, ensure_ascii=False), username, fid),
+            )
+        # "opened" and "clear_recent" remain accepted for older clients, but
+        # there is intentionally no last_opened column or recent-activity table.
+        if payload.clear_activity or payload.clear_playback:
+            connection.execute(
+                "UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s",
+                (username, fid),
+            )
         if position is not None:
             if duration == 0:
-                connection.execute("UPDATE public.files SET resume_state = '{}'::jsonb, last_opened = NOW() WHERE username = %s AND id = %s", (username, fid))
+                connection.execute(
+                    "UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s",
+                    (username, fid),
+                )
             else:
                 video_state = {"kind": "video", "position_seconds": position, "duration_seconds": duration}
                 connection.execute(
-                    "UPDATE public.files SET resume_state = %s::jsonb, last_opened = NOW() WHERE username = %s AND id = %s",
+                    "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
                     (json.dumps(video_state, separators=(",", ":"), allow_nan=False), username, fid),
                 )
         if resume_state is not None:
             connection.execute(
-                "UPDATE public.files SET resume_state = %s::jsonb, last_opened = NOW() WHERE username = %s AND id = %s",
+                "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
                 (json.dumps(resume_state, separators=(",", ":"), allow_nan=False), username, fid),
             )
         result = connection.execute("SELECT " + _COLUMNS + _FROM + " AND f.id = %s", (username, fid)).fetchone()
@@ -232,7 +246,6 @@ async def update_activity(fid: int, payload: ActivityUpdate, user: User = Depend
         cached = await Redis.get(f"user:{user.username}:files {fid}", "File")
         cached.favorite = bool(result["favorite"])
         cached.tags = [part.strip() for part in str(result["tags"] or "").split(",") if part.strip()]
-        cached.last_opened = result["last_opened"]
         cached.resume_state = dict(result["resume_state"] or {})
         await Redis.set(f"user:{user.username}:files", cached)
     except KeyError:

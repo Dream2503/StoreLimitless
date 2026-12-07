@@ -382,6 +382,8 @@ class Redis:
                             path=Path(cast("str", record["path"])),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
+                            favorite=bool(record.get("favorite", False)),
+                            tags=list(record.get("tags") or []),
                             public_slug=str(record.get("public_slug") or ""),
                             username=cast("str", record["username"]),
                         )
@@ -402,7 +404,6 @@ class Redis:
                             description=record.get("description"),
                             favorite=bool(record.get("favorite", False)),
                             tags=list(record.get("tags") or []),
-                            last_opened=datetime.fromisoformat(cast("str", record["last_opened"])) if record.get("last_opened") else None,
                             resume_state=dict(record.get("resume_state") or {}),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
@@ -466,6 +467,8 @@ class Redis:
                 "path": str(record.get("path") or ""),
                 "modified_at": record.get("modified_at"),
                 "deleted_at": record.get("deleted_at"),
+                "favorite": bool(record.get("favorite", False)),
+                "tags": list(record.get("tags") or []),
                 "public_slug": str(record.get("public_slug") or ""),
                 "username": str(record.get("username") or username),
                 "is_deleted": bool(record.get("deleted_at")),
@@ -477,7 +480,7 @@ class Redis:
             record = loads(encoded)
             if not isinstance(record, dict) or record.get("name") == ".clipboard.json":
                 continue
-            if not all(field in record for field in ("favorite", "tags", "last_opened", "resume_state")):
+            if not all(field in record for field in ("favorite", "tags", "resume_state")):
                 stale_activity_cache = True
 
             links = record.get("links")
@@ -490,7 +493,6 @@ class Redis:
                 "description": record.get("description"),
                 "favorite": bool(record.get("favorite", False)),
                 "tags": list(record.get("tags") or []),
-                "last_opened": record.get("last_opened"),
                 "resume_state": dict(record.get("resume_state") or {}),
                 "modified_at": record.get("modified_at"),
                 "deleted_at": record.get("deleted_at"),
@@ -654,7 +656,10 @@ class Redis:
                         connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
                         directories: list[DirectoryDict] = connection.execute(
                             """
-                            SELECT id, path, modified_at, deleted_at, public_slug, username
+                            SELECT id, path, modified_at, deleted_at,
+                                   COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
+                                   COALESCE(tags->'items', '[]'::jsonb) AS tags,
+                                   public_slug, username
                             FROM directories
                             WHERE username = %s;
                             """,
@@ -669,9 +674,8 @@ class Redis:
                                    f.type,
                                    f.size,
                                    f.description,
-                                   f.favorite,
-                                   f.tags,
-                                   f.last_opened,
+                                   COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
+                                   COALESCE(f.tags->'items', '[]'::jsonb) AS tags,
                                    f.resume_state,
                                    f.modified_at,
                                    COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,
@@ -743,6 +747,8 @@ class Redis:
                         "path": str(value.path),
                         "modified_at": value.modified_at,
                         "deleted_at": value.deleted_at,
+                        "favorite": value.favorite,
+                        "tags": value.tags,
                         "public_slug": value.public_slug,
                         "username": value.username,
                     },
@@ -770,7 +776,6 @@ class Redis:
                         "description": value.description,
                         "favorite": value.favorite,
                         "tags": value.tags,
-                        "last_opened": value.last_opened,
                         "resume_state": value.resume_state,
                         "modified_at": value.modified_at,
                         "deleted_at": value.deleted_at,
