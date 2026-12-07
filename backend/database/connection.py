@@ -531,13 +531,17 @@ try:
             CREATE INDEX IF NOT EXISTS idx_files_favorite
                 ON public.files (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
-            CREATE INDEX IF NOT EXISTS idx_files_tags
-                ON public.files USING GIN ((tags->'tags'));
             CREATE INDEX IF NOT EXISTS idx_directories_favorite
                 ON public.directories (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
-            CREATE INDEX IF NOT EXISTS idx_directories_tags
-                ON public.directories USING GIN ((tags->'tags'));
+            -- Directory deletion checks use directory_id alone. The existing
+            -- (username, directory_id, name) lookup index cannot cover the FK.
+            CREATE INDEX IF NOT EXISTS idx_files_directory_id
+                ON public.files (directory_id);
+            -- Tag search currently uses substring matching over normalized JSON.
+            -- Avoid maintaining unused GIN indexes until a containment query uses them.
+            DROP INDEX IF EXISTS public.idx_files_tags;
+            DROP INDEX IF EXISTS public.idx_directories_tags;
             DROP INDEX IF EXISTS public.idx_files_last_opened;
         """)
         connection.commit()
