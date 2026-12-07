@@ -474,7 +474,7 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? record?.directory_id
             ?? folderRecords.find((folder) => normalizeDirectoryPath(folder.path) === currentDirectoryPath)?.id
             ?? readSessionDirectoryId(token, currentDirectoryPath);
-        const previous = readSessionDirectoryCounts(token, directoryId);
+        const previous = readSessionDirectoryCounts(token, directoryId, currentDirectoryPath);
         const directoryCount = Number(record?.directory_count ?? previous?.directory_count ?? 0);
         const fileCount = Number(record?.file_count ?? previous?.file_count ?? 0);
         return {

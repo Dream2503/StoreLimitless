@@ -5,7 +5,8 @@ import {
     writeCachedDirectoryTree,
 } from "../../services/directoryCache/cacheManager.js";
 
-const SESSION_COUNTS_PREFIX = "storelimitless:directory-counts:";
+const SESSION_COUNTS_PREFIX = "storelimitless:counts:";
+const LEGACY_SESSION_COUNTS_PREFIX = "storelimitless:directory-counts:";
 
 function accountKey(token) {
     const userId = getAccountId(token);
@@ -86,10 +87,20 @@ function writeSessionDirectoryId(token, path, directoryId) {
     }
 }
 
-export function readSessionDirectoryCounts(token, directoryId) {
+export function readSessionDirectoryCounts(token, directoryId, path = null) {
     if (!token || directoryId == null || typeof sessionStorage === "undefined") return null;
     try {
-        const raw = sessionStorage.getItem(sessionCountKey(token, directoryId));
+        let raw = sessionStorage.getItem(sessionCountKey(token, directoryId));
+        if (!raw && path) {
+            // Migrate the earlier path-keyed snapshot without delaying skeleton
+            // rendering or discarding the user's previous counts.
+            raw = sessionStorage.getItem(LEGACY_SESSION_COUNTS_PREFIX
+                + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(normalizePath(path)));
+            if (raw) {
+                const legacy = JSON.parse(raw);
+                writeSessionDirectoryCounts(token, directoryId, legacy, path);
+            }
+        }
         if (!raw) return null;
         const value = JSON.parse(raw);
         const directoryCount = Number(value?.directory_count);
@@ -133,11 +144,12 @@ export function clearSessionDirectoryCounts(token) {
     if (!token || typeof sessionStorage === "undefined") return;
     const accountPrefix = encodeURIComponent(accountKey(token));
     const prefix = SESSION_COUNTS_PREFIX + accountPrefix + ":";
+    const legacyPrefix = LEGACY_SESSION_COUNTS_PREFIX + accountPrefix + ":";
     const indexKey = sessionDirectoryIndexKey(token);
     try {
         for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
             const key = sessionStorage.key(index);
-            if (key?.startsWith(prefix) || key === indexKey) sessionStorage.removeItem(key);
+            if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey) sessionStorage.removeItem(key);
         }
     } catch {
         // Session storage is optional; cache cleanup must never block logout.
