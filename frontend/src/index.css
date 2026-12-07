@@ -1460,8 +1460,11 @@ html[data-theme="light"] .clipboard-page {
     white-space: pre; overflow-wrap: normal; word-break: normal; overflow-x: auto;
     -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
 }
-.clipboard-textarea::placeholder {color: var(--clipboard-subtle);}
-.clipboard-textarea:focus {
+.clipboard-title-input {
+    min-height: 0; height: 40px; white-space: normal; overflow: hidden;
+}
+.clipboard-textarea::placeholder, .clipboard-title-input::placeholder {color: var(--clipboard-subtle);}
+.clipboard-textarea:focus, .clipboard-title-input:focus {
     border-color: var(--clipboard-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--clipboard-accent) 15%, transparent);
 }
 .clipboard-image-draft {

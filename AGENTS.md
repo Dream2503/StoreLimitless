@@ -283,6 +283,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Clipboard composer title is a compact, single-line 40px input; the main text editor retains its larger multiline sizing.
+
 - **2026-12-07:** Dashboard progress resets remain optimistic and file/folder favorites use per-item serialized background queues. Rapid favorite toggles update the UI immediately, coalesce intermediate states, and persist the latest requested value without refreshing the directory tree. Failed final writes restore only the affected item. Folder-card action controls appear on hover or keyboard focus-visible, and do not stay open from mouse-click focus.
 - **2026-12-07:** Replace Android's SQLite Redis facade with `MemoryRedisClient`, a process-local in-memory implementation of the Redis-compatible string/hash/set/sorted-set, TTL, pipeline, lock, and ingestion-script operations used by the app. PostgreSQL remains authoritative for account/file metadata; missing Android metadata is rebuilt through the authenticated tree path after runtime restart. Upload progress, locks, and transfer-session state are volatile and are not restored when the embedded server stops. Android no longer migrates legacy `redis.sqlite3` state into the active runtime. Backend/Android build and device validation pending.
 
@@ -301,5 +303,3 @@ Required maintenance procedure:
 - **2026-12-05:** Account-synced file resume state covers video/audio time checkpoints, PDF page/zoom, PPTX slide/offset, DOCX scroll/zoom, text line/horizontal scroll, Markdown scroll and image zoom/pan. Restore after metadata and layout are ready; debounce progress, flush on viewer exit, serialize writes through the per-file checkpoint queue, and keep public previews history-free.
 
 - **2026-12-05:** Android/browser PDF previews read cached storage-part byte ranges directly from disk instead of loading an entire 10 MiB part for each small PDF request. PDF.js now prepares only the current page and its immediate successor, avoids fetching the complete PDF solely for background prefetch, and starts page rendering without an artificial 90 ms delay. Preserve range validation, cache LRU recency, page geometry, zoom and navigation. Device performance validation pending.
-
-- **2026-12-05:** Android external file handoff uses StoreLimitless-themed app selection and file-preparation dialogs that follow the saved light/dark appearance. Compatible apps show their installed icons; downloads show progress and retain cancellation cleanup. Android build/device validation pending.
