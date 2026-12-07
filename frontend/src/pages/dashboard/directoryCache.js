@@ -17,11 +17,11 @@ function accountKey(token) {
 }
 
 function normalizePath(value) {
-    let path = String(value ?? "").trim().replaceAll("\\\\", "/").replace(/\/{2,}/g, "/");
+    let path = String(value ?? "").trim().replaceAll("\\", "/").replace(/\/{2,}/g, "/");
     path = path.replace(/\/$/, "");
     if (!path || path === "/" || path === "home" || path === "/home") return "/home";
-    if (path.startsWith("home/")) return `/${path}`;
-    return path.startsWith("/") ? path : `/home/${path}`;
+    if (path.startsWith("home/")) return \`/\${path}\`;
+    return path.startsWith("/") ? path : \`/home/\${path}\`;
 }
 
 function database() {
