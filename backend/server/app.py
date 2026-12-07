@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from time import perf_counter
 from uuid import uuid4
 
@@ -97,21 +98,32 @@ class RequestFlowLoggingMiddleware:
             reset_log_context(context_token)
 
 
-@asynccontextmanager
-async def lifespan(application: FastAPI):
+def validate_single_process_backend() -> None:
+    """Reject deployment settings that would isolate process-local job state."""
+    configured_workers = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if configured_workers and configured_workers != "1":
+        raise RuntimeError(
+            "StoreLimitless requires WEB_CONCURRENCY=1; "
+            "multiple backend workers cannot share in-memory jobs, sessions, progress, or locks."
+        )
+
     from multiprocessing import current_process
 
+    if current_process().name != "MainProcess":
+        raise RuntimeError(
+            "StoreLimitless requires exactly one backend process; "
+            "spawned or forked worker processes cannot share process-local state."
+        )
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
     from core.ingestion.sources import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
     from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler
     from backend.server.services.upload_state import shutdown_upload_workers
 
-    # In-memory jobs, locks, sessions, and queues are process-local. Refuse
-    # Uvicorn's spawned worker processes rather than serving isolated state.
-    if current_process().name != "MainProcess":
-        raise RuntimeError(
-            "StoreLimitless requires exactly one backend worker; "
-            "multiple worker processes cannot share in-memory state."
-        )
+    # Validate standard hosting worker configuration before initializing transient state.
+    validate_single_process_backend()
 
     try:
         await MemoryManager.initialize()
