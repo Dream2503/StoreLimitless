@@ -126,6 +126,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     // shareable and makes browser back/forward restore the previous folder.
     const lastDashboardFolderRef = useRef("");
     const lastDashboardPathRef = useRef("/home");
+    const folderCreateRequestKeysRef = useRef(new Map());
     if (active) lastDashboardPathRef.current = location.pathname;
     const dashboardPath = lastDashboardPathRef.current;
     const currentFolder = useMemo(() => {
@@ -842,14 +843,26 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         }
 
         const directory = currentFolder || "/home";
+        const requestIdentity = `${directory}\0${cleanName}`;
+        let idempotencyKey = folderCreateRequestKeysRef.current.get(requestIdentity);
+        if (!idempotencyKey) {
+            idempotencyKey = crypto.randomUUID();
+            folderCreateRequestKeysRef.current.set(requestIdentity, idempotencyKey);
+        }
+
         const response = await fetch(`${API_URL}/auth/create-folder?directory=${encodeURIComponent(directory)}&name=${encodeURIComponent(cleanName)}`, {
-            method: "POST", headers: {Authorization: `Bearer ${token}`},
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${token}`,
+                "Idempotency-Key": idempotencyKey,
+            },
         });
 
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Failed to create folder.");
 
         await refreshDirectory(directory);
+        folderCreateRequestKeysRef.current.delete(requestIdentity);
         setShowFolderModal(false);
     };
 
