@@ -79,7 +79,7 @@ async def upload_operation_lock(key: str):
     # Retain the longer batch lease for the short metadata transaction, while
     # bounding acquisition independently of lease duration.
     lease = 300 if key.startswith("upload:batch-operation-lock:") else 60
-    lock = MemoryManager.client.lock(key, timeout=lease, blocking_timeout=3)
+    lock = MemoryManager.lock(key, timeout=lease, blocking_timeout=3)
     try:
         acquired = await lock.acquire()
     except (StateLockError, TimeoutError, AsyncTimeoutError):
@@ -134,7 +134,7 @@ def upload_activity_key(job_id: str) -> str:
 async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> None:
     """Record body activity without changing the lifetime of an active upload."""
 
-    await MemoryManager.client.set(
+    await MemoryManager.set_value(
         upload_activity_key(job_id),
         str(time() if timestamp is None else timestamp),
     )
@@ -206,10 +206,10 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
         "cancelled": False,
     }
     await MemoryManager.set_json(upload_job_key(job_id), metadata)
-    await MemoryManager.client.set_add(user_upload_jobs_key(username), job_id)
+    await MemoryManager.add_members(user_upload_jobs_key(username), job_id)
 
     if batch_id:
-        batch_lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+        batch_lock = MemoryManager.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
         async with batch_lock:
             batch = await get_upload_batch_metadata(batch_id)
 
@@ -263,7 +263,7 @@ async def list_user_upload_jobs(username: str) -> list[dict[str, object]]:
     """Return this user's upload jobs with current MemoryManager-backed progress values."""
 
     index_key: str = user_upload_jobs_key(username)
-    raw_job_ids: set[str] = await MemoryManager.client.set_members(index_key)
+    raw_job_ids: set[str] = await MemoryManager.get_members(index_key)
     jobs: list[dict[str, object]] = []
 
     for raw_job_id in raw_job_ids:
@@ -271,14 +271,14 @@ async def list_user_upload_jobs(username: str) -> list[dict[str, object]]:
         metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
 
         if metadata is None or metadata.get("username") != username:
-            await MemoryManager.client.set_remove(index_key, job_id)
+            await MemoryManager.remove_members(index_key, job_id)
             continue
 
         try:
             progress: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
         except KeyError:
-            await MemoryManager.client.set_remove(index_key, job_id)
+            await MemoryManager.remove_members(index_key, job_id)
             await MemoryManager.delete_key(upload_job_key(job_id))
             continue
 
@@ -387,7 +387,7 @@ async def record_written_range(job_id: str, start: int, end: int) -> int:
     """Merge a completed chunk range atomically in MemoryManager and return contiguous bytes."""
 
     session_key: str = upload_session_key(job_id)
-    lock: object = MemoryManager.client.lock(f"upload:lock:{job_id}", timeout=30, blocking_timeout=30)
+    lock: object = MemoryManager.lock(f"upload:lock:{job_id}", timeout=30, blocking_timeout=30)
 
     async with lock:
         state: object | None = await MemoryManager.get_json(session_key)
@@ -424,7 +424,7 @@ async def record_written_range(job_id: str, start: int, end: int) -> int:
         await MemoryManager.set_json(session_key, state)
         # Once this range is committed, the session range list becomes its source
         # of truth. Remove the temporary in-flight marker to keep MemoryManager state small.
-        await MemoryManager.client.hash_delete(upload_chunk_progress_key(job_id), str(start))
+        await MemoryManager.remove_fields(upload_chunk_progress_key(job_id), str(start))
         await touch_upload_activity(job_id, state["last_activity"] if isinstance(state.get("last_activity"), (int, float)) else None)
         return contiguous
 
@@ -478,7 +478,7 @@ async def register_upload_batch(batch_id: str, *, username: str, name: str, kind
         "instance": INSTANCE_ID,
     }
     await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
-    await MemoryManager.client.set_add(user_upload_batches_key(username), batch_id)
+    await MemoryManager.add_members(user_upload_batches_key(username), batch_id)
 
 
 async def get_upload_batch_metadata(batch_id: str) -> dict[str, object] | None:
@@ -500,7 +500,7 @@ async def update_upload_batch_item_progress(
 ) -> dict[str, object]:
     """Persist only the active item's changing progress, without rewriting the full batch metadata."""
 
-    lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    lock = MemoryManager.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
 
     async with lock:
         metadata = await get_upload_batch_metadata(batch_id)
@@ -530,14 +530,14 @@ async def update_upload_batch_item_progress(
             "progress": max(0.0, min(100.0, float(progress))),
             "message": str(message or "Uploading")[:300],
         }
-        await MemoryManager.client.hash_set(upload_batch_progress_key(batch_id), str(item_index), dumps(progress_state))
+        await MemoryManager.set_field(upload_batch_progress_key(batch_id), str(item_index), dumps(progress_state))
         return metadata
 
 
 async def update_upload_batch(batch_id: str, username: str, **updates: object) -> dict[str, object]:
     """Update owned batch metadata atomically, preserving files appended during progress updates."""
 
-    lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    lock = MemoryManager.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
     async with lock:
         metadata = await get_upload_batch_metadata(batch_id)
 
@@ -769,7 +769,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
     """List batch tasks with aggregate progress and the current child stage."""
 
     index_key = user_upload_batches_key(username)
-    raw_batch_ids: set[str] = await MemoryManager.client.set_members(index_key)
+    raw_batch_ids: set[str] = await MemoryManager.get_members(index_key)
     batches: list[dict[str, object]] = []
     positions = await queue_positions()
 
@@ -778,7 +778,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         metadata = await get_upload_batch_metadata(batch_id)
 
         if metadata is None or metadata.get("username") != username:
-            await MemoryManager.client.set_remove(index_key, batch_id)
+            await MemoryManager.remove_members(index_key, batch_id)
             continue
 
         # A previous backend cannot resume browser File handles or native
@@ -902,7 +902,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         if str(metadata.get("kind") or "") == "file" and 0 <= current_index < len(items):
             active_item = items[current_index]
             if active_item.get("status") not in {"completed", "error", "failed", "cancelled", "skipped"}:
-                raw_progress = await MemoryManager.client.hash_get(upload_batch_progress_key(batch_id), str(current_index))
+                raw_progress = await MemoryManager.get_field(upload_batch_progress_key(batch_id), str(current_index))
                 if raw_progress:
                     try:
                         progress_state: object = loads(raw_progress)
@@ -1037,7 +1037,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # chunks. The committed-range worker remains unchanged.
                 if str(metadata.get("kind") or "") == "file":
                     session_state = await MemoryManager.get_json(upload_session_key(current_job_id))
-                    raw_chunks = await MemoryManager.client.hash_get_all(upload_chunk_progress_key(current_job_id))
+                    raw_chunks = await MemoryManager.get_mapping(upload_chunk_progress_key(current_job_id))
                     if isinstance(session_state, dict):
                         total_received = 0
                         raw_ranges = session_state.get("ranges", [])
@@ -1448,7 +1448,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             ]
         browser_ready = False
         if metadata.get("kind") == "file" and current_job_id:
-            browser_ready = queue_position == 0 and bool(await MemoryManager.client.key_exists(upload_session_key(current_job_id)))
+            browser_ready = queue_position == 0 and bool(await MemoryManager.contains_key(upload_session_key(current_job_id)))
             if 0 <= current_index < len(items):
                 items[current_index] = dict(items[current_index], queue_position=queue_position)
         # This only changes the serialized view. The persisted status remains
@@ -1569,7 +1569,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
 
                 return
 
-        lock = MemoryManager.client.lock(f"upload:finalize-lock:{job_id}", timeout=60, blocking_timeout=60)
+        lock = MemoryManager.lock(f"upload:finalize-lock:{job_id}", timeout=60, blocking_timeout=60)
 
         async with lock:
             latest_metadata = await get_upload_job_metadata(job_id)
