@@ -301,36 +301,32 @@ async def _update_file_fields(file: File, *, name: str | None = None, directory_
     await file.update(include_links=False, refresh_metadata=refresh_metadata)
 
 
+def _rewrite_directory_tree_path_sync(username: str, directory_id: int, new_path: Path) -> None:
+    """Move or rename a directory subtree and adjust only its external parents atomically."""
+
+    with POOL.connection() as connection:
+        try:
+            connection.execute(
+                "SELECT public.storelimitless_move_directory_tree(%s, %s, %s);",
+                (username, directory_id, str(new_path)),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+
 async def _rewrite_directory_tree_path(user: User, directory: Directory, new_path: Path) -> None:
-    """Update a directory path and its descendant paths after rename or move."""
+    """Delegate the whole path rewrite and parent counter changes to one PostgreSQL transaction."""
 
-    old_path: Path = Path(directory.path)
-
-    if old_path == new_path:
+    if directory.id is None:
+        raise ValueError("Directory has no ID")
+    if Path(directory.path) == new_path:
         return
 
-    all_directories: list[Directory] = await Directory.get_all(user.username)
-    descendants: list[tuple[Directory, Path]] = []
-
-    for candidate in all_directories:
-        if candidate.id == directory.id or candidate.username != user.username:
-            continue
-
-        try:
-            relative_path: Path = Path(candidate.path).relative_to(old_path)
-
-        except ValueError:
-            continue
-
-        if relative_path != Path("."):
-            descendants.append((candidate, relative_path))
-
+    await to_thread(_rewrite_directory_tree_path_sync, user.username, directory.id, new_path)
     directory.path = new_path
-    await directory.update()
-
-    for child, relative_path in sorted(descendants, key=lambda entry: len(entry[1].parts), reverse=True):
-        child.path = new_path / relative_path
-        await child.update()
+    MemoryManager.mark_metadata_dirty(user.username)
 
 
 @router.patch("/file/{fid}/rename")
@@ -645,26 +641,10 @@ async def permanently_delete(fid: int, user: User = Depends(get_current_user)) -
 
 
 async def _permanently_delete_directory_tree(user: User, directory: Directory) -> None:
-    """Permanently delete all files and subdirectories regardless of their individual trash state."""
+    """Permanently delete the selected trashed directory and its full subtree atomically."""
 
     if directory.id is None:
         raise ValueError("Directory has no ID")
-
-    files: list[File] = [
-        *await File.get_all(user.username, directory_id=directory.id),
-        *await File.get_all(user.username, directory_id=directory.id, trash=True),
-    ]
-
-    for file in files:
-        await file.delete()
-
-    active_children: list[Directory] = await Directory.get_all(user.username, directory=directory.path)
-    trashed_children: list[Directory] = await Directory.get_all(user.username, directory=directory.path, trash=True)
-    children_by_id: dict[int, Directory] = {child.id: child for child in (*active_children, *trashed_children) if child.id is not None}
-
-    for child in children_by_id.values():
-        await _permanently_delete_directory_tree(user, child)
-
     await directory.delete()
 
 
