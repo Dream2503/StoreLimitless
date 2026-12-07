@@ -126,6 +126,10 @@ export default function useDashboardData(currentFolder, navigate) {
 
     /** Fetch the complete tree and account storage total in one API request. */
     const fetchFiles = useCallback((refreshFromPostgres = false, {hard = false, background = false} = {}) => {
+        // Show the previous sessionStorage-count skeleton immediately, even when
+        // an initial cache hydration/tree request is already in flight.
+        if (refreshFromPostgres) setLoadingFiles(true);
+
         // Share an in-flight request when React StrictMode re-runs the mount effect.
         // An explicit database refresh must run after an already-started cache read.
         const pendingFetch = fullFetchPromiseRef.current;
@@ -151,21 +155,12 @@ export default function useDashboardData(currentFolder, navigate) {
             if (!background || hard) setLoadingFiles(true);
             setPageError("");
 
-            if (hard) {
-                // Hard refresh bypasses and removes the persisted directory-content
-                // snapshot. Skeleton counts remain in sessionStorage.
-                await deleteDirectoryTreeCache(token);
-                setFiles([]);
-                setFolderRecords([]);
-                setDirectoryMetadata([]);
-                setStorageUsed(null);
-                setTreeLoaded(false);
-                setLoadedFolder(null);
-            }
-
             try {
-                // Ordinary loads read the backend process's in-memory metadata snapshot.
-                // Only the explicit toolbar action requests a PostgreSQL rebuild.
+                // Both explicit refresh controls bypass IndexedDB and request a fresh
+                // PostgreSQL-backed metadata rebuild. Keep the last React listing and
+                // IndexedDB snapshot intact until the replacement succeeds, so a
+                // failed refresh cannot destroy the last usable copy. Hard refresh
+                // therefore bypasses, rather than prematurely deleting, the cache.
                 const treeUrl = refreshFromPostgres
                     ? `${API_URL}/auth/tree?refresh=true`
                     : `${API_URL}/auth/tree`;
@@ -234,10 +229,12 @@ export default function useDashboardData(currentFolder, navigate) {
                 cacheAccountRef.current = token;
                 setLastSuccessfulFetchAt(fetchedAt);
 
+                // Refresh the count snapshot before React swaps the visible
+                // listing, so the next skeleton always has the latest known counts.
+                writeSessionDirectoryCountsFromRecords(token, normalizedMetadata);
                 setFiles(allFiles);
                 setFolderRecords(allDirectories);
                 setDirectoryMetadata(normalizedMetadata);
-                writeSessionDirectoryCountsFromRecords(token, normalizedMetadata);
                 if (Number.isFinite(storageTotal) && storageTotal >= 0) {
                     setStorageUsed(storageTotal);
                 }
@@ -465,6 +462,8 @@ export default function useDashboardData(currentFolder, navigate) {
     }), [folderRecords, files]);
 
     const currentDirectoryPath = normalizeDirectoryPath(currentFolder || HOME_PATH);
+    // Read sessionStorage synchronously so explicit refreshes can render from
+    // the last successful count snapshot without waiting for IndexedDB or SQL.
     const skeletonCounts = useMemo(() => {
         const record = directoryMetadata.find((directory) =>
             normalizeDirectoryPath(directory.path) === currentDirectoryPath
@@ -475,8 +474,11 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? folderRecords.find((folder) => normalizeDirectoryPath(folder.path) === currentDirectoryPath)?.id
             ?? readSessionDirectoryId(token, currentDirectoryPath);
         const previous = readSessionDirectoryCounts(token, directoryId, currentDirectoryPath);
-        const directoryCount = Number(record?.directory_count ?? previous?.directory_count ?? 0);
-        const fileCount = Number(record?.file_count ?? previous?.file_count ?? 0);
+        // The session snapshot is the explicit-refresh skeleton source. Prefer
+        // it over potentially stale React metadata, then fall back to metadata
+        // when this directory has never had a session snapshot.
+        const directoryCount = Number(previous?.directory_count ?? record?.directory_count ?? 0);
+        const fileCount = Number(previous?.file_count ?? record?.file_count ?? 0);
         return {
             directory_count: Number.isSafeInteger(directoryCount) && directoryCount >= 0 ? directoryCount : 0,
             file_count: Number.isSafeInteger(fileCount) && fileCount >= 0 ? fileCount : 0,
