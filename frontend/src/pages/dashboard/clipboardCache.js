@@ -1,58 +1,14 @@
 import {getDirectUploadApiUrl} from "../../api.js";
+import {openCacheDatabase, transactionDone, getAccountId, requestResult} from "../../services/directoryCache/database.js";
 import {endAuthSession, getToken} from "./utils.js";
 
-const DATABASE_NAME = "storelimitless-offline-cache";
-const DATABASE_VERSION = 2;
 const CLIPBOARD_STORE = "clipboard";
-const DIRECTORY_STORE = "directory-trees";
 const memoryFallback = new Map();
 const inFlightSyncs = new Map();
-let databasePromise = null;
 
-/** Decode the JWT subject so a refreshed login token reuses the same local cache. */
 function getAccountKey(token) {
-    try {
-        const encoded = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=");
-        const payload = JSON.parse(atob(padded));
-        if (typeof payload.sub === "string" && payload.sub) return `user:${payload.sub}`;
-    } catch {
-        // Fall back to a session-specific key for non-JWT test or custom tokens.
-    }
-    return `session:${token}`;
-}
-
-function openDatabase() {
-    if (databasePromise) return databasePromise;
-    databasePromise = new Promise((resolve, reject) => {
-        if (typeof indexedDB === "undefined") {
-            reject(new Error("Persistent browser storage is unavailable."));
-            return;
-        }
-
-        const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-        request.onupgradeneeded = () => {
-            const database = request.result;
-            if (!database.objectStoreNames.contains(CLIPBOARD_STORE)) {
-                database.createObjectStore(CLIPBOARD_STORE, {keyPath: "account"});
-            }
-            // Keep the shared database schema in sync with directoryCache.js.
-            if (!database.objectStoreNames.contains(DIRECTORY_STORE)) {
-                database.createObjectStore(DIRECTORY_STORE, {keyPath: "account"});
-            }
-        };
-        request.onsuccess = () => {
-            const database = request.result;
-            database.onversionchange = () => database.close();
-            resolve(database);
-        };
-        request.onerror = () => reject(request.error || new Error("Could not open local clipboard storage."));
-        request.onblocked = () => reject(new Error("Local clipboard storage is blocked by another app window."));
-    }).catch((error) => {
-        databasePromise = null;
-        throw error;
-    });
-    return databasePromise;
+    const userId = getAccountId(token);
+    return userId?.startsWith("session:") ? userId : `user:${userId}`;
 }
 
 /** Read the last fully synchronised clipboard snapshot from persistent local storage. */
@@ -60,17 +16,12 @@ export async function readClipboardCache(token) {
     if (!token) return null;
     const account = getAccountKey(token);
     try {
-        const database = await openDatabase();
-        return await new Promise((resolve, reject) => {
-            const transaction = database.transaction(CLIPBOARD_STORE, "readonly");
-            const request = transaction.objectStore(CLIPBOARD_STORE).get(account);
-            request.onsuccess = () => {
-                const items = request.result?.items;
-                resolve(Array.isArray(items) ? items : null);
-            };
-            request.onerror = () => reject(request.error || new Error("Could not read the local clipboard."));
-            transaction.onabort = () => reject(transaction.error || new Error("Local clipboard read was aborted."));
-        });
+        const database = await openCacheDatabase();
+        const transaction = database.transaction(CLIPBOARD_STORE, "readonly");
+        const done = transactionDone(transaction);
+        const record = await requestResult(transaction.objectStore(CLIPBOARD_STORE).get(account));
+        await done;
+        return Array.isArray(record?.items) ? record.items : null;
     } catch (error) {
         console.warn("StoreLimitless could not read its persistent clipboard cache:", error);
         return memoryFallback.get(account) ?? null;
@@ -85,23 +36,12 @@ export async function writeClipboardCache(token, items) {
     memoryFallback.set(account, snapshot);
 
     try {
-        const database = await openDatabase();
-        await new Promise((resolve, reject) => {
-            const transaction = database.transaction(CLIPBOARD_STORE, "readwrite");
-            transaction.objectStore(CLIPBOARD_STORE).put({
-                account,
-                items: snapshot,
-                updatedAt: Date.now(),
-            });
-            transaction.oncomplete = resolve;
-            transaction.onerror = () => reject(transaction.error || new Error("Could not save the local clipboard."));
-            transaction.onabort = () => reject(transaction.error || new Error("Local clipboard write was aborted."));
-        });
-
-        // Ask browsers to retain this local cache between sessions when supported.
-        if (navigator.storage?.persist) {
-            void navigator.storage.persist().catch(() => false);
-        }
+        const database = await openCacheDatabase();
+        const transaction = database.transaction(CLIPBOARD_STORE, "readwrite");
+        const done = transactionDone(transaction);
+        transaction.objectStore(CLIPBOARD_STORE).put({account, items: snapshot, updatedAt: Date.now()});
+        await done;
+        if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false);
         return true;
     } catch (error) {
         console.warn("StoreLimitless could not persist its clipboard cache:", error);
