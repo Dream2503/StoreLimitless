@@ -656,17 +656,37 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 }
 
                 if (!folderPaths.size) return;
-                const treeResponse = await fetch(`${API_URL}/auth/tree`, {headers: {Authorization: `Bearer ${token}`}});
-                if (!treeResponse.ok) throw new Error(`Could not load existing folders (${treeResponse.status})`);
-                const tree = await treeResponse.json();
-                const existingPaths = new Set((tree.directories || [])
-                    .filter((folder) => !folder.is_deleted)
-                    .map((folder) => String(folder.path || "").replace(/\\/g, "/").replace(/\/$/, "")));
-                const orderedFolderPaths = Array.from(folderPaths).sort((a, b) => a.split("/").length - b.split("/").length);
+                const normalizePath = (value) => {
+                    let path = String(value || "/home").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/$/, "");
+                    if (!path || path === "/" || path === "home") return "/home";
+                    return path.startsWith("/") ? path : `/home/${path}`;
+                };
+                const existingPaths = new Set(["/home"]);
+                const checkedParents = new Set();
+                const orderedFolderPaths = Array.from(folderPaths)
+                    .map(normalizePath)
+                    .sort((a, b) => a.split("/").length - b.split("/").length);
 
                 for (const folderPath of orderedFolderPaths) {
+                    const parentPath = folderPath.slice(0, folderPath.lastIndexOf("/")) || "/home";
+                    if (!checkedParents.has(parentPath)) {
+                        const params = new URLSearchParams({directory: parentPath});
+                        const listingResponse = await fetch(`${API_URL}/auth/directory?${params.toString()}`, {
+                            headers: {Authorization: `Bearer ${token}`}, cache: "no-store",
+                        });
+                        if (!listingResponse.ok) {
+                            throw new Error(`Could not inspect folder ${parentPath} (${listingResponse.status})`);
+                        }
+                        const listing = await listingResponse.json();
+                        const childDirectories = Array.isArray(listing) ? listing[0] : listing?.directories ?? listing?.folders;
+                        if (!Array.isArray(childDirectories)) throw new Error("The server returned an unexpected folder listing.");
+                        for (const child of childDirectories) {
+                            if (!child?.is_deleted && child?.path) existingPaths.add(normalizePath(child.path));
+                        }
+                        checkedParents.add(parentPath);
+                    }
+
                     if (existingPaths.has(folderPath)) continue;
-                    const parentPath = folderPath.slice(0, folderPath.lastIndexOf("/")) || "/";
                     const folderName = folderPath.slice(folderPath.lastIndexOf("/") + 1);
                     const params = new URLSearchParams({directory: parentPath, name: folderName});
                     const folderResponse = await fetch(`${API_URL}/auth/create-folder?${params.toString()}`, {
@@ -683,6 +703,9 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         throw new Error(errorMessage);
                     }
                     existingPaths.add(folderPath);
+                    // A newly created directory is empty, so its own child listing
+                    // is already known without fetching any unrelated descendants.
+                    checkedParents.add(folderPath);
                 }
             };
 
