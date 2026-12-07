@@ -290,6 +290,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Dashboard bootstrap now returns Home plus its immediate active children instead of serializing every active descendant. Nested listings hydrate lazily by path while retaining the existing directory IDs, file `directory_id` foreign keys, and `/home/...` routes. IndexedDB records track whether each directory's own listing is loaded; parent-provided child counts remain available for skeletons, and deep links fetch only their required ancestor chain. Explicit soft/hard refresh still rebuilds the complete tree from PostgreSQL.
+
+
 - **2026-12-07:** Dashboard soft and hard refresh both render from the last sessionStorage directory-count snapshot and request the authenticated PostgreSQL-backed `/auth/tree?refresh=true` rebuild. They do not read IndexedDB as the refreshed result or issue count-only queries. Successful responses replace account-scoped IndexedDB records, update sessionStorage counts, and then replace React state; the old IndexedDB listing is retained until a successful replacement so failed refreshes do not erase the last usable cache.
 
 
