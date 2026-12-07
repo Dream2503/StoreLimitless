@@ -1,20 +1,21 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
+import {
+    deleteDirectoryTreeCache,
+    readDirectoryTreeCache,
+    readSessionDirectoryCounts,
+    writeDirectoryTreeCache,
+    writeSessionDirectoryCounts,
+    writeSessionDirectoryCountsFromRecords,
+} from "../directoryCache.js";
 
 const HOME_PATH = "/home";
 
-// Keep one tree snapshot per authenticated account in JavaScript memory.
-// The Map is indexed by the session token; a browser reload clears every entry.
-const inMemoryTreeCache = new Map();
-
-function readTreeCache(token) {
-    return token ? inMemoryTreeCache.get(token) ?? null : null;
-}
-
+// The durable directory snapshot lives in IndexedDB; React state remains the
+// active in-memory view for fast client-side navigation.
 export function clearDashboardTreeCache(token) {
-    if (!token) inMemoryTreeCache.clear();
-    else inMemoryTreeCache.delete(token);
+    if (token) void deleteDirectoryTreeCache(token);
 }
 
 function normalizeDirectoryPath(value) {
@@ -74,20 +75,18 @@ async function getJSON(url, token) {
  * browser reload, or an explicit refresh; changing folders only filters cache.
  */
 export default function useDashboardData(currentFolder, navigate) {
-    const initialToken = getToken();
-    const initialCache = readTreeCache(initialToken);
-    const [files, setFiles] = useState(() => initialCache?.files ?? []);
-    const [folderRecords, setFolderRecords] = useState(() => initialCache?.folders ?? []);
-    const [storageUsed, setStorageUsed] = useState(() => initialCache?.storageUsed ?? null);
-    const [treeLoaded, setTreeLoaded] = useState(Boolean(initialCache));
-    const [loadingFiles, setLoadingFiles] = useState(!initialCache);
-    const [loadedFolder, setLoadedFolder] = useState(() => initialCache ? (currentFolder || "") : null);
+    const [files, setFiles] = useState([]);
+    const [folderRecords, setFolderRecords] = useState([]);
+    const [directoryMetadata, setDirectoryMetadata] = useState([]);
+    const [storageUsed, setStorageUsed] = useState(null);
+    const [treeLoaded, setTreeLoaded] = useState(false);
+    const [loadingFiles, setLoadingFiles] = useState(true);
+    const [loadedFolder, setLoadedFolder] = useState(null);
     const [pageError, setPageError] = useState("");
     const currentFolderRef = useRef(currentFolder);
     const navigateRef = useRef(navigate);
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
-    const hadCacheAtMountRef = useRef(Boolean(initialCache));
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
 
@@ -120,13 +119,13 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /** Fetch the complete tree and account storage total in one API request. */
-    const fetchFiles = useCallback((refreshFromPostgres = false) => {
+    const fetchFiles = useCallback((refreshFromPostgres = false, {hard = false, background = false} = {}) => {
         // Share an in-flight request when React StrictMode re-runs the mount effect.
         // An explicit database refresh must run after an already-started cache read.
         const pendingFetch = fullFetchPromiseRef.current;
         if (pendingFetch) {
-            if (!refreshFromPostgres || pendingFetch.refreshFromPostgres) return pendingFetch;
-            return pendingFetch.catch(() => {}).then(() => fetchFiles(true));
+            if ((!refreshFromPostgres && !hard) || (pendingFetch.refreshFromPostgres && (!hard || pendingFetch.hard))) return pendingFetch;
+            return pendingFetch.catch(() => {}).then(() => fetchFiles(refreshFromPostgres, {hard, background}));
         }
 
         const requestVersion = ++treeVersionRef.current;
@@ -143,15 +142,16 @@ export default function useDashboardData(currentFolder, navigate) {
                 return;
             }
 
-            setLoadingFiles(true);
+            if (!background || hard || !treeLoaded) setLoadingFiles(true);
             setPageError("");
 
-            if (refreshFromPostgres) {
-                // The explicit toolbar action is the only dashboard operation
-                // that invalidates this browser's account-scoped tree snapshot.
-                clearDashboardTreeCache(token);
+            if (hard) {
+                // Hard refresh bypasses and removes the persisted directory-content
+                // snapshot. Skeleton counts remain in sessionStorage.
+                await deleteDirectoryTreeCache(token);
                 setFiles([]);
                 setFolderRecords([]);
+                setDirectoryMetadata([]);
                 setStorageUsed(null);
                 setTreeLoaded(false);
                 setLoadedFolder(null);
@@ -209,8 +209,13 @@ export default function useDashboardData(currentFolder, navigate) {
                 const storageTotal = Number(treeData?.storage_used_bytes);
                 if (requestVersion !== treeVersionRef.current) return;
 
+                const normalizedMetadata = directoryData
+                    .filter((folder) => folder && typeof folder.path === "string")
+                    .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path)}));
                 setFiles(allFiles);
                 setFolderRecords(allDirectories);
+                setDirectoryMetadata(normalizedMetadata);
+                writeSessionDirectoryCountsFromRecords(token, normalizedMetadata);
                 if (Number.isFinite(storageTotal) && storageTotal >= 0) {
                     setStorageUsed(storageTotal);
                 }
@@ -232,6 +237,7 @@ export default function useDashboardData(currentFolder, navigate) {
         })();
 
         request.refreshFromPostgres = refreshFromPostgres;
+        request.hard = hard;
         fullFetchPromiseRef.current = request;
         const clearRequest = () => {
             if (fullFetchPromiseRef.current === request) fullFetchPromiseRef.current = null;
@@ -285,8 +291,18 @@ export default function useDashboardData(currentFolder, navigate) {
                 is_deleted: false,
             }));
 
+        const refreshedCounts = {
+            directory_count: freshFolders.length,
+            file_count: freshFiles.length,
+        };
         setFolderRecords((current) => [...current.filter((folder) => folder.is_deleted || parentDirectoryPath(folder.path) !== path), ...freshFolders,]);
         setFiles((current) => [...current.filter((file) => file.is_deleted || (file.directory || "") !== displayPath), ...freshFiles,]);
+        setDirectoryMetadata((current) => current.map((directory) =>
+            normalizeDirectoryPath(directory.path) === path
+                ? {...directory, ...refreshedCounts}
+                : directory
+        ));
+        writeSessionDirectoryCounts(token, path, refreshedCounts);
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
@@ -296,18 +312,51 @@ export default function useDashboardData(currentFolder, navigate) {
         setLoadedFolder(currentFolder || "");
     }, [currentFolder]);
 
+    // Hydrate the account-scoped IndexedDB snapshot before making a network
+    // request. Cached navigation is immediate; the ordinary tree endpoint then
+    // reconciles it with the backend's current process-local metadata.
     useEffect(() => {
-        if (!hadCacheAtMountRef.current) void fetchFiles();
+        let cancelled = false;
+        const token = getToken();
+        if (!token) {
+            void fetchFiles();
+            return () => { cancelled = true; };
+        }
+
+        readDirectoryTreeCache(token).then((snapshot) => {
+            if (cancelled || getToken() !== token) return;
+            if (snapshot && Array.isArray(snapshot.files) && Array.isArray(snapshot.folders)) {
+                setFiles(snapshot.files);
+                setFolderRecords(snapshot.folders);
+                setDirectoryMetadata(Array.isArray(snapshot.directoryMetadata) ? snapshot.directoryMetadata : []);
+                setStorageUsed(snapshot.storageUsed ?? null);
+                setTreeLoaded(true);
+                setLoadedFolder(currentFolderRef.current || "");
+                setLoadingFiles(false);
+            }
+            void fetchFiles(false, {background: Boolean(snapshot)});
+        }).catch((error) => {
+            if (cancelled) return;
+            console.warn("Could not hydrate the local directory cache:", error);
+            void fetchFiles();
+        });
+
+        return () => { cancelled = true; };
     }, [fetchFiles]);
 
-    // Keep each account's latest successful tree in memory across SPA route
-    // unmounts. This is intentionally not browser storage, so F5 starts fresh.
+    // Persist the latest successful tree and all known immediate-child counts.
+    // This effect also captures optimistic React updates after local mutations.
     useEffect(() => {
         const token = getToken();
-        if (treeLoaded && token) {
-            inMemoryTreeCache.set(token, {files, folders: folderRecords, storageUsed});
-        }
-    }, [files, folderRecords, storageUsed, treeLoaded]);
+        if (!treeLoaded || !token) return;
+        writeSessionDirectoryCountsFromRecords(token, directoryMetadata);
+        void writeDirectoryTreeCache(token, {
+            files,
+            folders: folderRecords,
+            directoryMetadata,
+            storageUsed,
+        });
+    }, [files, folderRecords, directoryMetadata, storageUsed, treeLoaded]);
 
     // Derive each folder's apparent size from unique file records in that
     // subtree. The same file can be present in overlapping cached directory
@@ -337,12 +386,28 @@ export default function useDashboardData(currentFolder, navigate) {
         return {...folder, total_size_bytes: totalSize};
     }), [folderRecords, files]);
 
+    const currentDirectoryPath = normalizeDirectoryPath(currentFolder || HOME_PATH);
+    const skeletonCounts = useMemo(() => {
+        const record = directoryMetadata.find((directory) =>
+            normalizeDirectoryPath(directory.path) === currentDirectoryPath
+        );
+        const previous = readSessionDirectoryCounts(getToken(), currentDirectoryPath);
+        const directoryCount = Number(record?.directory_count ?? previous?.directory_count ?? 0);
+        const fileCount = Number(record?.file_count ?? previous?.file_count ?? 0);
+        return {
+            directory_count: Number.isSafeInteger(directoryCount) && directoryCount >= 0 ? directoryCount : 0,
+            file_count: Number.isSafeInteger(fileCount) && fileCount >= 0 ? fileCount : 0,
+            known: Boolean(record || previous),
+        };
+    }, [directoryMetadata, currentDirectoryPath]);
+
     return {
         files,
         setFiles,
         folders,
         setFolders: setFolderRecords,
         storageUsed,
+        skeletonCounts,
         loadingFiles,
         loadedFolder,
         pageError,
