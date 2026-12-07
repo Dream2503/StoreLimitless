@@ -401,51 +401,137 @@ try:
             connection.execute("SELECT pg_advisory_xact_lock(1968347105)")
             if not connection.execute(session_agent_ready).fetchone()["ready"]:
                 connection.execute("ALTER TABLE public.device_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''")
-        # Consolidate per-user library activity into the owning files row.
-        # Backfill first and drop the legacy table in the same transaction.
+        # Consolidate activity into file/directory metadata. The tags JSONB object
+        # stores custom labels in "items" and represents favorites only when
+        # the optional "favorite" key is true. No separate activity/recent table
+        # or last-opened timestamp is required.
         connection.execute("SELECT pg_advisory_xact_lock(1968347108)")
         connection.execute("SET LOCAL statement_timeout = '120s'")
         connection.execute("""
             ALTER TABLE public.files
-                ADD COLUMN IF NOT EXISTS favorite BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb,
-                ADD COLUMN IF NOT EXISTS last_opened TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"items":[]}'::jsonb,
                 ADD COLUMN IF NOT EXISTS resume_state JSONB NOT NULL DEFAULT '{}'::jsonb;
-            DO $tags_constraint$
+            ALTER TABLE public.directories
+                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"items":[]}'::jsonb;
+
+            -- Databases from the intermediate array-based migration are upgraded
+            -- in place before the object-shape constraint is validated.
+            UPDATE public.files
+            SET tags = CASE
+                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('items', tags)
+                WHEN jsonb_typeof(tags) = 'object' THEN tags
+                ELSE '{"items":[]}'::jsonb
+            END
+            WHERE jsonb_typeof(tags) IS DISTINCT FROM 'object';
+
+            UPDATE public.directories
+            SET tags = CASE
+                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('items', tags)
+                WHEN jsonb_typeof(tags) = 'object' THEN tags
+                ELSE '{"items":[]}'::jsonb
+            END
+            WHERE jsonb_typeof(tags) IS DISTINCT FROM 'object';
+
+            -- Fold an intermediate favorite BOOLEAN column into the same JSONB
+            -- object, then remove redundant scalar activity columns.
+            DO $legacy_file_columns$
             BEGIN
-                IF NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_constraint
-                    WHERE conrelid = 'public.files'::regclass AND conname = 'ck_files_tags_array'
+                IF EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_attribute
+                    WHERE attrelid = 'public.files'::regclass
+                      AND attname = 'favorite' AND attnum > 0 AND NOT attisdropped
                 ) THEN
-                    ALTER TABLE public.files ADD CONSTRAINT ck_files_tags_array
-                        CHECK (jsonb_typeof(tags) = 'array') NOT VALID;
+                    EXECUTE $sql$
+                        UPDATE public.files
+                        SET tags = CASE WHEN favorite IS TRUE
+                            THEN jsonb_set(tags, '{favorite}', 'true'::jsonb, true)
+                            ELSE tags - 'favorite' END
+                    $sql$;
+                    ALTER TABLE public.files DROP COLUMN favorite;
+                END IF;
+                ALTER TABLE public.files DROP COLUMN IF EXISTS last_opened;
+                ALTER TABLE public.files DROP COLUMN IF EXISTS position_seconds;
+                ALTER TABLE public.files DROP COLUMN IF EXISTS duration_seconds;
+                ALTER TABLE public.files DROP COLUMN IF EXISTS playback_updated;
+            END;
+            $legacy_file_columns$;
+
+            -- Old file_activity rows are the source of truth for the activity
+            -- being migrated. Preserve existing custom tags where the legacy
+            -- row has no tags; preserve existing resume state when no newer
+            -- video checkpoint or legacy resume payload is available.
+            DO $activity_migration$
+            BEGIN
+                IF to_regclass('public.file_activity') IS NOT NULL THEN
+                    UPDATE public.files AS f
+                    SET tags =
+                        jsonb_build_object(
+                            'items',
+                            CASE
+                                WHEN COALESCE(fa.tags, '') <> '' THEN COALESCE((
+                                    SELECT jsonb_agg(to_jsonb(trim(tag)) ORDER BY ordinal)
+                                    FROM regexp_split_to_table(fa.tags, ',') WITH ORDINALITY AS split(tag, ordinal)
+                                    WHERE trim(tag) <> ''
+                                ), '[]'::jsonb)
+                                ELSE COALESCE(f.tags->'items', '[]'::jsonb)
+                            END
+                        ) ||
+                        CASE
+                            WHEN fa.favorite IS TRUE OR COALESCE((f.tags->>'favorite')::boolean, FALSE)
+                                THEN '{"favorite":true}'::jsonb
+                            ELSE '{}'::jsonb
+                        END,
+                        resume_state = CASE
+                            WHEN fa.position_seconds > 0 AND fa.duration_seconds > 0 THEN
+                                jsonb_build_object(
+                                    'kind', 'video',
+                                    'position_seconds', fa.position_seconds,
+                                    'duration_seconds', fa.duration_seconds
+                                )
+                            WHEN fa.resume_state IS NOT NULL AND fa.resume_state <> '{}'::jsonb
+                                THEN fa.resume_state
+                            ELSE COALESCE(f.resume_state, '{}'::jsonb)
+                        END
+                    FROM public.file_activity AS fa
+                    WHERE fa.file_id = f.id AND fa.username = f.username;
+
+                    -- The dependency audit found no external FKs, policies,
+                    -- triggers, or views referencing this table.
+                    DROP TABLE public.file_activity;
                 END IF;
             END;
-            $tags_constraint$;
-            ALTER TABLE public.files VALIDATE CONSTRAINT ck_files_tags_array;
-        """)
-        if connection.execute("SELECT to_regclass('public.file_activity') IS NOT NULL AS ready").fetchone()["ready"]:
-            connection.execute("""
-                UPDATE public.files AS f
-                SET favorite = fa.favorite,
-                    tags = COALESCE((
-                        SELECT jsonb_agg(to_jsonb(trim(tag)) ORDER BY ordinal)
-                        FROM regexp_split_to_table(COALESCE(fa.tags, ''), ',') WITH ORDINALITY AS split(tag, ordinal)
-                        WHERE trim(tag) <> ''
-                    ), '[]'::jsonb),
-                    last_opened = fa.last_opened,
-                    resume_state = CASE
-                        WHEN fa.position_seconds > 0 AND fa.duration_seconds > 0 THEN
-                            jsonb_build_object('kind', 'video', 'position_seconds', fa.position_seconds, 'duration_seconds', fa.duration_seconds)
-                        ELSE COALESCE(fa.resume_state, '{}'::jsonb)
-                    END
-                FROM public.file_activity AS fa
-                WHERE fa.file_id = f.id AND fa.username = f.username;
-            """)
-            connection.execute("DROP TABLE public.file_activity")
-        connection.execute("""
-            CREATE INDEX IF NOT EXISTS idx_files_favorite ON public.files (username, modified_at DESC) WHERE favorite IS TRUE;
-            CREATE INDEX IF NOT EXISTS idx_files_last_opened ON public.files (username, last_opened DESC) WHERE last_opened IS NOT NULL;
+            $activity_migration$;
+
+            ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_array;
+            ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_object;
+            ALTER TABLE public.files ADD CONSTRAINT ck_files_tags_object
+                CHECK (
+                    jsonb_typeof(tags) = 'object'
+                    AND jsonb_typeof(COALESCE(tags->'items', '[]'::jsonb)) = 'array'
+                    AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
+                ) NOT VALID;
+            ALTER TABLE public.files VALIDATE CONSTRAINT ck_files_tags_object;
+
+            ALTER TABLE public.directories DROP CONSTRAINT IF EXISTS ck_directories_tags_object;
+            ALTER TABLE public.directories ADD CONSTRAINT ck_directories_tags_object
+                CHECK (
+                    jsonb_typeof(tags) = 'object'
+                    AND jsonb_typeof(COALESCE(tags->'items', '[]'::jsonb)) = 'array'
+                    AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
+                ) NOT VALID;
+            ALTER TABLE public.directories VALIDATE CONSTRAINT ck_directories_tags_object;
+
+            CREATE INDEX IF NOT EXISTS idx_files_favorite
+                ON public.files (username, modified_at DESC)
+                WHERE tags @> '{"favorite":true}'::jsonb;
+            CREATE INDEX IF NOT EXISTS idx_files_tags_items
+                ON public.files USING GIN ((tags->'items'));
+            CREATE INDEX IF NOT EXISTS idx_directories_favorite
+                ON public.directories (username, modified_at DESC)
+                WHERE tags @> '{"favorite":true}'::jsonb;
+            CREATE INDEX IF NOT EXISTS idx_directories_tags_items
+                ON public.directories USING GIN ((tags->'items'));
+            DROP INDEX IF EXISTS public.idx_files_last_opened;
         """)
         connection.commit()
 

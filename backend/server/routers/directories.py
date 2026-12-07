@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import aclosing
+from asyncio import to_thread
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
@@ -15,6 +16,7 @@ import pydantic
 from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
+from backend.database.connection import POOL
 from backend.database.redis_server import Redis
 from backend.server.jwt_handler import OAuth2_scheme, get_authenticated_cached_user, get_current_user, get_current_username
 from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
@@ -53,6 +55,10 @@ _ZIP_LIST_LIMIT = (
     if int(pydantic.VERSION.split(".", 1)[0]) >= 2
     else {"max_items": 500}
 )
+
+
+class DirectoryActivityUpdate(BaseModel):
+    favorite: bool
 
 
 class ZipDownloadRequest(BaseModel):
@@ -169,6 +175,42 @@ async def get_directory(directory: str, user: User = Depends(get_current_user)) 
         [item.model_dump(mode="json") for item in directories],
         [_file_record(file) for file in files],
     ])
+
+
+def _set_directory_favorite(username: str, did: int, favorite: bool):
+    with POOL.connection() as connection:
+        row = connection.execute(
+            """
+            UPDATE public.directories
+            SET tags = CASE WHEN %s
+                THEN jsonb_set(tags, '{favorite}', 'true'::jsonb, true)
+                ELSE tags - 'favorite' END
+            WHERE id = %s AND username = %s
+            RETURNING COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
+                      COALESCE(tags->'items', '[]'::jsonb) AS tags
+            """,
+            (favorite, did, username),
+        ).fetchone()
+        connection.commit()
+        return row
+
+
+@router.patch("/directory/{did}/activity")
+async def update_directory_activity(
+    did: int,
+    payload: DirectoryActivityUpdate,
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Folder not found")
+    row = await to_thread(_set_directory_favorite, user.username, did, payload.favorite)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Folder not found")
+    directory.favorite = bool(row["favorite"])
+    directory.tags = list(row["tags"] or [])
+    await Redis.set(f"user:{user.username}:directories", directory)
+    return {"id": did, "favorite": directory.favorite, "tags": directory.tags}
 
 
 @router.get("/trash")
