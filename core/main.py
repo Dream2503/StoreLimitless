@@ -525,11 +525,6 @@ async def main() -> None:
 
             discord_thread.join(timeout=3)
 
-        try:
-            await wait_for(MemoryManager.close(), timeout=2)
-        except Exception:
-            pass
-
         # Release idle PostgreSQL sessions before exit/re-exec. Checked-out
         # connections still finish/rollback in their own context managers.
         close_database_pool = getattr(POOL, "close", None)
