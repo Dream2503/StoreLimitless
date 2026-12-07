@@ -173,36 +173,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         }
     }, [fetchFiles, setPageError]);
 
-    const handleToggleFileFavorite = useCallback(async (file) => {
-        try {
-            await updateFileActivity(file.id, {favorite: !Boolean(file.favorite)});
-            await fetchFiles(true);
-        } catch (error) {
-            setPageError(error instanceof Error ? error.message : "Could not update file favorite.");
-        }
-    }, [fetchFiles, setPageError]);
-
-    const handleToggleFolderFavorite = useCallback(async (folder) => {
-        const token = getToken();
-        if (!token) {
-            setPageError("Sign in again to update folder favorites.");
-            return;
-        }
-        try {
-            const response = await fetch(API_URL + "/auth/directory/" + encodeURIComponent(folder.id) + "/activity", {
-                method: "PATCH",
-                headers: {Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json"},
-                body: JSON.stringify({favorite: !Boolean(folder.favorite)}),
-                cache: "no-store",
-            });
-            const result = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not update folder favorite.");
-            await fetchFiles(true);
-        } catch (error) {
-            setPageError(error instanceof Error ? error.message : "Could not update folder favorite.");
-        }
-    }, [fetchFiles, setPageError]);
-
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
         const mode = localTransferCacheMode();
@@ -2851,7 +2821,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
             isTrash={isTrash}
-            isHomeFolder={currentFolder === ""}
             selectionSurfaceRef={selectionSurfaceRef}
             handleSelectionMouseDown={handleSelectionMouseDown}
             handleTouchBackgroundStart={handleTouchBackgroundStart}
@@ -2884,8 +2853,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             handleItemMenuButton={handleItemMenuButton}
             draggingKeys={draggingKeys}
             onResetFileProgress={handleResetFileProgress}
-            onToggleFileFavorite={handleToggleFileFavorite}
-            onToggleFolderFavorite={handleToggleFolderFavorite}
         />
 
         {contextMenu && (<DashboardContextMenu
