@@ -196,6 +196,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     useEffect(() => {
         setMobileActionsOpen(false);
         setPreviewActions(null);
+        setAndroidHeaderVisible(true);
     }, [fileId, publicToken, location.pathname]);
 
     useEffect(() => {

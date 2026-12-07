@@ -760,7 +760,6 @@ export default function ClipboardPage() {
                                             <p className="clipboard-muted text-[11px]">{formatCreatedAt(item.created_at)}</p>
                                             {item.title && <p className="truncate text-xs font-semibold">{item.title}</p>}
                                         </div>
-                                        {!item.title && attachments.length === 1 && <p className="truncate text-xs font-medium">{attachments[0].name || "Clipboard file"}</p>}
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-2">

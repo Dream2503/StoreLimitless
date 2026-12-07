@@ -183,11 +183,20 @@ def _set_directory_favorite(username: str, did: int, favorite: bool):
             """
             UPDATE public.directories
             SET tags = CASE WHEN %s
-                THEN jsonb_set(tags, '{favorite}', 'true'::jsonb, true)
-                ELSE tags - 'favorite' END
+                THEN CASE
+                    WHEN COALESCE(tags, '[]'::jsonb) @> '["favorite"]'::jsonb THEN tags
+                    ELSE COALESCE(tags, '[]'::jsonb) || '["favorite"]'::jsonb
+                END
+                ELSE NULLIF((
+                    SELECT jsonb_agg(to_jsonb(item.tag) ORDER BY item.ordinal)
+                    FROM jsonb_array_elements_text(COALESCE(tags, '[]'::jsonb))
+                        WITH ORDINALITY AS item(tag, ordinal)
+                    WHERE lower(item.tag) <> 'favorite'
+                ), '[]'::jsonb)
+            END
             WHERE id = %s AND username = %s
-            RETURNING COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
-                      COALESCE(tags->'tags', '[]'::jsonb) AS tags
+            RETURNING COALESCE(tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
+                      COALESCE(tags, '[]'::jsonb) AS tags
             """,
             (favorite, did, username),
         ).fetchone()

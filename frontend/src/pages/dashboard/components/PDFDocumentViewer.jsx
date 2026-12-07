@@ -67,10 +67,12 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
                     throw new Error("Your browser could not create a PDF rendering surface.");
                 }
 
-                // Cap backing bitmap memory even for unusually large PDFs and mobile zoom.
+                // Keep touch-device PDF zoom responsive: pinch gestures use the
+                // compositor-only preview, then repaint at a bounded bitmap size.
                 const isTouchDisplay = window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth < 768;
-                const outputScale = Math.min(window.devicePixelRatio || 1, isTouchDisplay ? 1.5 : 2,
-                    Math.sqrt(3000000 / Math.max(1, viewport.width * viewport.height)),
+                const pixelBudget = isTouchDisplay ? 2000000 : 3000000;
+                const outputScale = Math.min(window.devicePixelRatio || 1, isTouchDisplay ? 1.25 : 2,
+                    Math.sqrt(pixelBudget / Math.max(1, viewport.width * viewport.height)),
                     4096 / Math.max(1, viewport.width, viewport.height));
                 canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
                 canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
