@@ -989,7 +989,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         const token = getToken();
         try {
             if (!await logoutAuthSession()) return;
-            clearDashboardTreeCache(token);
+            await clearDashboardTreeCache(token);
             clearSessionDirectoryCounts(token);
             clearAllUploadJobs();
             navigate("/");
