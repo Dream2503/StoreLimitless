@@ -99,19 +99,32 @@ class RequestFlowLoggingMiddleware:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    from multiprocessing import current_process
+
     from core.ingestion.sources import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
     from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler
     from backend.server.services.upload_state import shutdown_upload_workers
 
-    await start_disk_scheduler()
+    # In-memory jobs, locks, sessions, and queues are process-local. Refuse
+    # Uvicorn's spawned worker processes rather than serving isolated state.
+    if current_process().name != "MainProcess":
+        raise RuntimeError(
+            "StoreLimitless requires exactly one backend worker; "
+            "multiple worker processes cannot share in-memory state."
+        )
+
+    await MemoryManager.initialize()
+    write_log("INFO", Database, "LIFECYCLE", "server",
+              "Process-local state manager initialized; transient state starts empty")
     try:
-        # DHT bootstrap happens on native threads while the server is idle.
-        # Android without libtorrent simply skips this optional initialization.
-        warm_torrent_metadata_discovery()
-    except Exception as error:
-        write_log("WARNING", Database, "TORRENT", "server",
-                  f"Could not prewarm torrent discovery: {type(error).__name__}")
-    try:
+        await start_disk_scheduler()
+        try:
+            # DHT bootstrap happens on native threads while the server is idle.
+            # Android without libtorrent simply skips this optional initialization.
+            warm_torrent_metadata_discovery()
+        except Exception as error:
+            write_log("WARNING", Database, "TORRENT", "server",
+                      f"Could not prewarm torrent discovery: {type(error).__name__}")
         yield
     finally:
         try:
@@ -120,7 +133,10 @@ async def lifespan(application: FastAPI):
             try:
                 close_torrent_metadata_discovery()
             finally:
-                await stop_disk_scheduler()
+                try:
+                    await stop_disk_scheduler()
+                finally:
+                    await MemoryManager.close()
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)
