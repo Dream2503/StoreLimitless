@@ -2,6 +2,12 @@
 ALTER TABLE public.files ADD COLUMN IF NOT EXISTS upload_job_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_files_upload_job_id
     ON public.files (upload_job_id) WHERE upload_job_id IS NOT NULL;
+ALTER TABLE public.directories
+    ADD COLUMN IF NOT EXISTS create_request_id TEXT,
+    ADD COLUMN IF NOT EXISTS create_request_path TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_directories_create_request_id
+    ON public.directories (username, create_request_id)
+    WHERE create_request_id IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION public.storelimitless_maintain_directory_parent_count()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, public
