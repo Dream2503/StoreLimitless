@@ -31,7 +31,6 @@ class MobileTransferJobService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (!MobileTransferScheduler.reconcileProcessSession(this)) {
-            jobFinished(params, false)
             return false
         }
         currentParams = params
