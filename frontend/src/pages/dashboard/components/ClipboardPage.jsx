@@ -49,8 +49,8 @@ function inferClipboardMimeType(file) {
 
 async function prepareClipboardFile(source) {
     if (!(source instanceof Blob)) throw new Error("Choose or paste a file first.");
-    if (source.size >= MAX_CLIPBOARD_FILE_BYTES) {
-        throw new Error("Clipboard files must be strictly smaller than 10 MB.");
+    if (source.size > MAX_CLIPBOARD_FILE_BYTES) {
+        throw new Error("Clipboard files must be 10 MB or smaller.");
     }
     if (source.size <= 0) throw new Error("Empty files cannot be saved to the clipboard.");
 
@@ -338,7 +338,7 @@ export default function ClipboardPage() {
         if (prepared.length) {
             setFileDrafts((current) => [...current, ...prepared]);
             setComposerOpen(true);
-            setNotice(`${prepared.length} file(s) added. Each attachment must be smaller than 10 MB.`);
+            setNotice(`${prepared.length} file(s) added. Each attachment can be up to 10 MB.`);
         }
         if (failures.length) setError(failures.join(" "));
         setPreparingFile(false);
@@ -624,7 +624,7 @@ export default function ClipboardPage() {
                 <div>
                     <p className="text-xs font-semibold">Synced to your account</p>
                     <p className="clipboard-muted mt-1 text-xs leading-5">
-                        Open New clip to write text, add multiple files, or combine both. Each attachment must be strictly smaller than 10 MB. Images, audio, and PDFs can be previewed here.
+                        Open New clip to write text, add multiple files, or combine both. Each attachment can be up to 10 MB. Images, audio, and PDFs can be previewed here.
                     </p>
                 </div>
             </div>
@@ -729,7 +729,7 @@ export default function ClipboardPage() {
                     </div>
                     <p className="text-sm font-semibold">Your clipboard is empty</p>
                     <p className="clipboard-muted mx-auto mt-2 max-w-md text-xs leading-5">
-                        Paste text or files with Ctrl+V, choose Add files, or write text. Each attachment must be strictly smaller than 10 MB.
+                        Paste text or files with Ctrl+V, choose Add files, or write text. Each attachment can be up to 10 MB.
                     </p>
                     <button type="button" onClick={openComposer} className="clipboard-secondary-button mt-5">
                         <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>

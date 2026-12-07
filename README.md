@@ -847,8 +847,8 @@ Desktop browser playback of `.mkv` and `.mk3d` files uses the production `ViewFi
 
 The clipboard page is account-synchronized through the authenticated `/auth/clipboard` endpoints. The backend stores a single per-account JSON document in the existing hidden home-directory clipboard file; each entry keeps its own ID, type, name, MIME type, timestamp, and content. Existing text and image entries remain readable.
 
-- Paste text with Ctrl+V, paste a file when the browser/WebView exposes it in the paste event, or use **Add file** to open the platform file picker. **Write text** opens the editable text composer.
-- File entries must be non-empty and strictly smaller than 10 MB (10,000,000 bytes). The client checks the size before reading the file and the backend independently validates the decoded base64 size and common image/PDF signatures.
+- Paste text or files with Ctrl+V, or use the single **New clip** action to open the composer. A composite entry can contain an optional title, text, multiple attachments, or both.
+- Each attachment must be non-empty and no larger than 10 MB (10,000,000 bytes); the limit applies independently to each of up to 20 attachments, not to their combined size. The client checks each file before reading it and the backend independently validates decoded base64 sizes and common image/PDF signatures.
 - Image, audio, and PDF entries can be previewed inside the clipboard page. Other file types can be downloaded. Text and supported image types can be copied back through the Clipboard API; generic files are downloaded because browsers do not expose a universal API for writing arbitrary files to the operating-system clipboard.
 - In the stable Colab deployment, clipboard reads and file writes use the discovered current Quick Tunnel directly, avoiding large base64 JSON responses and request bodies through the Cloudflare API gateway. Text writes continue using the configured API URL. Android uses the same React clipboard UI and embedded FastAPI endpoint; its Add file action opens the Android document picker through WebView's file chooser.
 
