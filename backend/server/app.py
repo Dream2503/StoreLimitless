@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import os
+import sys
+from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
@@ -100,8 +101,9 @@ class RequestFlowLoggingMiddleware:
 
 def validate_single_process_backend() -> None:
     """Reject deployment settings that would isolate process-local job state."""
-    server_software = os.environ.get("SERVER_SOFTWARE", "").strip().lower()
-    if server_software.startswith("gunicorn"):
+    if "gunicorn" in sys.modules or any(
+        module_name.startswith("gunicorn.") for module_name in sys.modules
+    ):
         raise RuntimeError(
             "StoreLimitless must be started with its supported single-process Uvicorn entry point; "
             "Gunicorn workers are not supported by process-local job state."
