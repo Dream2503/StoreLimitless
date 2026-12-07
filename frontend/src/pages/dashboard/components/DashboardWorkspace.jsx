@@ -61,6 +61,8 @@ export default function DashboardWorkspace(props) {
         setSearchQuery,
         isTrash,
         isHomeFolder,
+        favoriteFolders = [],
+        favoriteFiles = [],
         selectionSurfaceRef,
         handleSelectionMouseDown,
         handleTouchBackgroundStart,
@@ -296,7 +298,7 @@ export default function DashboardWorkspace(props) {
                                         </button>}
                                         <button
                                             type="button"
-                                            onClick={(event) => handleItemMenuButton(event, selectionItem)
+                                            onClick={(event) => handleItemMenuButton(event, selectionItem)}
                                             onContextMenu={(event) => {
                                                 event.preventDefault();
                                                 event.stopPropagation();
@@ -567,9 +569,7 @@ export default function DashboardWorkspace(props) {
                             </div>
                         </div>
                     </div>))}
-                    {isHomeFolder && !isTrash && (() => {
-                        const favoriteFolders = filteredFolders.filter(folder => Boolean(folder.favorite));
-                        const favoriteFiles = filteredFiles.filter(file => Boolean(file.favorite));
+                    {isHomeFolder && !isTrash && !isSearching && (() => {
                         if (!favoriteFolders.length && !favoriteFiles.length) return null;
                         return <section className="mt-10 border-t border-[#343434] pt-6">
                             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
