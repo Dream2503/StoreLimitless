@@ -168,6 +168,12 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
     const handleSoftRefresh = useCallback(() => syncAfterRefresh(false), [syncAfterRefresh]);
     const handleHardRefresh = useCallback(() => syncAfterRefresh(true), [syncAfterRefresh]);
+    const handleStorageClick = useCallback(() => {
+        setShowStorageAnalyzer(true);
+        // Storage analysis needs account-wide data, so load it on demand rather
+        // than recursively prefetching every directory during dashboard login.
+        void fetchFiles(true);
+    }, [fetchFiles]);
 
     // Small dashboard-only mutations are optimistic. The current tree stays on
     // screen while the API write runs; only a failed write restores the old value.
@@ -345,7 +351,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     }, []);
 
     // Returning from a viewer reveals the existing tree and workspace; no fetch.
-    const {searchResults, folderSearchResults, searchLoading, searchError} = useGlobalFileSearch(searchQuery, activeTab, files, folders);
+    const {searchResults, folderSearchResults, searchLoading, searchError} = useGlobalFileSearch(searchQuery, activeTab);
     const {
         uploadJobs,
         dismissUploadJob,
@@ -2898,7 +2904,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 onCreateFolderClick={() => setShowFolderModal(true)}
                 onLibraryClick={() => setShowLibrary(true)}
                 onSessionsClick={() => setShowSessions(true)}
-                onStorageClick={() => setShowStorageAnalyzer(true)}
+                onStorageClick={handleStorageClick}
                 storageUsed={storageUsed}
             />
         </div>
@@ -2925,7 +2931,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                     onLibraryClick={() => { setSidebarOpen(false); setShowLibrary(true); }}
                     onSessionsClick={() => { setSidebarOpen(false); setShowSessions(true); }}
                     onStorageClick={() => {
-                        setShowStorageAnalyzer(true);
+                        handleStorageClick();
                         setSidebarOpen(false);
                     }}
                     storageUsed={storageUsed}
