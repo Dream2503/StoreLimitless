@@ -1118,9 +1118,9 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     showMessage(
                         if (count == 0) {
-                            "Transfer cache is already empty. SQLite and active transfers were left untouched."
+                            "Transfer cache is already empty. Active transfers were left untouched."
                         } else {
-                            "Cleared $count cached chunks (${formatCacheSize(bytes)}). SQLite and active transfers were kept."
+                            "Cleared $count cached chunks (${formatCacheSize(bytes)}). Active transfers were kept."
                         }
                     )
                 }
