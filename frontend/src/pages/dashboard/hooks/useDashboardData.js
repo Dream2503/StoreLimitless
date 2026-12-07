@@ -342,7 +342,11 @@ export default function useDashboardData(currentFolder, navigate) {
         (async () => {
             try {
                 const cached = await getCachedDirectoryByPath(token, path);
-                if (cancelled || getToken() !== token || cached) return;
+                if (cancelled || getToken() !== token) return;
+                if (cached) {
+                    setLoadingFiles(false);
+                    return;
+                }
                 setLoadingFiles(true);
                 await refreshDirectory(path);
             } catch (error) {
