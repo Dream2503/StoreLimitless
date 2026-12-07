@@ -1,3 +1,4 @@
+# Desktop/server Python runtime dependencies. Transient jobs and coordination use the standard-library process-local MemoryManager.
 aiohttp
 aiofiles
 asyncssh
