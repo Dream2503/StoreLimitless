@@ -18,7 +18,34 @@
 8. **Report validation honestly.** State exactly which checks were run and their results. Never say a build or test passed if it was not run. Explain environmental blockers such as missing local credentials or unavailable external services.
 9. **Do not deploy or publish accidentally.** Some build modes deploy to Vercel and publish GitHub release assets. Do not run deployment or release-publishing workflows unless the user requested that outcome.
 10. **Do not expose secrets.** Never print credentials, tokens, signed URLs, private configuration, or secret-bearing generated files in logs, responses, tests, commits, or documentation.
-11. **Use only the `main` branch.** All agent code changes, commits, and pushes must go directly to `main`. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. Do not use pull requests as a substitute for pushing to `main`. Before editing and again before committing/pushing, verify that the current branch is `main`. If the checkout is on another branch, stop and report the issue rather than creating or using another branch; preserve all existing work. Push only to `origin main` (or the configured remote's `main` branch) and never force-push. If direct push to `main` is blocked by repository permissions or branch protection, do not work around it by creating another branch; report the blocker and ask the user how to proceed.
+11. **Branch and write authorization.** When the user explicitly authorizes repository edits, use only the `main` branch. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. Do not commit or push unless the user explicitly requests a commit/push or clearly directs that the requested implementation be applied on `main`. Before editing and again before committing/pushing, verify that the target is `main`. Never force-push. If direct writes to `main` are blocked by repository permissions or branch protection, stop and report the blocker; do not work around it with another branch or a pull request.
+
+## 1A. Strict implementation constraints
+
+These constraints are mandatory for all implementation work. They supplement the project invariants below and take precedence over assumptions or convenience.
+
+1. Inspect the current implementation and all relevant callers before editing.
+2. Verify filenames, schemas, database identifiers, route definitions, and API contracts from source; never infer them.
+3. Preserve existing application functionality and user data.
+4. Avoid replacing established business logic or subsystems unless the requested behavior requires it.
+5. Never introduce Redis, Redis-compatible services, Redis-shaped adapters, or Redis dependencies.
+6. Do not add obsolete compatibility code. Remove a compatibility path only after tracing its readers/writers and confirming that persisted user data and supported clients no longer depend on it; retain necessary one-time data migrations until that is proven.
+7. Do not use SQLite as a substitute for Redis or as persistence for transient backend job/session state.
+8. Do not create a new backend cache service for directory listings. The existing PostgreSQL-authoritative metadata/process-local state design and browser IndexedDB listing cache are distinct responsibilities.
+9. Do not recursively prefetch the directory hierarchy. Load nested directory listings on demand.
+10. Do not issue separate count queries during dashboard refresh; use the already-returned PostgreSQL-maintained counters.
+11. Never update/increment directory counters in application code before a successful durable database mutation. PostgreSQL transactional triggers/functions own counter maintenance.
+12. Make retries idempotent so one logical mutation cannot increment counters more than once. Use the existing transaction/idempotency mechanisms after inspecting their current contracts.
+13. Preserve upload/download progress semantics, queue ordering, cancellation, cleanup, and reporting across all existing clients.
+14. Preserve Android behavior, the embedded backend, WebView bridge, IndexedDB, and native transfer/media integrations.
+15. Do not silently change an API request/response shape, status code, or error contract. Coordinate all consumers and explicitly document any authorized contract change.
+16. Never weaken authentication, session validation, authorization, ownership checks, or private-link protections.
+17. Scope every user-specific cache read, write, invalidation, and migration to the authenticated account. Never expose one account's cached data to another.
+18. Do not deploy, publish releases, or apply destructive/production database migrations without explicit authorization. Local/disposable validation must be isolated from production.
+19. Do not commit or push changes unless the user explicitly authorizes it. A request to use `main` authorizes that branch only when it clearly asks for the implementation to be applied there; otherwise ask before committing.
+20. Remove actual dead Redis-related code, dependencies, configuration, scripts, and references. Distinguish incidental words such as “rediscover” or “redistribute” and Cloudflare migration metadata from Redis implementation; do not damage unrelated code or licenses.
+
+When an existing implementation appears to conflict with one of these constraints, inspect the complete feature path and relevant persisted-data/API contracts first. Choose the smallest safe change that preserves the confirmed architecture and functionality. Do not guess, perform broad rewrites, or silently migrate production data.
 
 ## 2. Mandatory project-context workflow
 
@@ -40,7 +67,7 @@ For every non-trivial task, use this workflow:
 3. Preserve asynchronous behavior correctly. Do not block the event loop with long synchronous I/O or CPU work; use the project's existing offloading/concurrency patterns where appropriate.
 4. Treat upload/download progress, queue ordering, cancellation, partial files, retries, and final database commits as correctness requirements, not cosmetic details.
 5. Avoid unnecessary dependencies and do not silently replace an existing subsystem with a different service or provider.
-6. Validate changes using disposable checks outside the repository. Do not commit test folders or test files, per the user's request.
+6. Add or update focused regression tests when they materially protect the requested behavior. Keep test changes alongside the implementation when the user authorizes committing them; otherwise keep them uncommitted. Never treat tests as passed unless they were actually executed.
 
 ### Before finishing
 
