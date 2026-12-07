@@ -336,7 +336,7 @@ async def download_http_directory(
                                 await sleep(0)
 
                         item["_finalizing"] = True
-                        await remote_file.save()
+                        await remote_file.save(idempotency_key=f"{group_id}:{index}")
                         final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
                         final_size = max(0, int(remote_file.size or 0))
                         item.update({
