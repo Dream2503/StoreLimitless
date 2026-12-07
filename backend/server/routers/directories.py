@@ -120,7 +120,7 @@ async def create_zip_download_link(
 async def create_folder(
     directory: str,
     name: str,
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=256),
     user: User = Depends(get_current_user),
 ) -> JSONResponse:
     """Create a directory within the authenticated user’s filesystem."""
