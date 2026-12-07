@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -276,10 +277,34 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "frontend" / "index.html",
         ROOT / "frontend" / "vite.config.js",
     ])
+    previous_info: dict[str, Any] = {}
+    try:
+        previous_info = json.loads(GENERATED_BUILD_INFO.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    previous_timestamp = previous_info.get("buildTimestampUtc", "")
+    unchanged_artifact = (
+        previous_info.get("schema") == 1
+        and previous_info.get("versionCode") == version_code
+        and previous_info.get("versionName") == version_name
+        and previous_info.get("backendFingerprint") == backend_fingerprint
+        and previous_info.get("frontendFingerprint") == frontend_fingerprint
+    )
+    try:
+        datetime.strptime(previous_timestamp, "%Y-%m-%dT%H:%M:%SZ")
+        keep_previous_timestamp = unchanged_artifact
+    except (TypeError, ValueError):
+        keep_previous_timestamp = False
+
+    build_timestamp = previous_timestamp if keep_previous_timestamp else (
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
     info = {
         "schema": 1,
         "versionCode": version_code,
         "versionName": version_name,
+        "buildTimestampUtc": build_timestamp,
         "backendFingerprint": backend_fingerprint,
         "frontendFingerprint": frontend_fingerprint,
     }
