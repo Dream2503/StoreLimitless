@@ -14,6 +14,7 @@ from subprocess import PIPE, STDOUT, CalledProcessError, Popen, TimeoutExpired, 
 from threading import Event, Thread
 from time import monotonic, sleep
 from urllib import request
+from zipfile import ZipFile
 
 from core.config import IS_ANDROID, TRANSFER_PATH
 from core.storage import Binaries
