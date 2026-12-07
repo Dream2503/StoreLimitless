@@ -163,12 +163,8 @@ EXECUTE FUNCTION public.storelimitless_maintain_directory_file_count();
 
 DROP TRIGGER IF EXISTS directories_sync_user_home_counts ON public.directories;
 CREATE TRIGGER directories_sync_user_home_counts
-AFTER UPDATE OF directory_count, file_count ON public.directories
+AFTER INSERT OR UPDATE OF directory_count, file_count ON public.directories
 FOR EACH ROW
-WHEN (
-    OLD.directory_count IS DISTINCT FROM NEW.directory_count
-    OR OLD.file_count IS DISTINCT FROM NEW.file_count
-)
 EXECUTE FUNCTION public.storelimitless_sync_user_home_counts();
 
 DO $verify$
