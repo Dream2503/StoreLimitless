@@ -320,7 +320,7 @@ async def upload_link(
             uuid5(
                 NAMESPACE_URL,
                 f"storelimitless-copy:{user.username}:{batch_id}:{source_username}:{source_file_id}:{directory_obj.id}",
-            ).hex
+            )
             if batch_id else str(uuid4())
         )
         copied_file = File(
