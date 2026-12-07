@@ -137,7 +137,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
                     type="button"
                     onClick={onClearCache}
                     className="flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm text-[#898989] transition-colors hover:bg-white/5 hover:text-[#fafafa]"
-                    title="Clear reusable downloaded chunks; keep SQLite and active transfers"
+                    title="Clear reusable downloaded chunks; keep active transfers"
                 >
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">delete_sweep</span>
                     Clear cache

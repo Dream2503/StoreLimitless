@@ -46,7 +46,7 @@ const guideContent = {
         sections: [
             {
                 title: "Browse and find items",
-                text: "Open folders to navigate. Breadcrumbs show the current path, and the search field searches your file collection. The refresh icon beside the clipboard and theme controls explicitly rebuilds your account metadata cache from PostgreSQL. Reloading the website or pulling down in the Android app only reloads the existing Redis/SQLite cache.",
+                text: "Open folders to navigate. Breadcrumbs show the current path, and the search field searches your file collection. The refresh icon beside the clipboard and theme controls explicitly rebuilds your account metadata cache from PostgreSQL. Reloading the website or pulling down in the Android app reuses the active metadata cache. Android keeps its cache in process-local memory; restarting the app rebuilds it from PostgreSQL.",
                 bullets: ["Folder details can include recursive size information.", "The details view can show location, path, type, size, timestamps, and record ID when available."],
             },
             {

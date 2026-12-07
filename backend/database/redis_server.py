@@ -657,8 +657,8 @@ class Redis:
                         directories: list[DirectoryDict] = connection.execute(
                             """
                             SELECT id, path, modified_at, deleted_at,
-                                   COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
-                                   COALESCE(tags->'tags', '[]'::jsonb) AS tags,
+                                   COALESCE(tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
+                                   COALESCE(tags, '[]'::jsonb) AS tags,
                                    public_slug, username
                             FROM directories
                             WHERE username = %s;
@@ -674,8 +674,8 @@ class Redis:
                                    f.type,
                                    f.size,
                                    f.description,
-                                   COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
-                                   COALESCE(f.tags->'tags', '[]'::jsonb) AS tags,
+                                   COALESCE(f.tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
+                                   COALESCE(f.tags, '[]'::jsonb) AS tags,
                                    f.resume_state,
                                    f.modified_at,
                                    COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,

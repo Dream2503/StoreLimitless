@@ -18,9 +18,9 @@ router = APIRouter()
 
 _COLUMNS = """
     CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
-    COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
+    COALESCE(f.tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
     COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
-        FROM jsonb_array_elements_text(COALESCE(f.tags->'tags', '[]'::jsonb))
+        FROM jsonb_array_elements_text(COALESCE(f.tags, '[]'::jsonb))
         WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
     CASE WHEN f.resume_state->>'kind' IN ('video', 'audio')
          THEN COALESCE((f.resume_state->>'position_seconds')::double precision, 0)
@@ -38,13 +38,13 @@ _FROM = """
 """
 _MODES = {
     "all": ("TRUE", "lower(f.name), f.id"),
-    "favorites": ("f.tags @> '{\"favorite\":true}'::jsonb", "lower(f.name), f.id"),
+    "favorites": ("f.tags @> '[\"favorite\"]'::jsonb", "lower(f.name), f.id"),
     "recent": ("f.modified_at IS NOT NULL", "f.modified_at DESC, f.id DESC"),
     "continue": ("(f.resume_state <> '{}'::jsonb AND (f.resume_state->>'kind' NOT IN ('video', 'audio') OR COALESCE((f.resume_state->>'position_seconds')::double precision, 0) > 0))", "f.modified_at DESC, f.id DESC"),
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
-    "tagged": ("jsonb_array_length(COALESCE(f.tags->'tags', '[]'::jsonb)) > 0", "lower(f.name), f.id"),
+    "tagged": ("jsonb_array_length(COALESCE(f.tags, '[]'::jsonb)) > 0", "lower(f.name), f.id"),
 }
 
 
@@ -66,6 +66,8 @@ def _normalize_tags(raw: str | list[str]) -> list[str]:
     parts = raw if isinstance(raw, list) else raw.split(",")
     for part in parts:
         tag = part.strip()
+        if tag.casefold() == "favorite":
+            tag = "favorite"
         if tag and tag.casefold() not in seen:
             if len(tag) > 50 or len(values) >= 12:
                 raise HTTPException(422, "Use at most 12 tags of up to 50 characters")
@@ -189,7 +191,8 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             duration = 0
     with POOL.connection() as connection:
         owned = connection.execute(
-            """SELECT f.id FROM public.files f JOIN public.directories d ON d.id = f.directory_id
+            """SELECT f.id, COALESCE(f.tags, '[]'::jsonb) AS tags
+               FROM public.files f JOIN public.directories d ON d.id = f.directory_id
                WHERE f.id = %s AND f.username = %s AND d.username = f.username
                  AND f.deleted_at IS NULL AND d.deleted_at IS NULL
                  AND f.name NOT IN ('.clipboard.json', '.__folder__') FOR SHARE OF f""",
@@ -197,21 +200,31 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         ).fetchone()
         if owned is None:
             raise HTTPException(404, "File not found")
-        if payload.favorite is not None:
+        raw_existing_tags = owned["tags"] or []
+        if isinstance(raw_existing_tags, str):
+            try:
+                raw_existing_tags = json.loads(raw_existing_tags)
+            except (TypeError, ValueError):
+                raw_existing_tags = []
+        existing_tags = [
+            str(tag).strip()
+            for tag in raw_existing_tags
+            if isinstance(tag, str) and str(tag).strip()
+        ]
+
+        if tags is not None or payload.favorite is not None:
+            next_tags = list(tags) if tags is not None else list(existing_tags)
+            contains_favorite = any(tag.casefold() == "favorite" for tag in next_tags)
+            next_favorite = payload.favorite if payload.favorite is not None else contains_favorite
+            next_tags = [tag for tag in next_tags if tag.casefold() != "favorite"]
+            if next_favorite:
+                next_tags.append("favorite")
+            serialized_tags = json.dumps(next_tags, ensure_ascii=False) if next_tags else None
             connection.execute(
                 """UPDATE public.files
-                   SET tags = CASE WHEN %s
-                       THEN jsonb_set(tags, '{favorite}', 'true'::jsonb, true)
-                       ELSE tags - 'favorite' END
+                   SET tags = %s::jsonb
                    WHERE username = %s AND id = %s""",
-                (payload.favorite, username, fid),
-            )
-        if tags is not None:
-            connection.execute(
-                """UPDATE public.files
-                   SET tags = jsonb_set(tags, '{tags}', %s::jsonb, true)
-                   WHERE username = %s AND id = %s""",
-                (json.dumps(tags, ensure_ascii=False), username, fid),
+                (serialized_tags, username, fid),
             )
         # "opened" and "clear_recent" remain accepted for older clients, but
         # there is intentionally no last_opened column or recent-activity table.
