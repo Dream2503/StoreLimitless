@@ -3,7 +3,7 @@ import {useLocation, useNavigate} from "react-router-dom";
 import {useTheme} from "../../../theme-context.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 
-export default function DashboardHeaderActions({active, loadingFiles, onSoftRefresh, onHardRefresh}) {
+export default function DashboardHeaderActions({active}) {
     const navigate = useNavigate();
     const location = useLocation();
     const openClipboard = () => navigate("/clipboard", {state: {returnTo: location.pathname + location.search}});
@@ -30,15 +30,6 @@ export default function DashboardHeaderActions({active, loadingFiles, onSoftRefr
         <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
         </button>
-        <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50"
-                aria-label="Soft refresh from PostgreSQL" title="Soft refresh" onClick={() => void onSoftRefresh?.()}>
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">refresh</span>
-        </button>
-        <button type="button" disabled={loadingFiles} className="clipboard-nav-button disabled:opacity-50"
-                aria-label="Hard refresh and bypass local directory cache" title="Hard refresh"
-                onClick={() => void onHardRefresh?.()}>
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">sync</span>
-        </button>
         <ThemeToggle/>
     </div>;
 
@@ -53,16 +44,6 @@ export default function DashboardHeaderActions({active, loadingFiles, onSoftRefr
             <button type="button" onClick={() => { toggleTheme(); setMenu(""); }} className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5">
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
                 Switch to {theme === "dark" ? "light" : "dark"} mode
-            </button>
-            <button type="button" disabled={loadingFiles} onClick={() => { setMenu(""); void onSoftRefresh?.(); }}
-                    className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5 disabled:opacity-50">
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
-                Soft refresh
-            </button>
-            <button type="button" disabled={loadingFiles} onClick={() => { setMenu(""); void onHardRefresh?.(); }}
-                    className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5 disabled:opacity-50">
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">sync</span>
-                Hard refresh
             </button>
         </div>}
     </div>;
