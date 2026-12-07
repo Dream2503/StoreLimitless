@@ -116,7 +116,7 @@ const guideContent = {
                 text: "Local browser-file transfers depend on the browser's selected File objects. Keep the browser tab or Android app active until those uploads finish. Remote-link imports are handled by server workers after the server accepts the task.",
             },
         ],
-        note: "The tray is synchronized through the same backend and Redis instance. Different devices only see the same task state when they are connected to the same StoreLimitless deployment and shared Redis store. A Redis task record alone cannot restart an interrupted in-memory worker after the server process stops.",
+        note: "The tray is held in backend process memory. Devices connected to the same running backend process see the same task state. Restarting the backend clears in-flight job history; interrupted workers are not resumed.",
     },
     downloads: {
         eyebrow: "Get files back out",

@@ -1,8 +1,8 @@
 # StoreLimitless
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
-metadata, Redis-backed coordination on desktop/cloud and a process-local in-memory state store on Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
-streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a Redis-backed **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
+metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
+streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
@@ -55,7 +55,7 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 
 - **LOCAL** bundles the built web frontend with the Python server. Use it when the same executable should serve the dashboard and API.
 - **CLOUD** omits the frontend bundle, uses the hosted [StoreLimitless website](https://storelimitless.vercel.app), and exposes the API through the configured Cloudflare Quick Tunnel and Workers KV registry. It still requires valid service credentials and configuration.
-- Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, Redis, Discord credentials, firewall rules, or a secure public deployment.
+- Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, process-local state, Discord credentials, firewall rules, or a secure public deployment.
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
 
@@ -76,7 +76,7 @@ The application provides these user-facing capabilities:
 - Browse a user's virtual home directory and nested folders. The dashboard loads the directory tree into an account-scoped in-memory cache, so
   navigating between folders does not require a fresh request for every directory.
 - Refresh the complete file/folder tree from PostgreSQL using the refresh icon beside the clipboard and theme controls. A browser reload or Android
-  pull-to-refresh clears only the JavaScript memory cache and reloads the existing backend metadata cache (Redis on desktop/cloud, process memory on Android).
+  pull-to-refresh clears only the JavaScript memory cache and reloads the existing backend metadata cache (the same process-local Python state manager on every platform).
 - Calculate recursive folder sizes and show total size in the item-details dialog.
 - Upload multiple local files from the browser, including folders with nested directories. Dropped/selected folder paths are recreated under the
   chosen destination.
@@ -95,7 +95,7 @@ The application provides these user-facing capabilities:
 - Import a single remote source per task, including direct HTTP(S) files or public directory indexes, Google Drive files or public folders, YouTube, and magnet torrents.
 - Download direct HTTP(S) file URLs, recursively import supported HTTP directory indexes, import Google Drive files, process YouTube URLs, and select individual files from magnet torrents.
 - Show YouTube processing stages in the upload tray: downloading video, downloading audio, merging audio/video, and uploading to Discord.
-- Track upload batches and individual torrent-file states in a persistent, Redis-backed dashboard tray, including queued, downloading, uploading,
+- Track upload batches and individual torrent-file states in a transient process-local dashboard tray, including queued, downloading, uploading,
   completed, failed, skipped, and cancelled states where applicable.
 - Download stored files and ZIP archives through signed attachment URLs. The browser handles the destination, progress, history, and any pause/resume controls it supports; StoreLimitless does not keep a separate download queue or tray.
 - Download one folder, multiple files, multiple folders, or a mixed file/folder selection as a named ZIP archive. Folder paths are preserved, and the
@@ -138,7 +138,7 @@ The application provides these user-facing capabilities:
                │                              │
                ▼                              ▼
       ┌────────────────┐            ┌──────────────────────────┐
-      │ PostgreSQL     │            │ Redis                    │
+      │ PostgreSQL     │            │ process-local state                    │
       │ users, folders,│            │ model cache, upload job  │
       │ file metadata  │            │ status/session metadata  │
       └────────────────┘            └──────────────────────────┘
@@ -173,12 +173,12 @@ existing bounded upload retry policy.
 - **`frontend/`** renders the user interface and makes HTTP requests. The browser does not communicate directly with Discord.
 - **`backend/server/`** is the application's internal HTTP service. It handles account authentication, folder/file operations, upload sessions,
   public-link validation, and streaming responses.
-- **`backend/database/`** owns the PostgreSQL connection, database models, Redis integration, and database export utility.
+- **`backend/database/`** owns the PostgreSQL connection, database models, process-local state integration, and database export utility.
 - **`core/`** coordinates service startup, storage backend selection, transfer routines, supported link downloads, progress reporting, and byte-range
   reads.
 - **Discord** hold file bytes. PostgreSQL stores the metadata needed to find, order, and reconstruct those bytes.
-- **Redis** is used for cached models, upload progress/session state, and the account-scoped upload-job registry. The registry indexes jobs by the
-  authenticated username so the tray can be reconstructed on another device connected to the same backend and Redis instance.
+- **process-local state** is used for cached models, upload progress/session state, and the account-scoped upload-job registry. The registry indexes jobs by the
+  authenticated username so the tray can be reconstructed on another device connected to the same backend and process-local state instance.
 
 ---
 
@@ -199,7 +199,8 @@ generated caches, virtual environments, and dependency folders are deliberately 
 │   │   │   └── users.csv            # User/account export
 │   │   ├── backup.py                # Export database tables
 │   │   ├── connection.py             # PostgreSQL pool and schema bootstrap
-│   │   ├── redis_server.py           # Async Redis client and serialization
+│   │   ├── state_store.py           # Process-local state manager and model serialization
+│   │   ├── memory_state.py           # Python-backed records, TTLs, transactions and locks
 │   │   └── models/
 │   │       ├── __init__.py
 │   │       ├── directory.py          # Directory persistence, moves, and trash
@@ -323,7 +324,7 @@ This separation means:
 - Losing the metadata database can make remote attachments difficult to associate with users and filenames, even if the remote messages still exist.
 - Backing up the database is therefore as important as keeping the storage backend content.
 
-Permanent deletion deserves special attention: the current `File.delete()` model method removes the PostgreSQL row and its Redis cache entry. The
+Permanent deletion deserves special attention: the current `File.delete()` model method removes the PostgreSQL row and its process-local state cache entry. The
 supplied implementation does not show a matching deletion of the underlying Discord attachments, so do not assume that permanently deleting a
 database record also deletes the Discord-side bytes. If Discord attachment cleanup is required, add and test it explicitly, including failure handling for partial deletion.
 
@@ -361,7 +362,7 @@ installation. Frozen/packaged execution skips this Node.js setup because the fro
 For both LOCAL and CLOUD desktop servers, Playwright Chromium verification,
 download and Linux dependency repair run in a dedicated background worker while
 the normal services start. Chromium readiness is not a prerequisite for the
-API, frontend, Redis, Discord or tunnel. JavaScript-rendered HTTP directory
+API, frontend, process-local state, Discord or tunnel. JavaScript-rendered HTTP directory
 imports share the same installation lock and wait for the existing setup;
 a failed setup is retried on demand. Existing browser installations are reused.
 Linux package installation uses root, graphical authorization, or non-interactive
@@ -371,8 +372,8 @@ Android continues to use its native directory renderer.
 
 At a high level, startup then does the following:
 
-1. Starts a local Redis process if a Redis server is not already responding on `127.0.0.1:6379`.
-2. Initializes the asynchronous Redis client and verifies connectivity.
+1. Initializes the process-local Python state manager with empty transient state.
+2. Initializes the storage/cache services and verifies their readiness.
 3. Reinitializes the disposable cached-part directory.
 4. Creates the FastAPI server on port `8000`.
 5. Starts the website on port `5173`. In source/development mode it launches Vite; in a frozen/packaged build it uses the bundled frontend server.
@@ -395,8 +396,8 @@ The current prompt is a service-control prompt, not a general file-management sh
 
 ### Shutdown
 
-The lifecycle code requests HTTP-server shutdown with a short graceful timeout, shuts down the Discord clients, closes Redis,
-and stops processes launched for Redis/Vite/Cloudflare. All contents under the transfer directory, including staging folders and cached chunks, are moved
+The lifecycle code requests HTTP-server shutdown with a short graceful timeout, shuts down the Discord clients, closes the process-local Python state manager,
+and stops processes launched for Vite/Cloudflare. All contents under the transfer directory, including staging folders and cached chunks, are moved
 out of the active directory and deleted by a detached cleanup process so large temporary downloads do not hold up restart. The transfer directory itself is
 recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH` (normally `data/transfer/` in source mode) surviving a shutdown.
 
@@ -406,16 +407,16 @@ recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH`
 
 ### Browser file upload
 
-The browser upload implementation is split between `frontend/src/pages/dashboard/components/UploadModal.jsx`, the upload routes, Redis upload-state
+The browser upload implementation is split between `frontend/src/pages/dashboard/components/UploadModal.jsx`, the upload routes, process-local state upload-state
 helpers, and the core
 transfer layer.
 
 1. The frontend first registers the complete selection as a single batch through `POST /auth/upload-batches`. The batch stores every selected relative
-   path/link and its initial `queued` status in Redis before any transfer starts.
+   path/link and its initial `queued` status in process-local state before any transfer starts.
 2. The frontend processes the batch sequentially. For each local file it requests a child job using `POST /auth/upload`, passing the batch ID in
    `X-Upload-Batch-Id` along with the destination directory, file name, and size.
 3. The backend validates the file name, target directory, batch ownership, and batch status. A child job ID is created. The backend stores the child's
-   owner, display name, destination directory, type, batch ID, and progress metadata in Redis, adds the job to the per-user index, and associates it
+   owner, display name, destination directory, type, batch ID, and progress metadata in process-local state, adds the job to the per-user index, and associates it
    with the parent batch. Pending file/session data also uses a time-to-live.
 4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
@@ -423,7 +424,7 @@ transfer layer.
    the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
    pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Cloudflare CDN is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
    `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
-6. The backend writes each chunk at its declared byte offset and records received ranges in Redis. The range helper merges overlapping/adjacent ranges
+6. The backend writes each chunk at its declared byte offset and records received ranges in process-local state. The range helper merges overlapping/adjacent ranges
    and tracks the contiguous byte count from offset zero.
 7. A producer task waits for incoming bytes while the upload worker passes the growing temporary file through the core upload pipeline. The transfer
    can therefore begin before the complete browser file has finished arriving.
@@ -435,8 +436,7 @@ transfer layer.
     counters in that response, including bytes arriving inside unfinished chunk requests. This single snapshot drives the upload tray and wakes the
     browser worker when an item completes. The affected directory is refreshed after the whole batch reaches a terminal state.
 
-The pending upload/session data has an approximately one-hour Redis TTL in the current implementation. Job metadata and the per-user job index are
-maintained separately so that the dashboard tray can discover jobs from another browser/device. The chunk receiver also detects interrupted/missing
+Pending upload/session data, job metadata, and the per-user job index are held in process memory. Devices connected to the same running backend process can see the same tray; a backend restart discards this transient state and does not resume interrupted workers. The chunk receiver also detects interrupted/missing
 temporary files and reports a restart-required failure rather than silently treating the incomplete file as complete.
 
 Temporary browser upload files are stored beneath `TRANSFER_PATH` in a per-user/job layout. In source mode this is under `data/transfer/`, the runtime
@@ -505,7 +505,7 @@ and the helpers used for direct HTTP (S), Google Drive, and YouTube downloads.
    without intentionally downloading payload data.
 2. The frontend opens a selection modal for the imported magnet. Every file is selected by default; users can deselect unwanted files. Each remote-link
    task contains one magnet, but that torrent can contribute multiple selected files.
-3. A single shared Redis FIFO ticket is acquired for the entire torrent, before downloading payload. Other queued ingestion jobs (including other torrents) wait until all child transfers, saves and cleanup finish.
+3. A single shared in-memory FIFO ticket is acquired for the entire torrent, before downloading payload. Other queued ingestion jobs (including other torrents) wait until all child transfers, saves and cleanup finish.
 4. A single continuous libtorrent session downloads all selected files concurrently into sparse local temporary files. The metadata-only preview cache supplies the verified metadata and peer hints. No application disk quota or upfront free-space check is imposed; actual filesystem capacity and I/O errors still apply.
 5. A shared scheduler sends any complete verified 10 MiB part to Discord, even if an earlier part is missing. Fully downloaded files receive priority for the next available upload workers, interleaved by part number across those files. Flush native disk writes before external reads. At most Discord.MAX_PARALLEL_UPLOADS (currently forty-eight) parts are in flight across the entire torrent, not per file.
 6. Download bytes and acknowledged storage bytes are measured separately. Sort part references by their original index before saving each completed file.
@@ -547,7 +547,7 @@ The separate `link_upload()` function selects the supported downloader, streams 
 
 ### Upload progress
 
-`core.transfers.progress.Progress` is a small shared object containing a name, status message, transferred byte count, and total byte count. Redis
+`core.transfers.progress.Progress` is a small shared object containing a name, status message, transferred byte count, and total byte count. process-local state
 serializes progress so the HTTP status route can return updates to the frontend independently of the background transfer task.
 
 The tray measures source-download/receive and storage-upload throughput from separate cumulative byte counters. The shared growing-file uploader
@@ -560,7 +560,7 @@ confirmed ranges and bytes currently arriving in active chunk requests, so the *
 while the server is waiting for a Discord upload slot. The **Uploaded to storage** bar measures the separate Discord transfer.
 
 `backend/server/services/upload_state.py` contains the concurrency and session-state logic for browser chunk uploads. It tracks background tasks
-strongly, coordinates range updates with a Redis lock, waits for contiguous input bytes, and cleans up session keys and temporary files when the job
+strongly, coordinates range updates with a process-local state lock, waits for contiguous input bytes, and cleans up session keys and temporary files when the job
 ends.
 
 ### Optimistic mutations and background work
@@ -574,12 +574,12 @@ The dashboard applies local state changes before waiting for the database respon
 - File/folder moves update cached paths immediately and submit the move request in the background.
 - If a background mutation fails, the dashboard fetches the authoritative tree and displays an error rather than leaving optimistic state permanently
   in place.
-- The complete selection is registered as one Redis-backed batch before the modal closes automatically. All of its files/links are visible in the tray
+- The complete selection is registered as one process-local state-backed batch before the modal closes automatically. All of its files/links are visible in the tray
   as queued items before transfers start.
 - Batch tasks remain visible after they complete, fail, or are cancelled. Use the row's **X** to remove one terminal task, or **Clear uploads** to remove
   only completed, failed, and cancelled tasks. Queued, uploading, and paused tasks remain untouched.
 - Cancelling a batch aborts local chunk `XMLHttpRequest`s, prevents subsequent queue items from starting, asks the backend to cancel its active child
-  worker, and cleans temporary chunk/session state. The browser-file worker and cancellation route share a Redis finalization lock: if cancellation
+  worker, and cleans temporary chunk/session state. The browser-file worker and cancellation route share a process-local state finalization lock: if cancellation
   wins, the file metadata is not committed; if the worker already entered the protected final database-save section, the endpoint reports that the
   file is already finishing rather than pretending a completed database write can be undone.
 
@@ -649,7 +649,7 @@ JavaScript. To use the modern folder picker on a LAN, serve the web app in a sec
 
 ### Centralized upload and download managers
 
-All ingestion jobs share the backend's Redis-backed disk reservation scheduler. Known-size jobs may run concurrently when their expected staging requirements fit; older jobs that do not fit wait while smaller jobs can proceed. The scheduler uses free space on the actual transfer filesystem, outstanding reservations and a safety reserve. Browser files use independent tasks; confirmed torrent, HTTP directory, Drive folder and YouTube playlist selections each use one reservation. Unknown-size sources run exclusively, and source writes/media hooks enforce capacity checks. Discord's 48 global chunk upload slots remain independent of disk admission. Stop old backend workers before upgrading; queue keys are transient and no SQL migration is needed.
+All ingestion jobs share the backend's process-local disk reservation scheduler. Known-size jobs may run concurrently when their expected staging requirements fit; older jobs that do not fit wait while smaller jobs can proceed. The scheduler uses free space on the actual transfer filesystem, outstanding reservations and a safety reserve. Browser files use independent tasks; confirmed torrent, HTTP directory, Drive folder and YouTube playlist selections each use one reservation. Unknown-size sources run exclusively, and source writes/media hooks enforce capacity checks. Discord's 48 global chunk upload slots remain independent of disk admission. Stop old backend workers before upgrading; scheduler tickets are process-local and no SQL migration is needed.
 
 Downloads from remote storage use a separate bounded download manager. It fetches up to **eight storage-part links concurrently** and yields the parts in their original order. Ordinary file streams and ZIP downloads do not stage complete files on disk. ZIP downloads use a virtual ZIP64 layout: archive offsets are mapped to the relevant source-file byte ranges, while the existing storage-part cache remains bounded independently. The eight-way limit is shared across active download streams; it does not increase Discord upload concurrency.
 
@@ -665,7 +665,7 @@ a request that lands 200 bytes into the third file is translated into a range re
 
 A normal full download is generated sequentially. CRC32 checksums are calculated as each file is streamed and cached as small metadata values. When a
 resumed range needs a descriptor or central-directory record whose checksum is not cached, the backend calculates that file's checksum by reading its
-original content, then stores only the checksum in Redis/process memory. The archive payload is never written to disk. The existing bounded source-part
+original content, then stores only the checksum in process-local state/process memory. The archive payload is never written to disk. The existing bounded source-part
 cache may still hold Discord chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
 
 The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
@@ -743,10 +743,10 @@ The file record points to remote bytes; it is not the full file content itself. 
 recorded file size.
 
 
-### PostgreSQL and Redis roles
+### PostgreSQL and process-local state roles
 
-PostgreSQL is the durable source of account, directory, and file metadata. Redis stores frequently accessed model data and operational upload state,
-including progress, chunk sessions, per-job ownership metadata, and the username-indexed upload-job registry used by the cross-device tray. Android's embedded runtime uses a process-local compatible store instead: account/file metadata can be rebuilt from PostgreSQL after restart, but active upload progress, sessions, locks, and tray history do not survive stopping the Android-local backend. Do not treat cache/state as a substitute for database backups; if the Redis deployment is ephemeral, tray metadata can be lost on reset.
+PostgreSQL is the durable source of account, directory, and file metadata. The process-local Python state manager stores rebuildable metadata snapshots and transient operational upload state,
+including progress, chunk sessions, per-job ownership metadata, and the username-indexed upload-job registry used by devices connected to the same running backend process. Account/file metadata can be rebuilt from PostgreSQL after restart, but active upload progress, sessions, locks, and tray history are discarded when the backend stops. Do not treat cache/state as a substitute for database backups.
 
 ---
 
@@ -811,7 +811,7 @@ All dashboard-specific modules are under `src/pages/dashboard/`:
   currently being browsed.
 - `components/UploadModal.jsx` handles multi-file and nested-folder uploads, plus one-source-at-a-time HTTP(S), Google Drive, YouTube, and magnet imports. Local file/folder selections are registered as one batch; a remote URL is one import task. The dialog closes once the
   server has accepted the task, then work continues in the tray.
-- `components/UploadJobsTray.jsx` renders the **Upload tray** for Redis-backed upload/import jobs. It supports aggregate and per-file progress, upload cancellation, task dismissal, clearing upload history, minimize/maximize, and the full-screen route. The tray keeps terminal upload history visible until dismissed. A single-file upload uses the compact row layout; folders and multi-file batches retain nested per-item status. Torrent items show queued/downloading/downloaded/uploading/completed/failed/cancelled states and per-file progress. YouTube headings use the resolved media filename when available, with separate video-download, audio-download, merge, and storage-upload stages. Torrent selection checkboxes determine the import set; keyboard focus alone does not select a file.
+- `components/UploadJobsTray.jsx` renders the **Upload tray** for process-local state-backed upload/import jobs. It supports aggregate and per-file progress, upload cancellation, task dismissal, clearing upload history, minimize/maximize, and the full-screen route. The tray keeps terminal upload history visible until dismissed. A single-file upload uses the compact row layout; folders and multi-file batches retain nested per-item status. Torrent items show queued/downloading/downloaded/uploading/completed/failed/cancelled states and per-file progress. YouTube headings use the resolved media filename when available, with separate video-download, audio-download, merge, and storage-upload stages. Torrent selection checkboxes determine the import set; keyboard focus alone does not select a file.
 - `src/pages/UploadTrayPage.jsx` hosts the Upload tray at `/upload-tray` and returns to the dashboard directory from which it was opened.
 - `uploadFiles.js` extracts files and relative paths from file drops, including supported dropped directory trees.
 - `components/ViewFile.jsx` routes by file extension and streams the original video URL directly in the native browser player. Its **Copy stream URL** action gives VLC the original signed byte-range URL.
@@ -874,13 +874,13 @@ scoped
 to the current account token.
 
 - **Initial dashboard load and ordinary reads:** the hook requests `GET /auth/tree`. The backend reads directory/file metadata from the account's
-  existing Redis cache, or the Android process-local Redis-compatible cache. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
+  existing process-local state cache. A browser reload, Android pull-to-refresh, dashboard reactivation, and ordinary retry
   do not rebuild a warm cache from PostgreSQL.
 - **Successful login:** `POST /auth/login` reads the account row to verify the password. Only after the password is accepted does
-  `Redis.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
+  `MemoryManager.set(User)` query PostgreSQL for that account's lightweight directory/file metadata and part counts, then atomically replace its cache hashes. 
 - **Explicit refresh:** the refresh icon beside the clipboard and theme controls requests `GET /auth/tree?refresh=true`. This route validates the
   active session, reloads the account row from PostgreSQL, and rebuilds that account's directory/file metadata hashes before returning the tree.
-- **Website, cloud, and Android:** desktop/cloud use the Redis server; Android uses the same Redis facade backed by a process-local in-memory adapter. Full-cache
+- **Website, cloud, and Android:** desktop, cloud and Android use the same process-local Python state manager. Full-cache
   rebuild paths are shared across platforms. The website reload and Android pull-to-refresh read the existing cache when available.
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
   upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
@@ -888,14 +888,14 @@ to the current account token.
 - **Folder navigation:** changing the `/home/...` route switches the visible directory slice from the in-memory tree instead of issuing another full-tree
   request.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
-  directory from Redis or the Android in-memory cache after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
+  directory from the process-local metadata snapshot after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
 - **Recursive folder size:** the hook sums file sizes in a folder and all descendants, using the refreshed file/folder records. Missing or invalid size
   values contribute zero. The value is exposed as `total_size_bytes` for the details dialog.
 
-The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads use Redis on desktop/cloud and process memory on Android.
+The device-session lookup is an indexed PostgreSQL query per authenticated request; warm metadata reads use the process-local Python state manager on every platform.
 
 The single-tree endpoint reduces request count during initial/full loading, but does not eliminate other application requests such as upload-job
-polling. PostgreSQL remains the source of truth for account and filesystem metadata; Redis on desktop/cloud and process memory on Android store rebuildable metadata caches and transient coordination/job state.
+polling. PostgreSQL remains the source of truth for account and filesystem metadata; the same process-local Python state manager on desktop, cloud and Android stores rebuildable metadata caches and transient coordination/job state.
 
 File listings store `total_parts` without transferring the `links` JSONB arrays.
 Content operations resolve owned files and load their ordered chunk references on
@@ -939,10 +939,10 @@ unaffected.
 Logout deletes only the presented device's token hash and never changes the
 account UUID or other devices' credentials. Explicit frontend logout confirms
 server-side revocation before clearing browser/native storage. PostgreSQL
-unavailability returns 503 rather than invalidating a login. Redis on desktop/cloud and Android's in-memory store are metadata caches, not authentication authorities: an authorized missing-cache
+unavailability returns 503 rather than invalidating a login. process-local state on desktop/cloud and Android's in-memory store are metadata caches, not authentication authorities: an authorized missing-cache
 request rebuilds the account cache once, while ordinary warm-cache reads
 remain unchanged. The schema migration is additive and runs at startup; old
-Redis-only tokens cannot be reconstructed, so existing clients must sign in
+process-local state-only tokens cannot be reconstructed, so existing clients must sign in
 once after upgrading. No device count is maintained.
 
 To upgrade all devices, build/restart all backends and update the web frontend
@@ -952,18 +952,14 @@ usable until revoked; do not share bearer tokens between devices.
 
 ### Upload progress and job behavior
 
-The upload tray is account-synchronized rather than being backed by a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches`
-every 100 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. The torrent import worker checks its child status every 100 ms. Redis stores each batch, every queued item, per-item state, and its child-job IDs under the authenticated username, so the same
-account sees the same task tray across browsers/devices using the same backend and Redis instance. The browser's `localStorage` holds the
-authentication
-token, but it is not the source of truth for upload tasks.
+The upload tray is held in backend process memory rather than a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches` every 100 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. The torrent import worker checks its child status every 100 ms. The same running backend process serves task state to authenticated devices; a backend restart discards batches, progress, and sessions, and interrupted workers are not resumed. The browser's `localStorage` holds the authentication token, but it is not the source of truth for upload tasks.
 
 The batch API supports these shared actions:
 
 - **Create/list/update:** `POST /auth/upload-batches`, `GET /auth/upload-batches`, and `PATCH /auth/upload-batches/{batch_id}` register the whole
   selection, list batch history, and publish current item/progress updates.
 - **Cancel:** `POST /auth/upload-batches/{batch_id}/cancel` marks the batch cancelled, attempts to stop the active child worker, and marks queued
-  items as cancelled. The initiating browser also aborts active chunk `XMLHttpRequest`s immediately. A Redis finalization lock prevents an incomplete
+  items as cancelled. The initiating browser also aborts active chunk `XMLHttpRequest`s immediately. A process-local state finalization lock prevents an incomplete
   browser file from being saved in the database after cancellation wins the race.
 - **Dismiss one task:** `DELETE /auth/upload-batches/{batch_id}` removes a batch's history and child-job records. Active batches must be cancelled
   first.
@@ -975,10 +971,7 @@ Terminal batches are intentionally **not** automatically pruned. Successful, fai
 with its row-level **X** or selects **Clear uploads**, which removes only terminal batches. The tray refreshes the destination directory after a batch becomes terminal. All routes verify
 ownership against the authenticated username.
 
-**Deployment requirement:** every device must use the same API backend and the same Redis data store. A per-process `localhost` Redis instance does
-not synchronize separate deployments. Redis is operational state rather than the durable file metadata database; if Redis is ephemeral or reset, the
-shared job tray can be lost. In addition, background task handles are process-local, so a Redis job record alone cannot resume an interrupted transfer
-after the backend process/runtime has stopped.
+**Deployment requirement:** devices share the upload tray only when connected to the same running API backend process. The process-local state manager is not a separate service or durable database. Its contents and background task handles disappear when the backend stops, so interrupted transfers cannot resume after restart.
 
 ### Upload page keyboard shortcuts and link behavior
 
@@ -1178,7 +1171,8 @@ origin to verify actual backend readiness.
 | `core/config.py`                   | `HOST`, path locations, logging, frontend distribution paths. |
 | `core/utils/env.py`                | Current database/JWT/Discord/API credential constants.                        |
 | `backend/database/connection.py`   | Builds the PostgreSQL connection pool and creates tables.                         |
-| `backend/database/redis_server.py` | Connects to Redis at `redis://localhost:6379`.                                    |
+| `backend/database/state_store.py` | Manages metadata snapshots and transient job/session state in Python memory. |
+| `backend/database/memory_state.py` | Stores process-local records using Python dictionaries, collections, TTLs and asyncio locks. |
 | `backend/server/frontend.py`       | Exposes runtime frontend configuration from `STORELIMITLESS_API_URL`.             |
 | `core/main.py`                     | Determines local/cloud URLs, starts services, and passes `VITE_API_URL`.          |
 | `backend/server/app.py`            | FastAPI CORS configuration.                                                       |
@@ -1194,7 +1188,6 @@ origin to verify actual backend readiness.
   registered with the CDN Worker at `https://cdn.storelimitless.workers.dev`, which stores the active upstream URL in Workers KV.
   API clients discover and connect directly to the registered tunnel.
 
-Redis is intended to remain private.
 The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
 
 ### Runtime paths
@@ -1204,8 +1197,8 @@ The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
 - `TRANSFER_PATH`: temporary downloads, staging files, and the disposable part cache.
 - `BACKUP_DIR`: CSV backup output directory under `backend/database/backup`.
 - `LOG_PATH` / `LOG_LOCK_PATH`: application log and file lock (`data/logs.log` and `data/logs.lock` in source mode). Application logs, discord.py
-  client/gateway messages, and stdout/stderr from the Redis process launched by StoreLimitless are written to `LOG_PATH` rather than the interactive
-  console. A Redis instance started independently by a system service keeps its own service-managed log destination.
+  client/gateway messages, and stdout/stderr from the backend process launched by StoreLimitless are written to `LOG_PATH` rather than the interactive
+  console. A process-local state instance started independently by a system service keeps its own service-managed log destination.
 - `FRONTEND_DIST`: built frontend assets used by packaged execution.
 
 When frozen, the base data directory is under `%LOCALAPPDATA%/StoreLimitless` on Windows, or `$XDG_DATA_HOME/storeLimitless` /
@@ -1234,7 +1227,6 @@ silently running with an invalid value.
 - Python 3.12 is the best match for the uploaded working tree; the source uses modern typing and Python features.
 - Node.js and npm for the Vite/React frontend.
 - A PostgreSQL database reachable by the application.
-- Redis on `127.0.0.1:6379`. The launcher attempts to use an existing server or launch one when needed.
 - Discord bot credentials and access to the configured storage/dump channel.
 - FFmpeg for YouTube media downloads. The binary helper attempts installation on supported systems if it is missing.
 - The Python `libtorrent` module for magnet-link imports. Install a `python-libtorrent` build compatible with the operating system and Python version
@@ -1281,7 +1273,7 @@ install workflow and commit both the manifest and lockfile.
 2. Configure a strong, private JWT/public-token signing secret.
 3. Configure valid Discord bot credentials and the correct dump channel.
 4. Confirm that the Discord bot can read and send messages in the configured dump channel.
-5. Ensure Redis is available on the configured local address.
+5. Ensure the backend process starts successfully; state is initialized in Python memory.
 6. Rotate any credentials that were present in a shared version of the source.
 
 The current source keeps several values directly in `core/utils/env.py`, so changing only a `.env` file will not automatically change those constants
@@ -1310,7 +1302,7 @@ The launcher starts Vite itself, so do **not** start a second Vite instance on p
 bundled
 frontend and does not run npm at startup.
 
-The startup summary prints the API, website, and Redis addresses. For another device on the same LAN, use the machine's reachable LAN address
+The startup summary prints the API and website addresses. For another device on the same LAN, use the machine's reachable LAN address
 rather than `127.0.0.1`. Cloud mode sets the runtime API URL from the public API tunnel.
 
 ### Individual frontend commands
@@ -1336,10 +1328,9 @@ directory.
 |--------------------------|---------------------------------|-----------------------------------------------------------------------|
 | Internal FastAPI service | `0.0.0.0:8000`                  | Browser HTTP requests, account actions, upload routes, stream routes. |
 | Website                  | `0.0.0.0:5173`                  | Vite in source mode; bundled frontend server in frozen mode.          |
-| Redis                    | `127.0.0.1:6379`                | Internal cache/session/progress service; do not expose publicly.      |
 | PostgreSQL               | From database connection config | The app connects using `DATABASE_URL` from its configuration module.  |
 
-A service listening on `0.0.0.0` accepts connections through available local interfaces; firewall, router, tunnel, and host rules still determine
+The API and website listeners accept connections through available local interfaces; firewall, router, tunnel, and host rules still determine
 whether those connections are reachable from other machines.
 
 ---
@@ -1488,7 +1479,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
 and smoke-test each target on its intended operating system where possible. A successful PyInstaller build alone does not prove that credentials,
-writable directories, Redis, media tools, tunnel registration, or Discord authentication work at runtime.
+writable directories, process-local state, media tools, tunnel registration, or Discord authentication work at runtime.
 ---
 
 ## Android application
@@ -1508,17 +1499,17 @@ application process:
 |---|---|
 | React frontend (served from bundled Vite build) | `http://127.0.0.1:5173` |
 | FastAPI backend | `http://127.0.0.1:8000` |
-| Redis-compatible cache and job state | Process-local in-memory store |
+| process-local cache and job state | Python process memory |
 
 The WebView opens the local frontend at port 5173. The frontend's runtime
 `/config.js` endpoint points its API calls to port 8000, matching the desktop
 `HOST = "LOCAL"` behaviour.
 
 Android does not run the desktop process manager in `core/main.py`. That
-process manager starts desktop Vite, a Redis server, Cloudflare Tunnel,
+process manager starts desktop Vite and Cloudflare Tunnel,
 and other operating-system processes which are not part of the Android app.
 Instead, `mobile_runtime.py` starts the API and bundled static frontend
-directly on loopback, initializes the in-memory state adapter, and keeps their
+directly on loopback, initializes the shared process-local Python state manager, and keeps their
 lifecycle in the Android app process.
 
 ### Android startup configuration
@@ -1554,14 +1545,13 @@ changes that touch that file.
   on Android. The same PostgreSQL schema initialization and migration script
   runs on first boot and subsequent app starts. Windows/Linux continue using
   the existing `psycopg_pool` path.
-- The existing Redis facade uses `MemoryRedisClient` on Android. The desktop
-  Redis server and redis-py client remain unchanged.
+- Desktop and Android both use the same process-local Python state manager. No external state server or client package is required.
 - A dashboard reload or Android pull-to-refresh calls the authenticated
   `GET /auth/tree` endpoint and reads the existing process-local metadata cache.
   The refresh icon beside the clipboard/theme controls explicitly calls
   `GET /auth/tree?refresh=true` to rebuild the signed-in account's directory
   and file hashes from PostgreSQL. A successful login performs the same rebuild.
-  Account metadata is rebuilt from PostgreSQL after an Android runtime restart. Upload jobs, progress, locks, and transfer sessions are volatile and are not restored from a local database when the embedded server stops.
+  Account metadata is rebuilt from PostgreSQL after the backend restarts. Upload jobs, progress, locks, and transfer sessions are volatile and are not restored from a local database when the embedded server stops.
 - The embedded backend uses the bundled frontend files in app-private storage
   and runs both HTTP listeners on loopback only.
 - The native Media3 video surface is fitted to the React player bounds with
@@ -1664,7 +1654,7 @@ service has an Android implementation yet:
   endpoints report that the Android torrent engine is unavailable. An
   Android-ABI libtorrent build and bridge are still required.
 - Playwright/browser automation, Cloudflare Tunnel
-  manager, and desktop Redis server are not bundled. They are not required for
+  manager, and desktop process-local Python state manager are not bundled. They are not required for
   local WebView access to the API and ordinary file uploads/downloads. Playwright's
   managed Chromium binaries target desktop operating systems; this APK uses
   Android's native System WebView instead. JavaScript-rendered Bhadoo GDIndex
@@ -1764,7 +1754,7 @@ Android's package install/update time is used as a conservative one-time fallbac
 
 This is intentionally a **clean runtime refresh, not an uninstall/data wipe**.
 The app preserves the shared StoreLimitless files, transfer records, backups,
-logs, and WebView login storage. The obsolete Redis SQLite database is retired
+logs, and WebView login storage. The obsolete legacy `redis.sqlite3` database is retired
 during upgrade; Android upload progress, locks, and transfer-session state now
 exist only while the embedded backend process is running. Android's package installer still requires the normal
 system confirmation for an APK update; an ordinary app cannot silently
@@ -1865,7 +1855,7 @@ python -m backend.database.recovery verify ~/private-storelimitless-backups/2026
 python -m backend.database.recovery restore ~/private-storelimitless-backups/2026-12-04 --confirm-empty-target
 ````
 
-The archive retains IDs, schema, sequences, file chunk references and library history; session rows are excluded. The restore refuses a populated destination and never drops data. Checksum verification detects accidental archive corruption, not malicious replacement. Keep backups confidential (password hashes and storage metadata are sensitive). Restore only trusted archives. Use a dedicated offline database, then review owner grants/RLS, start a separate backend with a fresh Redis or Android in-memory cache, sign in again, and download representative files to compare their hashes with originals. Do not switch the production database until those checks pass. A metadata archive is not a backup of Discord payload bytes. Live restore testing has not yet been completed.
+The archive retains IDs, schema, sequences, file chunk references and library history; session rows are excluded. The restore refuses a populated destination and never drops data. Checksum verification detects accidental archive corruption, not malicious replacement. Keep backups confidential (password hashes and storage metadata are sensitive). Restore only trusted archives. Use a dedicated offline database, then review owner grants/RLS, start a separate backend with a fresh process-local Python state manager, sign in again, and download representative files to compare their hashes with originals. Do not switch the production database until those checks pass. A metadata archive is not a backup of Discord payload bytes. Live restore testing has not yet been completed.
 
 ### Legacy database CSV utility
 
@@ -1903,7 +1893,7 @@ This project should be treated as a self-hosted application that requires securi
    replace hardcoded constants with environment-based configuration or a secret manager.
 2. **Keep login credentials out of URLs.** Login credentials are sent in a JSON request body, not query parameters, to avoid exposing them
    through browser history, proxy/server logs, and monitoring systems.
-3. **Keep Redis private.** Redis listens on the local host and is an internal coordination service. Do not expose it directly to the internet.
+3. **Keep process-local state private.** process-local state listens on the local host and is an internal coordination service. Do not expose it directly to the internet.
 5. **Treat public links as secrets.** Public share IDs are durable and do not currently expire; anyone with the link can view the file until
    the file is deleted. Add an explicit revocation/expiry control if time-limited sharing is required.
 6. **Use HTTPS in public deployments.** The frontend, bearer tokens, account data, and file links should not cross untrusted networks over plain HTTP.
@@ -1922,7 +1912,7 @@ This project should be treated as a self-hosted application that requires securi
 ### The app never prints “Servers started”
 
 - Check that PostgreSQL is reachable using the configured connection information.
-- Check Redis on `127.0.0.1:6379`.
+- Check backend startup logs for process-local state initialization errors.
 - Verify that Discord credentials are valid and the bot can access the configured dump channel.
 - Check the log file configured by `core/config.py`.
 - Remember that current startup waits for `Discord.ready`; a Discord startup failure can prevent the ready message even if another service has already
@@ -1937,7 +1927,7 @@ This project should be treated as a self-hosted application that requires securi
 
 - Use the refresh icon beside the clipboard and theme controls to rebuild the account's directory/file metadata cache from PostgreSQL through
   `GET /auth/tree?refresh=true`.
-- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from the process cache (Android) or Redis (desktop/cloud); it does not query
+- A hard browser reload (F5) or Android pull-to-refresh only clears the module-level in-memory tree and reloads from the process cache (Android) or process-local state (desktop/cloud); it does not query
   PostgreSQL for a new directory snapshot.
 - If the local metadata cache is unavailable, use the explicit refresh icon or sign out and sign in again.
 - If a completed upload is missing, check its tray/status and server logs; successful jobs normally refresh their destination directory automatically.
@@ -1955,7 +1945,7 @@ This project should be treated as a self-hosted application that requires securi
 - Check free disk space under `TRANSFER_PATH`.
 - Confirm that `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS` point to the intended storage bot and dump channels.
 - Verify access to the configured remote dump destination.
-- Check whether the temporary file still exists and whether the Redis upload session expired.
+- Check whether the temporary file still exists and whether the process-local state upload session expired.
 - For remote imports, submit one source per task. Direct links must return downloadable file content; Google Drive imports require an accessible file
   and configured Google API access; YouTube imports require `yt-dlp` and FFmpeg; magnet imports require `libtorrent` and reachable peers.
 - Inspect the returned upload status and server logs for the background transfer error.
@@ -1992,7 +1982,7 @@ This project should be treated as a self-hosted application that requires securi
   `backend/database/models/user.py`.
 - **Browser upload behavior and cross-device tray synchronization:** `frontend/src/pages/dashboard/components/UploadModal.jsx`,
   `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `backend/server/routers/uploads.py`, `backend/server/services/upload_state.py`,
-  `backend/server/routers/public_routes.py`, and `core/transfers/progress.py`. Keep the username-to-job Redis index and ownership checks aligned with the
+  `backend/server/routers/public_routes.py`, and `core/transfers/progress.py`. Keep the username-to-job process-local state index and ownership checks aligned with the
   API contract.
 - **Discord storage behavior:** implement and test the direct storage implementation in `core/discord_storage.py` and its shared cache interface in `core/storage.py`.
 - **Dashboard directory data, refresh, and recursive sizes:** `frontend/src/pages/dashboard/hooks/useDashboardData.js` and the authenticated
@@ -2012,8 +2002,7 @@ This project should be treated as a self-hosted application that requires securi
 - The `/home` directory is the logical root and must not become an ordinary movable/deletable folder.
 - `File.links` is the lazily hydrated in-memory representation of ordered `[message_reference, cdn_url_or_null]` pairs stored durably in `public.file_links`; `public.files` must remain free of chunk arrays.
 - `file.size`, `Discord.MAX_SIZE`, and the number of remote links must stay consistent.
-- Upload job metadata, the username-indexed job set, progress state, and active chunk-session state use different Redis keys; keep them consistent and
-  ownership-scoped. Do not assume Redis job records alone can resume process-local background tasks after a runtime restart.
+- Upload job metadata, the username-indexed job index, progress state, and active chunk-session state use separate process-local records; keep them consistent and ownership-scoped. Do not assume process-local state job records alone can resume process-local background tasks after a runtime restart.
 - Folder move/rename operations must update descendant paths.
 - Public stream tokens and bearer tokens have distinct purposes: bearer tokens authorize account actions; public tokens authorize access to a specific
   file stream/download.
@@ -2047,7 +2036,7 @@ At minimum, test the affected workflow through the same path a user uses:
 10. Restart the server and repeat a read to confirm that storage reconstruction does not depend on the disposable cache.
 11. Verify `/` opens the public landing page, `/login` and `/signup` open the corresponding auth modes, and nested `/home/...` routes still work.
 12. Navigate across several nested folders and confirm navigation uses the in-memory tree. Verify that successful login rebuilds the directory/file
-    cache, an ordinary uncached tree read uses Redis (desktop/cloud) or Android memory without querying the directory/file tables, and the explicit toolbar refresh invokes
+    cache, an ordinary uncached tree read uses process-local state (desktop/cloud) or Android memory without querying the directory/file tables, and the explicit toolbar refresh invokes
     `GET /auth/tree?refresh=true` to rebuild the cache. Confirm that hard reload and Android pull-to-refresh use `GET /auth/tree` without the refresh
     parameter. Verify the response includes active/trashed directories and files plus `storage_used_bytes`, is account-scoped, and omits `links`.
     Also verify that local mutations refresh only the affected directory through `GET /auth/directory`.
@@ -2063,7 +2052,7 @@ At minimum, test the affected workflow through the same path a user uses:
     files without staging a complete ZIP on disk. Check that an expired ZIP token is rejected and that the browser-facing response includes the required
     CORS headers in CLOUD mode.
 17. Exercise upload progress, cancellation, failure reporting, dismissal, and automatic directory synchronization after completion. Open the same
-    account on a second browser/device and verify that jobs and terminal actions are synchronized through the shared API and Redis instance. Expand the
+    account on a second browser/device and verify that jobs and terminal actions are synchronized through the shared API and process-local state instance. Expand the
     upload tray, then minimize it and confirm it returns to the originating directory.
 18. 
 19. Run the frontend lint/build scripts that are actually declared in `frontend/package.json`.
@@ -2084,7 +2073,7 @@ public-token expiry.
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
 - The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
-- Cloud mode tunnels the API and uses the separately hosted Vercel frontend. Cross-device upload-tray synchronization requires all clients to share the same API backend and Redis data store.
+- Cloud mode tunnels the API and uses the separately hosted Vercel frontend. Cross-device upload-tray synchronization requires all clients to share the same API backend and process-local state data store.
 - The database backup helper exports data; a matching tested restore/migration process is not established by the supplied code.
 - The README describes the supplied source and repository tree, including the single-request full-tree endpoint (`GET /auth/tree`), targeted directory
   refreshes, current landing/authentication routes, dashboard cache/refresh behavior, move dialog, and mobile touch gestures. Gesture descriptions
@@ -2118,7 +2107,7 @@ For licensing terms, see the repository's `LICENSE` file.
 - Google Drive file imports use a growing unbuffered destination for concurrent download/upload. Google Drive folder imports use bounded parallel file downloads and submit each ready file for upload as it completes, with per-file progress instead of waiting for the whole folder to finish.
 - Public file, stream, and ZIP responses include production-origin CORS headers so browser downloads can follow the stable Cloudflare gateway to the current
   Cloudflare tunnel. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
-- The Redis process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
+- The backend process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
   gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.
 - Running `./build.sh` without arguments builds all four desktop variants, deploys the Vercel frontend, builds Android and produces all five local artifacts. The internal desktop builder retains its platform flags.
 
@@ -2130,7 +2119,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 ### Linux frozen executable library compatibility
 
-The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, Redis, cloudflared, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.
+The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, process-local state, cloudflared, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.
 
 YouTube playlist URLs with a `list` parameter use the same selectable import dialog as torrents and HTTP directories. The backend inspects metadata first, validates selected video IDs against the playlist, and saves each selected video under the playlist title. File sizes become known during download. Individual videos retain the existing YouTube download and storage pipeline.
 
@@ -2144,7 +2133,7 @@ The scheduler maintains a safety reserve of 512 MiB to 2 GiB (2% of filesystem c
 
 ### Reservation lifecycle and network security
 
-The disk scheduler is centralized within the backend process and holds active reservations until producers, chunk ingress and cleanup have drained. A filesystem ownership lock prevents two desktop backends from scheduling against the same staging directory. Run one backend per staging filesystem/Redis registry. Old jobs are reconciled when the account next requests its upload tray. The optional `MAX_BYPASS_WAIT_SECONDS` setting in `core/ingestion/queue.py` is disabled by default to preserve smaller-job bypass; setting a positive duration allows an older waiting job to block newer admissions while active transfers drain. Unknown-size imports still use exclusive admission when metadata is insufficient.
+The disk scheduler is centralized within the backend process and holds active reservations until producers, chunk ingress and cleanup have drained. A filesystem ownership lock prevents two desktop backends from scheduling against the same staging directory. Run one backend per staging filesystem/process-local state registry. Old jobs are reconciled when the account next requests its upload tray. The optional `MAX_BYPASS_WAIT_SECONDS` setting in `core/ingestion/queue.py` is disabled by default to preserve smaller-job bypass; setting a positive duration allows an older waiting job to block newer admissions while active transfers drain. Unknown-size imports still use exclusive admission when metadata is insufficient.
 
 Direct HTTP imports use a public-address-only connection adapter, including redirects and DNS resolution. Private-network URLs are intentionally unsupported. Browser-rendered directory inspection filters outgoing HTTP requests on desktop, and Google Drive/YouTube imports validate provider identifiers. Native torrent networking, Android WebView, external provider libraries and tools are not fully isolated by the HTTP adapter. On multi-user deployments, enforce network egress restrictions at the host/container level as well. The application-level scheduler is not an OS hard disk quota.
 

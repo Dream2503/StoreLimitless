@@ -1,4 +1,4 @@
-"""Application entry point coordinating API, frontend, Redis, and storage bots."""
+"""Application entry point coordinating API, frontend, process-local state, and storage bots."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from uvicorn import Config, Server
 
 from backend.database.connection import POOL
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.app import app
 from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
-from core.runtime.binaries import start_cloudflare_tunnel, start_redis_server
+from core.runtime.binaries import start_cloudflare_tunnel
 from core.discord_storage import Discord
 from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler, disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
@@ -209,8 +209,7 @@ async def main() -> None:
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
-    redis_process: Popen[bytes] | None = start_redis_server()
-    frontend_process: Popen[bytes] | None = None
+        frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"
     frontend_server: Server | None = None
     frontend_task: Task[None] | None = None
@@ -233,8 +232,8 @@ async def main() -> None:
         write_log("INFO", Database, "PLAYWRIGHT", "server",
                   "Chromium verification/installation running in background")
 
-        await Redis.initialize()
-        write_log("INFO", Database, "LIFECYCLE", "server", "Redis connection verified")
+        await MemoryManager.initialize()
+        write_log("INFO", Database, "LIFECYCLE", "server", "Process-local state initialized")
         await Storage.initialize_cache()
         write_log("INFO", Database, "LIFECYCLE", "server", "Remote chunk cache initialized")
         # The CDN session belongs to this API event loop, not Discord's bot thread.
@@ -309,7 +308,7 @@ async def main() -> None:
 
         # Clear a stale process left behind by a previously interrupted launch.
         _release_port(8000)
-        # Initialize explicitly after Redis is ready, even in frozen builds.
+        # Initialize explicitly after MemoryManager is ready, even in frozen builds.
         # FastAPI lifespan also calls this idempotently for other ASGI entry points.
         await start_disk_scheduler()
         server = Server(Config(
@@ -429,7 +428,6 @@ async def main() -> None:
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
 
             endpoints.append(("Website", website_url))
-            endpoints.append(("Redis", "redis://127.0.0.1:6379"))
 
             label_width = max(len(label) for label, _ in endpoints)
             print("\n" + "=" * 50)
@@ -526,7 +524,7 @@ async def main() -> None:
             discord_thread.join(timeout=3)
 
         try:
-            await wait_for(Redis.close(), timeout=2)
+            await wait_for(MemoryManager.close(), timeout=2)
         except Exception:
             pass
 
@@ -542,9 +540,6 @@ async def main() -> None:
 
         for process in cloudflare_processes:
             stop_process(process, timeout=2)
-
-        if redis_process is not None:
-            stop_process(redis_process, timeout=2)
 
         if frontend_process is not None:
             stop_process(frontend_process, timeout=2)

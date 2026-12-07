@@ -13,7 +13,7 @@ psycopg-pool
 psycopg[binary]
 pydantic
 python-jose
-redis>=8.1
+
 requests
 playwright>=1.49,<2
 uvicorn

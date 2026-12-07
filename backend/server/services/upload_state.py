@@ -1,8 +1,7 @@
-"""Redis-backed upload coordination and account-scoped upload job registry."""
+"""MemoryManager-backed upload coordination and account-scoped upload job registry."""
 
 from __future__ import annotations
 
-import os
 import re
 from json import dumps, loads
 from asyncio import CancelledError, TimeoutError as AsyncTimeoutError, Task, gather, sleep, current_task
@@ -14,17 +13,10 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-# Read the Android marker directly at import time. The embedded runtime sets it
-# before importing the API; this avoids accidentally importing redis-py (which
-# is intentionally excluded from the APK) if core.config was imported earlier
-# and cached before the environment was initialized.
-if os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android":
-    from backend.database.memory_redis import LockError, LockNotOwnedError
-else:
-    from redis.exceptions import LockError, LockNotOwnedError
+from backend.database.memory_state import StateLockError, StateLockNotOwnedError
 
 from backend.database.models import File
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
@@ -82,35 +74,35 @@ async def shutdown_upload_workers() -> None:
 
 @asynccontextmanager
 async def upload_operation_lock(key: str):
-    """Bound lock contention for interactive upload operations on Redis or the Android process-local state store."""
+    """Bound lock contention for interactive upload operations on MemoryManager or the Android process-local state store."""
 
     # Retain the longer batch lease for the short metadata transaction, while
     # bounding acquisition independently of lease duration.
     lease = 300 if key.startswith("upload:batch-operation-lock:") else 60
-    lock = Redis.redis.lock(key, timeout=lease, blocking_timeout=3)
+    lock = MemoryManager.client.lock(key, timeout=lease, blocking_timeout=3)
     try:
         acquired = await lock.acquire()
-    except (LockError, TimeoutError, AsyncTimeoutError):
+    except (StateLockError, TimeoutError, AsyncTimeoutError):
         acquired = False
     if not acquired:
         raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
                             headers={"Retry-After": "2"})
     try:
         yield
-    except (LockError, TimeoutError, AsyncTimeoutError) as error:
-        # Nested metadata locks can also contend. Do not leak a Redis traceback
+    except (StateLockError, TimeoutError, AsyncTimeoutError) as error:
+        # Nested metadata locks can also contend. Do not leak a MemoryManager traceback
         # into the HTTP response or report an unfinished operation as successful.
         raise HTTPException(status_code=503, detail="Upload state is busy; retry in a moment",
                             headers={"Retry-After": "2"}) from error
     finally:
         try:
             await lock.release()
-        except LockNotOwnedError:
-            # Redis compares the ownership token atomically. Never delete a key
+        except StateLockNotOwnedError:
+            # MemoryManager compares the ownership token atomically. Never delete a key
             # that another request may now own. The operation has already ended.
             write_log("WARNING", Database, "UPLOAD LOCK", "server",
                       f"Upload operation lease expired before release: {key}")
-        except LockError:
+        except StateLockError:
             write_log("WARNING", Database, "UPLOAD LOCK", "server",
                       f"Could not release upload operation lock: {key}")
 
@@ -122,19 +114,19 @@ def upload_worker_active(job_id: str) -> bool:
 
 
 def pending_upload_key(job_id: str) -> str:
-    """Build the Redis key for an upload awaiting its first chunk."""
+    """Build the MemoryManager key for an upload awaiting its first chunk."""
 
     return f"upload:pending:{job_id}"
 
 
 def upload_session_key(job_id: str) -> str:
-    """Build the Redis key for an active chunk upload session."""
+    """Build the MemoryManager key for an active chunk upload session."""
 
     return f"upload:session:{job_id}"
 
 
 def upload_activity_key(job_id: str) -> str:
-    """Build the Redis key tracking actual body activity for an in-flight chunk request."""
+    """Build the MemoryManager key tracking actual body activity for an in-flight chunk request."""
 
     return f"upload:activity:{job_id}"
 
@@ -142,20 +134,20 @@ def upload_activity_key(job_id: str) -> str:
 async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> None:
     """Record body activity without changing the lifetime of an active upload."""
 
-    await Redis.redis.set(
+    await MemoryManager.client.set(
         upload_activity_key(job_id),
         str(time() if timestamp is None else timestamp),
     )
 
 
 def upload_chunk_progress_key(job_id: str) -> str:
-    """Build the Redis hash for display-only bytes currently arriving in each chunk."""
+    """Build the MemoryManager hash for display-only bytes currently arriving in each chunk."""
 
     return f"upload:chunk-progress:{job_id}"
 
 
 def upload_job_key(job_id: str) -> str:
-    """Build the Redis key containing ownership and display metadata for a job."""
+    """Build the MemoryManager key containing ownership and display metadata for a job."""
 
     return f"upload:job:{job_id}"
 
@@ -192,7 +184,7 @@ def resolve_upload_job_status(message: str, metadata: dict[str, object]) -> str:
 
 
 def user_upload_jobs_key(username: str) -> str:
-    """Build the Redis set key indexing upload jobs by account username."""
+    """Build the MemoryManager set key indexing upload jobs by account username."""
 
     return f"upload:user:{username}:jobs"
 
@@ -213,11 +205,11 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
         "instance": INSTANCE_ID,
         "cancelled": False,
     }
-    await Redis.set_json(upload_job_key(job_id), metadata)
-    await Redis.redis.sadd(user_upload_jobs_key(username), job_id)
+    await MemoryManager.set_json(upload_job_key(job_id), metadata)
+    await MemoryManager.client.set_add(user_upload_jobs_key(username), job_id)
 
     if batch_id:
-        batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+        batch_lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
         async with batch_lock:
             batch = await get_upload_batch_metadata(batch_id)
 
@@ -232,7 +224,7 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
                         metadata["batch_item_index"] = max(0, int(batch.get("current_index") or 0))
                     except (TypeError, ValueError):
                         metadata["batch_item_index"] = max(0, len(children) - 1)
-                    await Redis.set_json(upload_job_key(job_id), metadata)
+                    await MemoryManager.set_json(upload_job_key(job_id), metadata)
 
                 batch["child_job_ids"] = children
                 if not batch.get("current_job_id") and not batch.get("cancelled") and batch.get("status") not in {"completed", "error", "cancelled"}:
@@ -241,13 +233,13 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
                     batch["status"] = "uploading"
                     if kind == "file" and len(batch.get("items", [])) == 1:
                         batch["items"][0]["status"] = "uploading"
-                await Redis.set_json(upload_batch_key(batch_id), batch)
+                await MemoryManager.set_json(upload_batch_key(batch_id), batch)
 
                 if batch.get("cancelled"):
                     metadata["cancelled"] = True
                     metadata["cancelled_at"] = time()
-                    await Redis.set_json(upload_job_key(job_id), metadata)
-                    await Redis.set(job_id, Progress(name, "Upload cancelled", 0))
+                    await MemoryManager.set_json(upload_job_key(job_id), metadata)
+                    await MemoryManager.set(job_id, Progress(name, "Upload cancelled", 0))
                     await cleanup_upload_artifacts(job_id)
 
     write_log(
@@ -263,15 +255,15 @@ async def register_upload_job(job_id: str, *, username: str, name: str, kind: st
 async def get_upload_job_metadata(job_id: str) -> dict[str, object] | None:
     """Return persisted metadata for a job, if it still exists."""
 
-    value: object | None = await Redis.get_json(upload_job_key(job_id))
+    value: object | None = await MemoryManager.get_json(upload_job_key(job_id))
     return cast("dict[str, object]", value) if isinstance(value, dict) else None
 
 
 async def list_user_upload_jobs(username: str) -> list[dict[str, object]]:
-    """Return this user's upload jobs with current Redis-backed progress values."""
+    """Return this user's upload jobs with current MemoryManager-backed progress values."""
 
     index_key: str = user_upload_jobs_key(username)
-    raw_job_ids: set[str] = await Redis.redis.smembers(index_key)
+    raw_job_ids: set[str] = await MemoryManager.client.set_members(index_key)
     jobs: list[dict[str, object]] = []
 
     for raw_job_id in raw_job_ids:
@@ -279,15 +271,15 @@ async def list_user_upload_jobs(username: str) -> list[dict[str, object]]:
         metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
 
         if metadata is None or metadata.get("username") != username:
-            await Redis.redis.srem(index_key, job_id)
+            await MemoryManager.client.set_remove(index_key, job_id)
             continue
 
         try:
-            progress: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+            progress: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
         except KeyError:
-            await Redis.redis.srem(index_key, job_id)
-            await Redis.delete_key(upload_job_key(job_id))
+            await MemoryManager.client.set_remove(index_key, job_id)
+            await MemoryManager.delete_key(upload_job_key(job_id))
             continue
 
         message: str = str(progress.message or "")
@@ -363,7 +355,7 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
     session_key = upload_session_key(job_id)
 
     while True:
-        job_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
+        job_metadata = await MemoryManager.retry_transient(get_upload_job_metadata, job_id)
         if not job_metadata:
             raise RuntimeError("Upload job no longer exists")
         if job_metadata.get("cancelled"):
@@ -371,7 +363,7 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
         if job_metadata.get("failed"):
             raise RuntimeError("Upload failed: browser transfer stopped")
 
-        state = await Redis.retry_transient(Redis.get_json, session_key)
+        state = await MemoryManager.retry_transient(MemoryManager.get_json, session_key)
         if not isinstance(state, dict):
             raise RuntimeError("Upload session state is missing")
 
@@ -392,13 +384,13 @@ async def wait_for_all_chunks(job_id: str, file: File) -> None:
 
 
 async def record_written_range(job_id: str, start: int, end: int) -> int:
-    """Merge a completed chunk range atomically in Redis and return contiguous bytes."""
+    """Merge a completed chunk range atomically in MemoryManager and return contiguous bytes."""
 
     session_key: str = upload_session_key(job_id)
-    lock: object = Redis.redis.lock(f"upload:lock:{job_id}", timeout=30, blocking_timeout=30)
+    lock: object = MemoryManager.client.lock(f"upload:lock:{job_id}", timeout=30, blocking_timeout=30)
 
     async with lock:
-        state: object | None = await Redis.get_json(session_key)
+        state: object | None = await MemoryManager.get_json(session_key)
 
         if not isinstance(state, dict):
             raise HTTPException(status_code=404, detail="Upload session expired")
@@ -429,28 +421,28 @@ async def record_written_range(job_id: str, start: int, end: int) -> int:
         if isinstance(file_state, dict):
             file_state["size"] = contiguous
 
-        await Redis.set_json(session_key, state)
+        await MemoryManager.set_json(session_key, state)
         # Once this range is committed, the session range list becomes its source
-        # of truth. Remove the temporary in-flight marker to keep Redis state small.
-        await Redis.redis.hdel(upload_chunk_progress_key(job_id), str(start))
+        # of truth. Remove the temporary in-flight marker to keep MemoryManager state small.
+        await MemoryManager.client.hash_delete(upload_chunk_progress_key(job_id), str(start))
         await touch_upload_activity(job_id, state["last_activity"] if isinstance(state.get("last_activity"), (int, float)) else None)
         return contiguous
 
 
 def upload_batch_key(batch_id: str) -> str:
-    """Build the Redis key containing one multi-file upload task."""
+    """Build the MemoryManager key containing one multi-file upload task."""
 
     return f"upload:batch:{batch_id}"
 
 
 def user_upload_batches_key(username: str) -> str:
-    """Build the Redis set key indexing a user's upload batches."""
+    """Build the MemoryManager set key indexing a user's upload batches."""
 
     return f"upload:user:{username}:batches"
 
 
 def upload_batch_progress_key(batch_id: str) -> str:
-    """Build the Redis hash key holding sparse progress for active batch items."""
+    """Build the MemoryManager hash key holding sparse progress for active batch items."""
 
     return f"upload:batch-progress:{batch_id}"
 
@@ -485,14 +477,14 @@ async def register_upload_batch(batch_id: str, *, username: str, name: str, kind
         "created_at": time(),
         "instance": INSTANCE_ID,
     }
-    await Redis.set_json(upload_batch_key(batch_id), metadata)
-    await Redis.redis.sadd(user_upload_batches_key(username), batch_id)
+    await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
+    await MemoryManager.client.set_add(user_upload_batches_key(username), batch_id)
 
 
 async def get_upload_batch_metadata(batch_id: str) -> dict[str, object] | None:
     """Return a stored batch task when present."""
 
-    value: object | None = await Redis.get_json(upload_batch_key(batch_id))
+    value: object | None = await MemoryManager.get_json(upload_batch_key(batch_id))
     return value if isinstance(value, dict) else None
 
 
@@ -508,7 +500,7 @@ async def update_upload_batch_item_progress(
 ) -> dict[str, object]:
     """Persist only the active item's changing progress, without rewriting the full batch metadata."""
 
-    lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
 
     async with lock:
         metadata = await get_upload_batch_metadata(batch_id)
@@ -538,14 +530,14 @@ async def update_upload_batch_item_progress(
             "progress": max(0.0, min(100.0, float(progress))),
             "message": str(message or "Uploading")[:300],
         }
-        await Redis.redis.hset(upload_batch_progress_key(batch_id), str(item_index), dumps(progress_state))
+        await MemoryManager.client.hash_set(upload_batch_progress_key(batch_id), str(item_index), dumps(progress_state))
         return metadata
 
 
 async def update_upload_batch(batch_id: str, username: str, **updates: object) -> dict[str, object]:
     """Update owned batch metadata atomically, preserving files appended during progress updates."""
 
-    lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
     async with lock:
         metadata = await get_upload_batch_metadata(batch_id)
 
@@ -591,7 +583,7 @@ async def update_upload_batch(batch_id: str, username: str, **updates: object) -
             updates["total_items"] = len(normalized_items)
 
         metadata.update(updates)
-        await Redis.set_json(upload_batch_key(batch_id), metadata)
+        await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
         return metadata
 
 
@@ -620,7 +612,7 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
         return False
 
     try:
-        progress: Progress = cast("Progress", await Redis.get(child_job_id, "Progress"))
+        progress: Progress = cast("Progress", await MemoryManager.get(child_job_id, "Progress"))
     except KeyError:
         return False
 
@@ -699,12 +691,12 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
 
 
 async def cleanup_upload_artifacts(job_id: str) -> None:
-    """Remove temporary chunk files and Redis session state for an uncommitted upload."""
+    """Remove temporary chunk files and MemoryManager session state for an uncommitted upload."""
 
     paths: set[Path] = set()
 
     for key in (pending_upload_key(job_id), upload_session_key(job_id)):
-        state: object | None = await Redis.get_json(key)
+        state: object | None = await MemoryManager.get_json(key)
 
         if isinstance(state, dict):
             raw_path = state.get("file_path")
@@ -712,10 +704,10 @@ async def cleanup_upload_artifacts(job_id: str) -> None:
             if isinstance(raw_path, str) and raw_path:
                 paths.add(Path(raw_path))
 
-        await Redis.delete_key(key)
+        await MemoryManager.delete_key(key)
 
-    await Redis.delete_key(upload_activity_key(job_id))
-    await Redis.delete_key(upload_chunk_progress_key(job_id))
+    await MemoryManager.delete_key(upload_activity_key(job_id))
+    await MemoryManager.delete_key(upload_chunk_progress_key(job_id))
 
     for path in paths:
         path.unlink(missing_ok=True)
@@ -738,7 +730,7 @@ async def cancel_upload_job_state(job_id: str, username: str) -> str:
             raise HTTPException(status_code=404, detail="Upload job not found")
 
         try:
-            current: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+            current: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
         except KeyError:
             current = Progress(str(metadata.get("name") or "Upload"), "Waiting for upload", 0)
@@ -755,14 +747,14 @@ async def cancel_upload_job_state(job_id: str, username: str) -> str:
 
         metadata["cancelled"] = True
         metadata["cancelled_at"] = time()
-        await Redis.set_json(upload_job_key(job_id), metadata)
+        await MemoryManager.set_json(upload_job_key(job_id), metadata)
         current.message = "Upload cancelled"
         current.download_active = False
         current.download_speed = 0.0
         current.upload_speed = 0.0
         current.download_eta = None
         current.upload_eta = None
-        await Redis.set(job_id, current)
+        await MemoryManager.set(job_id, current)
         # Signal cancellation before releasing the finalize lock, but do not
         # await worker shutdown under the enclosing batch-operation lock.
         task_was_running = cancel_upload_task(job_id)
@@ -777,7 +769,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
     """List batch tasks with aggregate progress and the current child stage."""
 
     index_key = user_upload_batches_key(username)
-    raw_batch_ids: set[str] = await Redis.redis.smembers(index_key)
+    raw_batch_ids: set[str] = await MemoryManager.client.set_members(index_key)
     batches: list[dict[str, object]] = []
     positions = await queue_positions()
 
@@ -786,7 +778,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         metadata = await get_upload_batch_metadata(batch_id)
 
         if metadata is None or metadata.get("username") != username:
-            await Redis.redis.srem(index_key, batch_id)
+            await MemoryManager.client.set_remove(index_key, batch_id)
             continue
 
         # A previous backend cannot resume browser File handles or native
@@ -802,7 +794,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             child = await get_upload_job_metadata(str(child_id))
             if child and child.get("instance") != INSTANCE_ID and not upload_worker_active(str(child_id)):
                 try:
-                    previous = cast("Progress", await Redis.get(str(child_id), "Progress"))
+                    previous = cast("Progress", await MemoryManager.get(str(child_id), "Progress"))
                 except KeyError:
                     previous = Progress(str(child.get("name") or "Upload"), "Interrupted", 0)
                 if resolve_upload_job_status(previous.message, child) == "uploading":
@@ -812,8 +804,8 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                     previous.download_active = False
                     previous.download_speed = previous.upload_speed = 0
                     previous.download_eta = previous.upload_eta = None
-                    await Redis.set_json(upload_job_key(str(child_id)), child)
-                    await Redis.set(str(child_id), previous)
+                    await MemoryManager.set_json(upload_job_key(str(child_id)), child)
+                    await MemoryManager.set(str(child_id), previous)
 
         # The browser normally publishes current_job_id, but a frontend hot reload
         # can interrupt that PATCH after the backend has already registered the child.
@@ -845,7 +837,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 elif metadata.get("kind") == "copy":
                     child_metadata = await get_upload_job_metadata(current_child_id)
                     try:
-                        child_progress = cast("Progress", await Redis.get(current_child_id, "Progress"))
+                        child_progress = cast("Progress", await MemoryManager.get(current_child_id, "Progress"))
                     except KeyError:
                         child_progress = None
                     if child_metadata and child_metadata.get("username") == username and child_progress:
@@ -906,11 +898,11 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         current_index = int(metadata.get("current_index") or 0)
 
         # Only the current browser-upload item has live sparse progress. Keeping it in a
-        # dedicated Redis hash avoids serializing the entire appendable batch on every byte update.
+        # dedicated MemoryManager hash avoids serializing the entire appendable batch on every byte update.
         if str(metadata.get("kind") or "") == "file" and 0 <= current_index < len(items):
             active_item = items[current_index]
             if active_item.get("status") not in {"completed", "error", "failed", "cancelled", "skipped"}:
-                raw_progress = await Redis.redis.hget(upload_batch_progress_key(batch_id), str(current_index))
+                raw_progress = await MemoryManager.client.hash_get(upload_batch_progress_key(batch_id), str(current_index))
                 if raw_progress:
                     try:
                         progress_state: object = loads(raw_progress)
@@ -953,7 +945,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                     continue
 
                 try:
-                    child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                    child_progress: Progress = cast("Progress", await MemoryManager.get(child_id, "Progress"))
                 except KeyError:
                     continue
 
@@ -1015,7 +1007,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
         if current_job_id:
             try:
-                child_progress: Progress = cast("Progress", await Redis.get(current_job_id, "Progress"))
+                child_progress: Progress = cast("Progress", await MemoryManager.get(current_job_id, "Progress"))
                 current_transfer = max(0, int(child_progress.transfer or 0))
                 current_total = max(0, int(child_progress.total or 0))
                 current_upload_transfer = current_transfer
@@ -1044,8 +1036,8 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # child_progress.download_transfer, which may already include completed
                 # chunks. The committed-range worker remains unchanged.
                 if str(metadata.get("kind") or "") == "file":
-                    session_state = await Redis.get_json(upload_session_key(current_job_id))
-                    raw_chunks = await Redis.redis.hgetall(upload_chunk_progress_key(current_job_id))
+                    session_state = await MemoryManager.get_json(upload_session_key(current_job_id))
+                    raw_chunks = await MemoryManager.client.hash_get_all(upload_chunk_progress_key(current_job_id))
                     if isinstance(session_state, dict):
                         total_received = 0
                         raw_ranges = session_state.get("ranges", [])
@@ -1098,7 +1090,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # upload slot, so its own Progress object cannot sample this phase yet.
                 if str(metadata.get("kind") or "") == "file" and browser_received_bytes is not None:
                     sample_key = f"upload:batch-rate:{batch_id}:{current_job_id}:download"
-                    previous_sample = await Redis.get_json(sample_key)
+                    previous_sample = await MemoryManager.get_json(sample_key)
                     sample_now = time()
                     sample_bytes = max(0, int(browser_received_bytes))
                     if not isinstance(previous_sample, dict):
@@ -1112,7 +1104,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                         active=current_download_active and not bool(metadata.get("paused")),
                         initial_speed=current_download_speed,
                     )
-                    await Redis.set_json(sample_key, rate_state, ex=60 * 60)
+                    await MemoryManager.set_json(sample_key, rate_state, ttl_seconds=60 * 60)
                 ingestion_type = str(getattr(child_progress, "ingestion_type", "") or ingestion_type)
                 current_file_counts = getattr(child_progress, "file_counts", {}) or {}
                 last_updated_at = max(0.0, float(getattr(child_progress, "last_updated_at", 0) or 0))
@@ -1217,7 +1209,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                         items_changed = True
 
                 # The child process is the source of truth for torrent file-level progress.
-                # Rebuild the tray items from Redis on every batch poll so a frontend reload
+                # Rebuild the tray items from MemoryManager on every batch poll so a frontend reload
                 # or hot-module replacement cannot strand the tray at its last browser PATCH.
                 child_items = getattr(child_progress, "torrent_items", []) or []
                 if ingestion_type in {"google_drive_folder", "http_directory", "youtube_playlist"}:
@@ -1456,7 +1448,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             ]
         browser_ready = False
         if metadata.get("kind") == "file" and current_job_id:
-            browser_ready = queue_position == 0 and bool(await Redis.redis.exists(upload_session_key(current_job_id)))
+            browser_ready = queue_position == 0 and bool(await MemoryManager.client.key_exists(upload_session_key(current_job_id)))
             if 0 <= current_index < len(items):
                 items[current_index] = dict(items[current_index], queue_position=queue_position)
         # This only changes the serialized view. The persisted status remains
@@ -1524,13 +1516,13 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
     )
 
     try:
-        session_state: object | None = await Redis.retry_transient(Redis.get_json, upload_session_key(job_id))
+        session_state: object | None = await MemoryManager.retry_transient(MemoryManager.get_json, upload_session_key(job_id))
         download_total = int(session_state.get("total") or 0) if isinstance(session_state, dict) else 0
 
         async def pause_requested() -> bool:
             """Read the child job's authoritative pause flag for the provider scheduler."""
 
-            latest_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
+            latest_metadata = await MemoryManager.retry_transient(get_upload_job_metadata, job_id)
             if latest_metadata and latest_metadata.get("cancelled"):
                 raise CancelledError
             return bool(latest_metadata and latest_metadata.get("paused"))
@@ -1546,7 +1538,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                 pause_check=pause_requested,
         )) as upload_stream:
             async for progress in upload_stream:
-                latest_metadata = await Redis.retry_transient(get_upload_job_metadata, job_id)
+                latest_metadata = await MemoryManager.retry_transient(get_upload_job_metadata, job_id)
 
                 if latest_metadata and latest_metadata.get("cancelled"):
                     raise RuntimeError("Upload cancelled")
@@ -1556,7 +1548,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                     progress.upload_speed = 0
                     progress.download_speed = 0
 
-                await Redis.retry_transient(Redis.set, job_id, progress)
+                await MemoryManager.retry_transient(MemoryManager.set, job_id, progress)
 
         if producer_task.done() and not producer_task.cancelled():
             producer_error: BaseException | None = producer_task.exception()
@@ -1573,24 +1565,24 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                 )
 
                 if not (latest_metadata and (latest_metadata.get("failed") or latest_metadata.get("cancelled"))):
-                    await Redis.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(producer_error))[:250]}", 0))
+                    await MemoryManager.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(producer_error))[:250]}", 0))
 
                 return
 
-        lock = Redis.redis.lock(f"upload:finalize-lock:{job_id}", timeout=60, blocking_timeout=60)
+        lock = MemoryManager.client.lock(f"upload:finalize-lock:{job_id}", timeout=60, blocking_timeout=60)
 
         async with lock:
             latest_metadata = await get_upload_job_metadata(job_id)
 
             if latest_metadata is None or latest_metadata.get("cancelled"):
-                await Redis.set(job_id, Progress(file.name, "Upload cancelled", 0))
+                await MemoryManager.set(job_id, Progress(file.name, "Upload cancelled", 0))
                 return
 
             if latest_metadata.get("failed"):
                 return
 
             latest_metadata["finalizing"] = True
-            await Redis.set_json(upload_job_key(job_id), latest_metadata)
+            await MemoryManager.set_json(upload_job_key(job_id), latest_metadata)
             await file.save()
             write_log(
                 "INFO",
@@ -1604,10 +1596,10 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
             complete.download_transfer = max(file.size, 0)
             complete.download_total = download_total or max(file.size, 0)
             complete.download_active = True
-            await Redis.set(job_id, complete)
+            await MemoryManager.set(job_id, complete)
             # A lost final chunk acknowledgement may arrive after staging cleanup.
             # Retain the authenticated terminal result even if the tray row is removed.
-            await Redis.set_json(terminal_upload_job_key(job_id), {
+            await MemoryManager.set_json(terminal_upload_job_key(job_id), {
                 "job_id": job_id, "username": file.username, "name": file.name,
                 "status": "completed", "message": complete.message,
             })
@@ -1634,7 +1626,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
             )
 
             if not (metadata and metadata.get("failed")):
-                await Redis.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:250]}", 0))
+                await MemoryManager.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:250]}", 0))
 
     finally:
         if not producer_task.done():

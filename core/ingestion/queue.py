@@ -1,7 +1,6 @@
 """Machine-wide disk admission for all accounts sharing this backend.
 
-The Redis-backed registry orders pending jobs on desktop; Android uses its
-process-local in-memory Redis-compatible store. A short admission lock serializes
+The process-local registry orders pending jobs for this single backend process. A short admission lock serializes
 capacity decisions, not transfers. Active leases reserve their future disk
 growth until producers and staging cleanup have finished.
 """
@@ -19,19 +18,13 @@ from threading import Event, RLock
 from time import time
 from uuid import uuid4
 
-from backend.database.redis_server import Redis
 from core.config import TRANSFER_PATH, IS_ANDROID
 from filelock import FileLock
 from core.storage import Database
 from core.utils import write_log
 
-_QUEUE = "ingestion:space:v2:queue"
-_ACTIVE = "ingestion:space:v2:active"
-_SEQUENCE = "ingestion:space:v2:sequence"
-_LOCK = "ingestion:space:v2:admission"
-_PREFIX = "ingestion:space:v2:ticket:"
 _HEARTBEAT = 5.0
-# One API backend owns a transfer filesystem and its Redis registry.
+# One API backend owns a transfer filesystem and its process-local registry.
 # FileLock lives outside the staging directory so cleanup cannot remove it.
 _process_lock = FileLock(str(TRANSFER_PATH.parent / 'disk-scheduler.lock'))
 _admission = Lock()
@@ -102,7 +95,6 @@ _held: ContextVar[DiskLease | None] = ContextVar("disk_upload_lease", default=No
 @dataclass(slots=True)
 class IngestionUploadTicket:
     ticket_id: str
-    key: str
     label: str = "upload"
     username: str = ""
     size: int | None = None
@@ -187,10 +179,6 @@ async def require_staging_size(size: int | None) -> None:
             if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
                 raise OSError("Transfer cancelled")
             budget = reservation_bytes(size)
-            await Redis.set_json(_PREFIX + lease.ticket_id, {
-                "size": size, "root": str(lease.root), "budget": budget,
-                "instance": INSTANCE_ID,
-            })
             lease.budget = budget
             _unknown_active.discard(lease.ticket_id)
             _shared_unknown_active.discard(lease.ticket_id)
@@ -281,18 +269,9 @@ async def is_active_ticket(ticket_id: str) -> bool:
 
 
 async def queue_positions() -> dict[str, int]:
-    """Snapshot only the live scheduler state; no Redis round trip per rank."""
+    """Snapshot only the live scheduler state; no remote round trip per rank."""
     return {**{tid: i for i, tid in enumerate(_waiting, 1)},
             **{tid: 0 for tid in _active_leases}}
-
-
-async def _publish_active(ticket: IngestionUploadTicket, lease: DiskLease) -> None:
-    # Active records deliberately have no TTL. Local ownership is retained even
-    # when Redis is unavailable, until the producer and cleanup have drained.
-    await Redis.set_json(ticket.key, {"size": ticket.size, "root": str(lease.root),
-                                     "budget": lease.budget, "instance": INSTANCE_ID})
-    await Redis.redis.zadd(_ACTIVE, {ticket.ticket_id: time()})
-    await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
 
 
 async def _schedule() -> None:
@@ -340,7 +319,6 @@ async def _schedule() -> None:
                     budget = available if ticket.size is None else reservation_bytes(ticket.size)
                     lease = DiskLease(ticket.ticket_id, ticket.root, budget)
                     # Track unknown status separately; its real budget remains usable.
-                    await _publish_active(ticket, lease)
                     _active_leases[candidate] = lease
                     _waiting.pop(candidate)
                     ticket.claimed = True
@@ -390,17 +368,13 @@ async def start_disk_scheduler() -> None:
     _admission = Lock()
     _wakeup = AsyncEvent()
     if not IS_ANDROID:
-        # The supported architecture is one backend process per local Redis/
+        # The supported architecture is one backend process per local
         # transfer filesystem. Refuse a second writer rather than overcommit.
         _process_lock.acquire(timeout=0)
     try:
         # The exclusive process lock proves the previous backend has exited.
         # Its old reservations are no longer eligible; user job history is
         # reconciled separately against this new instance ID.
-        for key in (_QUEUE, _ACTIVE):
-            for tid in await Redis.redis.zrange(key, 0, -1):
-                await Redis.delete_key(_PREFIX + str(tid))
-            await Redis.delete_key(key)
         _scheduler_stopping = False
         _scheduler = create_task(_schedule(), name="disk-admission-scheduler")
         write_log("INFO", Database, "UPLOAD QUEUE", "server",
@@ -440,7 +414,7 @@ async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLeas
     try:
         while not ticket.closed:
             await sleep(_HEARTBEAT)
-            if not await Redis.redis.exists(ticket.key):
+            if _active_leases.get(ticket.ticket_id) is not lease or lease.stop.is_set():
                 raise RuntimeError("Disk reservation lost")
     except CancelledError:
         raise
@@ -456,8 +430,7 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
                                    shared_unknown: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
     if inherited is not None:
-        return IngestionUploadTicket(inherited.ticket_id, _PREFIX + inherited.ticket_id,
-                                     claimed=True, inherited=True)
+        return IngestionUploadTicket(inherited.ticket_id, claimed=True, inherited=True)
     if not disk_scheduler_running():
         raise RuntimeError("Disk scheduler is unavailable; restart the backend")
     tid = ticket_id or uuid4().hex
@@ -465,7 +438,7 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     if not root.is_relative_to(TRANSFER_PATH.resolve()):
         raise ValueError("Invalid transfer staging directory")
     size = None if size is None else max(0, int(size))
-    ticket = IngestionUploadTicket(tid, _PREFIX + tid, label=str(label)[:160],
+    ticket = IngestionUploadTicket(tid, label=str(label)[:160],
                                    username=username, size=size, root=root,
                                    shared_unknown=shared_unknown)
     ticket.ready = get_running_loop().create_future()
@@ -475,9 +448,6 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
             raise OSError("Transfer is larger than this server's usable disk capacity")
         if tid in _waiting or tid in _active_leases:
             raise RuntimeError("Duplicate disk reservation")
-        await Redis.set_json(ticket.key, {"size": size, "root": str(root), "instance": INSTANCE_ID})
-        sequence = await Redis.redis.incr(_SEQUENCE)
-        await Redis.redis.zadd(_QUEUE, {tid: sequence})
         _waiting[tid] = ticket
     _wakeup.set()
     write_log("INFO", Database, "UPLOAD QUEUE", username or "system",
@@ -494,14 +464,6 @@ async def _release(ticket: IngestionUploadTicket) -> None:
         _shared_unknown_active.discard(ticket.ticket_id)
         if ticket.ready is not None and not ticket.ready.done():
             ticket.ready.cancel()
-        try:
-            await Redis.redis.zrem(_QUEUE, ticket.ticket_id)
-            await Redis.redis.zrem(_ACTIVE, ticket.ticket_id)
-            await Redis.delete_key(ticket.key)
-        except Exception as error:
-            # Stale Redis entries are display-independent and removed on restart.
-            write_log("WARNING", Database, "UPLOAD QUEUE", ticket.username or "system",
-                      f"Reservation registry cleanup deferred ({type(error).__name__})")
     _wakeup.set()
 
 

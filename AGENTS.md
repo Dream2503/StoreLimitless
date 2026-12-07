@@ -9,11 +9,11 @@
 ## 1. Non-negotiable working rules
 
 1. **Understand before editing.** Do not start changing files based only on a user description, filename, old conversation, or assumption. Inspect the current implementation first.
-2. **Trace the complete feature path.** Follow callers, callees, data structures, API contracts, persistence, background tasks, UI state, cancellation, and error handling that participate in the requested behavior. A feature can span the frontend, API, core transfer code, database, Redis, Discord, and Android.
+2. **Trace the complete feature path.** Follow callers, callees, data structures, API contracts, persistence, background tasks, UI state, cancellation, and error handling that participate in the requested behavior. A feature can span the frontend, API, core transfer code, database, process-local state, Discord, and Android.
 3. **Treat current code as the implementation source of truth.** Use tests, schemas, configuration, and runtime/build scripts to confirm behavior. Documentation can lag. When you find a mismatch, verify which behavior is current and update the documentation in the same task.
 4. **Preserve unrelated work.** Inspect `git status` and the diff before editing. Do not discard, overwrite, stash, reset, clean, or reformat unrelated user changes. Never use destructive Git operations unless the user explicitly requests them.
 5. **Keep changes focused and complete.** Prefer a small end-to-end implementation over a broad rewrite. Do not leave placeholder functions, fake success paths, commented-out alternatives, or TODOs in place of requested functionality.
-6. **Preserve compatibility deliberately.** Before changing a database field, API payload, serialized Redis value, persisted file format, URL, or frontend/backend contract, find every reader and writer and decide how existing data and clients remain compatible.
+6. **Preserve compatibility deliberately.** Before changing a database field, API payload, serialized process-local state value, persisted file format, URL, or frontend/backend contract, find every reader and writer and decide how existing data and clients remain compatible.
 7. **Do not invent project facts.** If a path, command, feature, dependency, test, or behavior is uncertain, inspect it. Clearly distinguish verified facts from assumptions.
 8. **Report validation honestly.** State exactly which checks were run and their results. Never say a build or test passed if it was not run. Explain environmental blockers such as missing local credentials or unavailable external services.
 9. **Do not deploy or publish accidentally.** Some build modes deploy to Vercel and publish GitHub release assets. Do not run deployment or release-publishing workflows unless the user requested that outcome.
@@ -59,7 +59,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Application API:** Python with FastAPI, located in `backend/server/`.
 - **Core runtime and transfers:** Python service lifecycle, storage coordination, file transfer, streaming, external tools, and shared utilities in `core/`.
 - **Database:** PostgreSQL for users, directory/file metadata, and ordered references to stored file chunks.
-- **Coordination/cache:** Redis for cached models and upload-job/session state.
+- **Coordination/cache:** process-local state for cached models and upload-job/session state.
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
 - **Stable deployment proxy:** Cloudflare CDN Worker under `backend/cloudflare/`.
@@ -71,10 +71,10 @@ The separate Python SDK repository is not part of this tracked application tree.
 
 - The browser talks to the StoreLimitless HTTP API; it does not talk directly to Discord or PostgreSQL.
 - `backend/server/` owns HTTP routes, authentication, validation, and API-facing operations.
-- `backend/database/` owns database models, PostgreSQL connectivity/schema setup, Redis integration, and database export utilities.
+- `backend/database/` owns database models, PostgreSQL connectivity/schema setup, process-local state integration, and database export utilities.
 - `core/` owns application lifecycle, shared storage/transfer operations, Discord integration, streaming/byte-range reads, caching, progress, and supporting utilities.
 - PostgreSQL stores metadata and ordered chunk references; Discord stores the file bytes.
-- Redis supports coordination and cached/job state. It is not the durable file-byte store.
+- process-local state supports coordination and cached/job state. It is not the durable file-byte store.
 - `backend/cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
 
 ### Important product invariants
@@ -83,7 +83,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - Preserve the relationship between virtual directories, file metadata, and ordered Discord chunk references. A file must be reconstructed in the original byte order.
 - Keep user/account scoping and ownership checks intact for database queries, public links, file operations, and upload jobs.
 - HTTP login sessions are positive PostgreSQL records in device_sessions, keyed by SHA-256 of the signed device credential and linked to the stable users.session_id UUID. No login TTL or startup epoch. Logout removes only the presented hash. Private stream/download/ZIP links require a live device session; never authorize using only the account UUID or absence of a revocation marker.
-- Preserve the distinction between durable database state and transient Redis/cache/job state.
+- Preserve the distinction between durable database state and transient process-local state/cache/job state.
 - Video/file streaming is based on reading stored source bytes with HTTP range/seek support. Android Media3 requests progressively stream the first required Discord range; complete-part cache and the legacy ordered path remain in place for non-Media3 clients. Do not introduce transcoding, remuxing, or a different media pipeline unless the task explicitly requires it. Inspect the current player and Android media implementation before changing media behavior.
 - Browser-file batches and remote-import tasks have different flows. Inspect the current queue/session implementation rather than assuming they share the same lifecycle.
 
@@ -93,7 +93,7 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 
 | Path | Responsibility |
 |---|---|
-| `core/main.py` | Application startup/shutdown and coordination of API, frontend, Redis, and storage services |
+| `core/main.py` | Application startup/shutdown and coordination of API, frontend, process-local state, and storage services |
 | `core/config.py` | Runtime paths and configuration constants |
 | `core/storage.py` | Shared storage/database abstractions and access points |
 | `core/utils/`, `core/runtime/`, `core/cache.py` | Shared utilities, process lifecycle and synchronized cache |
@@ -105,7 +105,8 @@ Use this map to find likely entry points. Confirm current paths and responsibili
 | `backend/server/security.py`, `jwt_handler.py` | Password/public-token security and authentication token handling |
 | `backend/database/connection.py` | PostgreSQL pool, schema initialization, and migrations |
 | `backend/database/models/` | User, directory, and file persistence operations |
-| `backend/database/redis_server.py` | Redis client, cache, and serialized job/session data |
+| `backend/database/state_store.py` | process-local state manager, metadata cache, and serialized job/session data |
+| `backend/database/memory_state.py` | Python dictionary/collection storage, TTLs, transactions, and asyncio locks |
 | `frontend/src/` | React application, routes, views, upload workflows, and player UI |
 | `backend/cloudflare/` | CDN registry and DAV Workers |
 | `android/app/` | Android app, WebView/native integration, Gradle and Chaquopy configuration |
@@ -139,20 +140,20 @@ When investigating a feature, use repository-wide search to find all references 
 - Do not log or expose Discord tokens, message secrets, or private attachment links.
 - Never assume a Discord API call is instantaneous or infallible. Preserve appropriate rate-limit handling, retry limits, and cancellation behavior.
 
-### Redis and job state
+### process-local state and job state
 
-- Inspect the Redis client, serialization/deserialization code, key naming, expiration behavior, and every producer/consumer before changing cached or job data.
-- Redis state may be transient. Do not make it the only copy of information required to recover durable files.
-- **File chunk references:** PostgreSQL keeps display metadata in `public.files` and the ordered `[message_reference, cdn_url_or_null]` pairs in the one-to-one `public.file_links` table. Never add chunk JSON back to `files`. Login, explicit refresh and listing queries read only `jsonb_array_length(file_links.links)` as `total_parts`; they must not fetch or deserialize the link arrays. Listing models remain unloaded and carry a part count; never overwrite links from an unloaded model. Individual content operations hydrate the selected file on demand, with owner/version-scoped Redis keys and expiry. File metadata plus chunk-reference inserts/replacements must commit atomically; CDN URL refreshes update only `file_links`. Deleting a file cascades to its `file_links` row. The generic tree-record mapper accepts `total_parts` and legacy cached `links` values without hydrating source links. Normal startup skips schema DDL when direct pg_catalog row checks confirm the current schema. Do not use information_schema.columns or deparse defaults for the readiness probe; these may acquire application relation locks. Actual migrations retain bounded lock/statement waits. Desktop shutdown closes the PostgreSQL pool.
+- Inspect the process-local state client, serialization/deserialization code, key naming, expiration behavior, and every producer/consumer before changing cached or job data.
+- process-local state state may be transient. Do not make it the only copy of information required to recover durable files.
+- **File chunk references:** PostgreSQL keeps display metadata in `public.files` and the ordered `[message_reference, cdn_url_or_null]` pairs in the one-to-one `public.file_links` table. Never add chunk JSON back to `files`. Login, explicit refresh and listing queries read only `jsonb_array_length(file_links.links)` as `total_parts`; they must not fetch or deserialize the link arrays. Listing models remain unloaded and carry a part count; never overwrite links from an unloaded model. Individual content operations hydrate the selected file on demand, with owner/version-scoped process-local state keys and expiry. File metadata plus chunk-reference inserts/replacements must commit atomically; CDN URL refreshes update only `file_links`. Deleting a file cascades to its `file_links` row. The generic tree-record mapper accepts `total_parts` and legacy cached `links` values without hydrating source links. Normal startup skips schema DDL when direct pg_catalog row checks confirm the current schema. Do not use information_schema.columns or deparse defaults for the readiness probe; these may acquire application relation locks. Actual migrations retain bounded lock/statement waits. Desktop shutdown closes the PostgreSQL pool.
 - **Directory/file metadata cache policy:** User.get() and warm tree/directory reads remain cache-only. Explicit password login or GET /auth/tree?refresh=true rebuilds the account cache; additionally, after successful durable device-session authorization, a missing account cache is rebuilt through single-flight recovery so restarts do not require a login. Never recover metadata for an unauthenticated request. Ordinary navigation, reload, and upload completion must not rebuild a warm cache.
 - Keep upload job/session state consistent across creation, progress updates, completion, failure, cancellation, and cleanup.
-- LOCAL desktop and Android sidebar cache-clear actions may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear legacy `redis.sqlite3`/WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action. Android now uses a process-local in-memory Redis-compatible store; old SQLite state files are not read as live application state and are retired by the Android runtime migration.
+- LOCAL desktop and Android sidebar cache-clear actions may remove only reusable downloaded chunks under `Storage.CACHE_DIR` (`transfer/cached/`). Never clear legacy `redis.sqlite3`/WAL/SHM files, backups, active per-job transfer staging, or upload/download session state as part of that action. Desktop and Android both use the same process-local Python state manager; old SQLite state files are not read as live application state and are retired by the Android runtime migration.
 - The clipboard backend document remains authoritative. It supports legacy text/image/file records and composite `entry` records with an optional title, text content, and up to 20 attachments. Each attachment is independently validated and may be up to 10 MB inclusive; do not apply an aggregate 10 MB limit. `POST /auth/clipboard` creates entries and `PUT /auth/clipboard/{item_id}` replaces an entry while preserving its ID and creation timestamp. Keep legacy records readable. Website and Android WebView clients maintain an account-scoped persistent IndexedDB snapshot, sync it after login and after the explicit PostgreSQL force-refresh action, and update it after clipboard mutations.
-- When changing a serialized structure, account for old values that may remain in Redis until expiry or are read by another running version.
+- When changing a serialized structure, account for old values that may remain in process-local state until expiry or are read by another running version.
 
 ### Uploads, downloads, and streaming
 
-- Trace the entire flow across browser/API, upload session, worker/queue, Discord chunk transfer, database finalization, Redis progress, and frontend tray.
+- Trace the entire flow across browser/API, upload session, worker/queue, Discord chunk transfer, database finalization, process-local state progress, and frontend tray.
 - Preserve correct ordering, per-file status, progress semantics, and cleanup of temporary/partial data.
 - Review concurrency limits and memory/disk usage before increasing parallelism or buffering.
 - Cancellation must be safe against in-flight work and database finalization. Do not leave a partial file record or orphaned temporary state.
@@ -269,7 +270,7 @@ These modes can access external services, install missing tools, deploy, update 
 This applies to:
 - New features and feature removals.
 - Bug fixes and behavior changes.
-- API, database, Redis, storage, upload, download, streaming, or authentication changes.
+- API, database, process-local state, storage, upload, download, streaming, or authentication changes.
 - Frontend routes, components, interactions, and user-visible behavior.
 - Android/native/runtime/build/deployment/configuration changes.
 - Refactors or file moves that change where an agent should look or how a subsystem works.
@@ -300,6 +301,6 @@ Required maintenance procedure:
 - **2026-12-07:** Clipboard composer title is a compact, single-line 40px input; the main text editor retains its larger multiline sizing.
 
 - **2026-12-07:** Dashboard progress resets remain optimistic and file/folder favorites use per-item serialized background queues. Rapid favorite toggles update the UI immediately, coalesce intermediate states, and persist the latest requested value without refreshing the directory tree. Failed final writes restore only the affected item. Folder-card action controls appear on hover or keyboard focus-visible, and do not stay open from mouse-click focus.
-- **2026-12-07:** Replace Android's SQLite Redis facade with `MemoryRedisClient`, a process-local in-memory implementation of the Redis-compatible string/hash/set/sorted-set, TTL, pipeline, lock, and ingestion-script operations used by the app. PostgreSQL remains authoritative for account/file metadata; missing Android metadata is rebuilt through the authenticated tree path after runtime restart. Upload progress, locks, and transfer-session state are volatile and are not restored when the embedded server stops. Android no longer migrates legacy `redis.sqlite3` state into the active runtime. Backend/Android build and device validation pending.
+- **2026-12-07:** Replace the external Redis service and Android's SQLite state facade with `MemoryStateClient`, a native process-local Python state store backed by dictionaries, collections, and `asyncio` locks. PostgreSQL remains authoritative for account/file metadata; missing Android metadata is rebuilt through the authenticated tree path after runtime restart. Upload progress, locks, and transfer-session state are volatile and are not restored when the embedded server stops. Legacy `redis.sqlite3` files are discarded and are never read as active state. Desktop/Android source migration committed; build and device validation pending.
 
 - **2026-12-07:** Clipboard entries support an optional title, combined text and multiple attachments, editing, and per-attachment strict-under-10-MB validation (up to 20 attachments per entry). New composite records coexist with legacy text/image/file records; edits preserve the entry ID and creation timestamp, and the account-scoped IndexedDB snapshot is updated after mutations. Frontend build and live browser/Android API validation pending.

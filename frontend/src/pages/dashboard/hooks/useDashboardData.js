@@ -4,16 +4,17 @@ import {endAuthSession, getToken} from "../utils.js";
 
 const HOME_PATH = "/home";
 
-// Keep one account's tree in JavaScript memory so leaving and returning to the
-// dashboard does not trigger another full scan. A browser reload clears it.
-let inMemoryTreeCache = null;
+// Keep one tree snapshot per authenticated account in JavaScript memory.
+// The Map is indexed by the session token; a browser reload clears every entry.
+const inMemoryTreeCache = new Map();
 
 function readTreeCache(token) {
-    return token && inMemoryTreeCache?.token === token ? inMemoryTreeCache : null;
+    return token ? inMemoryTreeCache.get(token) ?? null : null;
 }
 
 export function clearDashboardTreeCache(token) {
-    if (!token || inMemoryTreeCache?.token === token) inMemoryTreeCache = null;
+    if (!token) inMemoryTreeCache.clear();
+    else inMemoryTreeCache.delete(token);
 }
 
 function normalizeDirectoryPath(value) {
@@ -157,8 +158,7 @@ export default function useDashboardData(currentFolder, navigate) {
             }
 
             try {
-                // Ordinary loads read the backend metadata cache: Redis on desktop/cloud,
-                // and the process-local in-memory adapter on Android.
+                // Ordinary loads read the backend process's in-memory metadata snapshot.
                 // Only the explicit toolbar action requests a PostgreSQL rebuild.
                 const treeUrl = refreshFromPostgres
                     ? `${API_URL}/auth/tree?refresh=true`
@@ -300,12 +300,12 @@ export default function useDashboardData(currentFolder, navigate) {
         if (!hadCacheAtMountRef.current) void fetchFiles();
     }, [fetchFiles]);
 
-    // Keep the latest successful tree in memory across SPA route unmounts. This
-    // is intentionally not localStorage/sessionStorage, so F5 starts a fresh scan.
+    // Keep each account's latest successful tree in memory across SPA route
+    // unmounts. This is intentionally not browser storage, so F5 starts fresh.
     useEffect(() => {
         const token = getToken();
         if (treeLoaded && token) {
-            inMemoryTreeCache = {token, files, folders: folderRecords, storageUsed};
+            inMemoryTreeCache.set(token, {files, folders: folderRecords, storageUsed});
         }
     }, [files, folderRecords, storageUsed, treeLoaded]);
 

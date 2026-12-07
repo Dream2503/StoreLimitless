@@ -80,11 +80,11 @@ internal object EmbeddedPythonRuntime {
         }
 
         // Preserve user files, backups, logs, and reusable transfer data from older
-        // layouts. Android's operational Redis-compatible store is now in memory;
+        // layouts. Android's operational state store is now process-local;
         // persisted SQLite state from older APKs is intentionally not migrated.
         migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
         migratePreviousSharedLayout(storageRoot, transferDirectory)
-        discardLegacyRedisDatabase(transferDirectory, app.filesDir, storageRoot)
+        discardLegacyStateDatabase(transferDirectory, app.filesDir, storageRoot)
 
         // Compare the source-derived backend identity from this APK with the
         // last successfully started build. If backend code changed, remove
@@ -166,12 +166,12 @@ internal object EmbeddedPythonRuntime {
         copyTreeMissing(File(oldPrivateRoot, "backup"), File(transferDirectory, "backup"))
     }
 
-    private fun discardLegacyRedisDatabase(vararg roots: File) {
+    private fun discardLegacyStateDatabase(vararg roots: File) {
         roots.forEach { root ->
             listOf("redis.sqlite3", "redis.sqlite3-wal", "redis.sqlite3-shm").forEach { name ->
                 val legacyState = File(root, name)
                 if (legacyState.exists() && !legacyState.delete()) {
-                    Log.w(TAG, "Could not remove obsolete Redis SQLite state file: ${legacyState.absolutePath}")
+                    Log.w(TAG, "Could not remove obsolete legacy SQLite state file: ${legacyState.absolutePath}")
                 }
             }
         }

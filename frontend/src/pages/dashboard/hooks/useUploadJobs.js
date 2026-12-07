@@ -105,7 +105,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 pollTimer = null;
             }
 
-            // Idle tabs do not need to query Redis while hidden. Active tabs keep
+            // Idle tabs do not need to query process-local state while hidden. Active tabs keep
             // polling in the background so a cancellation made on another device
             // can still stop an in-progress transfer.
             if (document.visibilityState !== "visible" && !hasActiveUploads.current) return;
@@ -254,7 +254,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         createdAt: Number(batch.created_at) || 0,
                     };
 
-                    // The backend list endpoint already merges Redis child progress
+                    // The backend list endpoint already merges process-local state child progress
                     // and torrent item state into this batch. No per-child HTTP reads.
                     return normalized;
                 });

@@ -1394,7 +1394,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     ticket = await enqueue_ingestion_upload(file.name or "Torrent", file.username)
 
     async def run_torrent():
-        # Hold the single Redis FIFO slot through metadata, all payload
+        # Hold the single process-local FIFO slot through metadata, all payload
         # downloads, every child upload, database saves and native cleanup.
         async with ingestion_upload_slot(ticket):
             temp_dir = (staging_root(TRANSFER_PATH / "torrent-download") / uuid4().hex).resolve()

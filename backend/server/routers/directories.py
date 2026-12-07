@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from backend.database.models import Directory, File, User
 from backend.database.connection import POOL
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import OAuth2_scheme, get_authenticated_cached_user, get_current_user, get_current_username
 from backend.server.security import create_public_directory_share_id, create_public_share_id, create_public_stream_token, create_public_zip_token, create_session_bound_stream_token
 from backend.server.utils import perform_validation
@@ -218,7 +218,7 @@ async def update_directory_activity(
         raise HTTPException(status_code=404, detail="Folder not found")
     directory.favorite = bool(row["favorite"])
     directory.tags = list(row["tags"] or [])
-    await Redis.set(f"user:{user.username}:directories", directory)
+    await MemoryManager.set(f"user:{user.username}:directories", directory)
     return {"id": did, "favorite": directory.favorite, "tags": directory.tags}
 
 
@@ -239,7 +239,7 @@ async def get_file_tree(
         refresh: bool = Query(False, description="Explicitly rebuild this user's metadata cache from PostgreSQL"),
         username: str = Depends(get_current_username),
 ) -> JSONResponse:
-    """Return the authenticated user's complete file tree from Redis or Android memory.
+    """Return the authenticated user's complete file tree from MemoryManager or Android memory.
 
     Ordinary tree reads use the cache. A valid durable session can recover a
     missing cache after restart; explicit refresh rebuilds it on demand. Android's
@@ -252,13 +252,13 @@ async def get_file_tree(
         if refreshed_user is None:
             raise HTTPException(status_code=404, detail="User not found while refreshing account metadata")
         user = refreshed_user
-        await Redis.set(f"user:{username}", user)
+        await MemoryManager.set(f"user:{username}", user)
         # Expired trash is removed only during an explicit metadata refresh or login.
         await File.purge_expired(username)
     else:
         user = await get_authenticated_cached_user(username)
 
-    directory_records, file_records = await Redis.get_tree_records(user.username)
+    directory_records, file_records = await MemoryManager.get_tree_records(user.username)
     directory_path_by_id = {
         int(directory["id"]): str(directory["path"])
         for directory in directory_records

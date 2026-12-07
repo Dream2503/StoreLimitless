@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from backend.database.models import Directory, File, User
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import resolve_public_share_id, verify_public_stream_token
 from backend.server.utils import perform_validation
@@ -137,7 +137,7 @@ async def upload_file(
         batch_id: str = Header("", alias="X-Upload-Batch-Id"),
         user: User = Depends(get_current_user)
 ) -> JSONResponse:
-    """Create an upload job and store its initial metadata in Redis."""
+    """Create an upload job and store its initial metadata in MemoryManager."""
 
     file_name = perform_validation(file_name, "file_name")
 
@@ -175,11 +175,11 @@ async def upload_file(
         links=[],
         username=user.username
     )
-    await Redis.set_json(
+    await MemoryManager.set_json(
         pending_upload_key(job_id),
         {"file": file.model_dump(mode="json"), "file_path": str(file_path), "username": user.username},
     )
-    await Redis.set(job_id, Progress(file_name, "Waiting for disk space", 0))
+    await MemoryManager.set(job_id, Progress(file_name, "Waiting for disk space", 0))
     await register_upload_job(
         job_id,
         username=user.username,
@@ -219,16 +219,16 @@ async def upload_file(
         if latest_batch is None or latest_batch.get("username") != user.username or latest_batch.get("cancelled") or latest_batch.get("status") in {
             "cancelled", "completed", "error"}:
             await cleanup_upload_artifacts(job_id)
-            await Redis.redis.srem(user_upload_jobs_key(user.username), job_id)
-            await Redis.delete_key(upload_job_key(job_id))
-            await Redis.delete(job_id, "Progress")
+            await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+            await MemoryManager.delete_key(upload_job_key(job_id))
+            await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
     try:
         ticket = await enqueue_ingestion_upload(file_name, user.username, size=file_size,
                                                 ticket_id=job_id, root=file_path.parent)
     except Exception as error:
-        await Redis.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+        await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         await cleanup_upload_artifacts(job_id)
         return JSONResponse({"job_id": job_id})
 
@@ -247,12 +247,12 @@ async def upload_file(
                         "username": user.username, "total": file_size, "ranges": [],
                         "contiguous": 0, "received_chunk": False, "last_activity": time(), "started_at": time(),
                     }
-                    await Redis.set_json(upload_session_key(job_id), new_state)
-                    await Redis.delete_key(pending_upload_key(job_id))
+                    await MemoryManager.set_json(upload_session_key(job_id), new_state)
+                    await MemoryManager.delete_key(pending_upload_key(job_id))
                     initial = Progress(file_name, "Receiving and uploading", file_size)
                     initial.download_active = True
                     initial.download_total = file_size
-                    await Redis.set(job_id, initial)
+                    await MemoryManager.set(job_id, initial)
                     producer = create_task(wait_for_all_chunks(job_id, file))
                     await run_chunk_upload_job(job_id, file, file_path, producer)
                 finally:
@@ -265,12 +265,12 @@ async def upload_file(
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled") and not latest.get("failed"):
-                await Redis.set(job_id, Progress(file_name, "Upload failed: disk reservation interrupted", 0))
+                await MemoryManager.set(job_id, Progress(file_name, "Upload failed: disk reservation interrupted", 0))
             raise
         except Exception as error:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled"):
-                await Redis.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+                await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         finally:
             await cancel_ingestion_upload(ticket)
             await cleanup_upload_artifacts(job_id)
@@ -303,13 +303,13 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             raise HTTPException(status_code=404, detail="Upload job not found")
 
         try:
-            progress: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+            progress: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
         except KeyError:
             progress = Progress(str(metadata.get("name") or "Upload"), "Upload status unavailable", 0)
 
         message: str = str(progress.message or "")
-        session = await Redis.get_json(upload_session_key(job_id)) if include_received_ranges else None
+        session = await MemoryManager.get_json(upload_session_key(job_id)) if include_received_ranges else None
         received = {}
         if include_received_ranges and isinstance(session, dict):
             received = {
@@ -322,7 +322,7 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             "name": str(metadata.get("name") or progress.name or "Upload"),
             "status": resolve_upload_job_status(message, metadata),
             "queue_position": (await queue_positions()).get(job_id),
-            "browser_ready": bool(await Redis.redis.exists(upload_session_key(job_id))),
+            "browser_ready": bool(await MemoryManager.client.key_exists(upload_session_key(job_id))),
             "paused": bool(metadata.get("paused")),
             "message": message,
             "transfer": max(0, int(progress.transfer or 0)),
@@ -339,7 +339,7 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             "last_updated_at": max(0.0, float(getattr(progress, "last_updated_at", 0) or 0)),
         })
 
-    terminal: object = await Redis.get_json(terminal_upload_job_key(job_id))
+    terminal: object = await MemoryManager.get_json(terminal_upload_job_key(job_id))
 
     if not isinstance(terminal, dict) or terminal.get("username") != user.username:
         raise HTTPException(status_code=404, detail="Upload job not found")
@@ -359,14 +359,14 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
     metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
 
     if metadata is None:
-        await Redis.redis.srem(user_upload_jobs_key(user.username), job_id)
+        await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
         return JSONResponse({"message": "Upload job dismissed"})
 
     if metadata.get("username") != user.username:
         raise HTTPException(status_code=404, detail="Upload job not found")
 
     try:
-        current: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+        current: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
     except KeyError:
         current = Progress(str(metadata.get("name") or "Upload"), "Upload failed", 0)
@@ -379,7 +379,7 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
     if upload_worker_active(job_id):
         raise HTTPException(status_code=409, detail="Upload cleanup is still running; try removing it again shortly")
 
-    await Redis.set_json(
+    await MemoryManager.set_json(
         terminal_upload_job_key(job_id),
         {
             "job_id": job_id,
@@ -387,12 +387,11 @@ async def dismiss_upload_job(job_id: str, user: User = Depends(get_current_user)
             "name": str(metadata.get("name") or current.name or "Upload"),
             "status": terminal_status,
             "message": current_message,
-        },
-        ex=24 * 60 * 60,
+        }, ttl_seconds=24 * 60 * 60,
     )
-    await Redis.redis.srem(user_upload_jobs_key(user.username), job_id)
-    await Redis.delete_key(upload_job_key(job_id))
-    await Redis.delete(job_id, "Progress")
+    await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+    await MemoryManager.delete_key(upload_job_key(job_id))
+    await MemoryManager.delete(job_id, "Progress")
     return JSONResponse({"message": "Upload job dismissed"})
 
 
@@ -409,7 +408,7 @@ async def fail_upload_job(job_id: str, message: str = Body(..., embed=True, max_
         raise HTTPException(status_code=400, detail="Only browser file uploads can report transfer failures")
 
     try:
-        current: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+        current: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
     except KeyError:
         raise HTTPException(status_code=404, detail="Upload job not found")
@@ -425,12 +424,12 @@ async def fail_upload_job(job_id: str, message: str = Body(..., embed=True, max_
     detail = " ".join(sanitize_sensitive_urls(message).split())[:300] or "Browser file transfer failed"
     metadata["failed"] = True
     metadata["failed_at"] = time()
-    await Redis.set_json(upload_job_key(job_id), metadata)
+    await MemoryManager.set_json(upload_job_key(job_id), metadata)
     failure = Progress(str(metadata.get("name") or current.name), f"Upload failed: {detail}", current.total)
     failure.transfer = current.transfer
-    await Redis.set(job_id, failure)
+    await MemoryManager.set(job_id, failure)
     cancel_upload_task(job_id)
-    await Redis.delete_key(pending_upload_key(job_id))
+    await MemoryManager.delete_key(pending_upload_key(job_id))
     return JSONResponse({"job_id": job_id, "status": "error"})
 
 
@@ -450,7 +449,7 @@ async def upload_chunk(
         total: int = Query(..., ge=0),
         user: User = Depends(get_current_user),
 ) -> JSONResponse:
-    """Write an uploaded byte range and update the Redis range metadata."""
+    """Write an uploaded byte range and update the MemoryManager range metadata."""
 
     metadata: dict[str, object] | None = await get_upload_job_metadata(job_id)
 
@@ -476,7 +475,7 @@ async def upload_chunk(
 
 async def _receive_upload_chunk(job_id: str, request: Request, offset: int, total: int, user: User) -> JSONResponse:
     session_key: str = upload_session_key(job_id)
-    state: object = await Redis.get_json(session_key)
+    state: object = await MemoryManager.get_json(session_key)
     if not isinstance(state, dict):
         raise HTTPException(status_code=409, detail="Waiting for available server disk space")
     if not await is_active_ticket(job_id):
@@ -493,8 +492,8 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
     if not file_path.is_file():
         file_state: object = state.get("file")
         fallback_name: str = (str(file_state.get("name", "upload")) if isinstance(file_state, dict) else "upload")
-        await Redis.delete_key(session_key)
-        await Redis.set(job_id, Progress(fallback_name, "Upload failed: temporary file is missing; please restart the upload", 0))
+        await MemoryManager.delete_key(session_key)
+        await MemoryManager.set(job_id, Progress(fallback_name, "Upload failed: temporary file is missing; please restart the upload", 0))
         raise HTTPException(status_code=409, detail="Upload was interrupted and its temporary file is missing. Please restart the upload.")
 
     if offset > total:
@@ -508,24 +507,24 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
     async def discard_display_progress() -> None:
         # Display telemetry must never mask the original chunk error.
         try:
-            await Redis.redis.hdel(progress_key, str(offset))
+            await MemoryManager.client.hash_delete(progress_key, str(offset))
         except Exception as error:
-            if not Redis.is_transient_error(error):
+            if not MemoryManager.is_transient_error(error):
                 raise
 
     async def update_display_progress(position: int) -> None:
         try:
-            await Redis.redis.hset(progress_key, str(offset), str(min(total, position)))
-            await Redis.redis.expire(progress_key, 60 * 60)
+            await MemoryManager.client.hash_set(progress_key, str(offset), str(min(total, position)))
+            await MemoryManager.client.set_ttl(progress_key, 60 * 60)
         except Exception as error:
-            if not Redis.is_transient_error(error):
+            if not MemoryManager.is_transient_error(error):
                 raise
 
     async def note_activity(timestamp: float | None = None) -> None:
         try:
             await touch_upload_activity(job_id, timestamp)
         except Exception as error:
-            if not Redis.is_transient_error(error):
+            if not MemoryManager.is_transient_error(error):
                 raise
 
     try:
