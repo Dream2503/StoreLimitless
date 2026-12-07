@@ -100,6 +100,13 @@ class RequestFlowLoggingMiddleware:
 
 def validate_single_process_backend() -> None:
     """Reject deployment settings that would isolate process-local job state."""
+    server_software = os.environ.get("SERVER_SOFTWARE", "").strip().lower()
+    if server_software.startswith("gunicorn"):
+        raise RuntimeError(
+            "StoreLimitless must be started with its supported single-process Uvicorn entry point; "
+            "Gunicorn workers are not supported by process-local job state."
+        )
+
     configured_workers = os.environ.get("WEB_CONCURRENCY", "").strip()
     if configured_workers and configured_workers != "1":
         raise RuntimeError(
@@ -112,7 +119,7 @@ def validate_single_process_backend() -> None:
     if current_process().name != "MainProcess":
         raise RuntimeError(
             "StoreLimitless requires exactly one backend process; "
-            "spawned or forked worker processes cannot share process-local state."
+            "non-main worker processes cannot share process-local state."
         )
 
 
