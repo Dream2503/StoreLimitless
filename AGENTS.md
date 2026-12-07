@@ -283,6 +283,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Dashboard progress resets and file/folder favorites update optimistically in local tree state, then persist with background API requests. Do not refresh/rebuild the complete directory tree for these actions; roll back only the affected item if persistence fails.
 - **2026-12-07:** Replace Android's SQLite Redis facade with `MemoryRedisClient`, a process-local in-memory implementation of the Redis-compatible string/hash/set/sorted-set, TTL, pipeline, lock, and ingestion-script operations used by the app. PostgreSQL remains authoritative for account/file metadata; missing Android metadata is rebuilt through the authenticated tree path after runtime restart. Upload progress, locks, and transfer-session state are volatile and are not restored when the embedded server stops. Android no longer migrates legacy `redis.sqlite3` state into the active runtime. Backend/Android build and device validation pending.
 
 - **2026-12-07:** Clipboard entries support an optional title, combined text and multiple attachments, editing, and per-attachment strict-under-10-MB validation (up to 20 attachments per entry). New composite records coexist with legacy text/image/file records; edits preserve the entry ID and creation timestamp, and the account-scoped IndexedDB snapshot is updated after mutations. Frontend build and live browser/Android API validation pending.
