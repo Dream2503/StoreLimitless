@@ -1,6 +1,6 @@
 """
 Directory model and persistence operations. A directory is represented by a path owned by a user; directory metadata is stored in PostgreSQL and
-cached in Redis.
+cached in MemoryManager.
 """
 
 from datetime import datetime, timezone
@@ -11,7 +11,7 @@ from pydantic import Field
 from .base import StoreLimitlessModel
 
 from backend.database.connection import POOL
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from core.storage import Database
 from core.utils import write_log
 
@@ -41,7 +41,7 @@ class Directory(StoreLimitlessModel):
         )
 
     async def save(self) -> None:
-        """Insert the directory and cache it in Redis. If its path already exists for the user, append a numbered suffix to make the path unique."""
+        """Insert the directory and cache it in MemoryManager. If its path already exists for the user, append a numbered suffix to make the path unique."""
 
         if await Directory.get(self.username, path=self.path) is not None:
             parent: Path = self.path.parent
@@ -67,7 +67,7 @@ class Directory(StoreLimitlessModel):
                 self.id = int(inserted["id"])
                 self.public_slug = str(inserted["public_slug"])
                 connection.commit()
-                await Redis.set(f"user:{self.username}:directories", self)
+                await MemoryManager.set(f"user:{self.username}:directories", self)
 
             except Exception as e:
                 connection.rollback()
@@ -87,7 +87,7 @@ class Directory(StoreLimitlessModel):
 
         if did is not None:
             try:
-                directory: Directory = cast("Directory", await Redis.get(f"user:{username}:directories {did}", "Directory"))
+                directory: Directory = cast("Directory", await MemoryManager.get(f"user:{username}:directories {did}", "Directory"))
 
             except KeyError:
                 return None
@@ -98,7 +98,7 @@ class Directory(StoreLimitlessModel):
             return directory
 
         elif path is not None:
-            directories: list[Directory] = cast("list[Directory]", await Redis.get(f"user:{username}:directories", "Directory"))
+            directories: list[Directory] = cast("list[Directory]", await MemoryManager.get(f"user:{username}:directories", "Directory"))
 
             for directory in directories:
                 if directory.path != path or trash != (directory.deleted_at is not None):
@@ -119,7 +119,7 @@ class Directory(StoreLimitlessModel):
     ) -> list["Directory"]:
         """Return a user’s directories, optionally filtered to direct children of a path, by case-insensitive name substring, and by trash state."""
 
-        directories: list[Directory] = cast("list[Directory]", await Redis.get(f"user:{username}:directories", "Directory"))
+        directories: list[Directory] = cast("list[Directory]", await MemoryManager.get(f"user:{username}:directories", "Directory"))
         query: str | None = directory_name.strip().casefold() if directory_name else None
         result: list[Directory] = []
 
@@ -139,7 +139,7 @@ class Directory(StoreLimitlessModel):
         return result
 
     async def update(self) -> None:
-        """Persist the directory path and state to PostgreSQL and update its Redis cache entry. Raise ValueError if the directory has no ID."""
+        """Persist the directory path and state to PostgreSQL and update its MemoryManager cache entry. Raise ValueError if the directory has no ID."""
 
         if self.id is None:
             raise ValueError("Directory has no ID")
@@ -157,7 +157,7 @@ class Directory(StoreLimitlessModel):
                     (str(self.path), self.modified_at, self.deleted_at, self.id),
                 )
                 connection.commit()
-                await Redis.set(f"user:{self.username}:directories", self)
+                await MemoryManager.set(f"user:{self.username}:directories", self)
 
             except Exception as e:
                 connection.rollback()
@@ -175,7 +175,7 @@ class Directory(StoreLimitlessModel):
         await self.update()
 
     async def delete(self) -> None:
-        """Delete the directory and any remaining file rows that reference it, then clear associated Redis entries."""
+        """Delete the directory and any remaining file rows that reference it, then clear associated MemoryManager entries."""
 
         if self.id is None:
             raise ValueError("Directory has no ID")
@@ -195,7 +195,7 @@ class Directory(StoreLimitlessModel):
 
                 if owned_directory is None:
                     connection.commit()
-                    await Redis.delete(f"user:{self.username}:directories {self.id}", "Directory")
+                    await MemoryManager.delete(f"user:{self.username}:directories {self.id}", "Directory")
                     return
 
                 removed_files: list[dict[str, int | str]] = connection.execute(
@@ -219,9 +219,9 @@ class Directory(StoreLimitlessModel):
                 connection.commit()
 
                 for removed_file in removed_files:
-                    await Redis.delete(f"user:{removed_file['username']}:files {removed_file['id']}", "File")
+                    await MemoryManager.delete(f"user:{removed_file['username']}:files {removed_file['id']}", "File")
 
-                await Redis.delete(f"user:{self.username}:directories {self.id}", "Directory")
+                await MemoryManager.delete(f"user:{self.username}:directories {self.id}", "Directory")
 
             except Exception as e:
                 connection.rollback()

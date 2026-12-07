@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
@@ -12,7 +11,8 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
+from backend.database.memory_state import StateLockError
 from backend.server.routers import auth, public
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
@@ -126,24 +126,18 @@ async def lifespan(application: FastAPI):
 app: FastAPI = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestFlowLoggingMiddleware)
 
-# State-store pressure is recoverable. Return an explicit retryable response
-# rather than an uncaught ASGI error. Never claim that an uncommitted request
-# succeeded; authentication and unrelated programming errors still fail closed.
-# Do not import redis-py in the embedded Android runtime. Read the environment
-# directly so an earlier cached core.config import cannot misclassify the platform.
-if os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() != "android":
-    from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, LockError as RedisLockError
+# Contended in-process state locks are recoverable. Return an explicit
+# retryable response rather than an uncaught ASGI error.
+async def state_store_busy(request: Request, error: Exception) -> JSONResponse:
+    del request
+    if not isinstance(error, StateLockError):
+        raise error
+    return JSONResponse(
+        {"detail": "Server state temporarily busy; retry the request", "retryable": True},
+        status_code=503, headers={"Retry-After": "2"},
+    )
 
-    async def state_store_unavailable(request: Request, error: Exception) -> JSONResponse:
-        if not (Redis.is_transient_error(error) or isinstance(error, RedisLockError)):
-            raise error
-        return JSONResponse(
-            {"detail": "Server state temporarily busy; retry the request", "retryable": True},
-            status_code=503, headers={"Retry-After": "2"},
-        )
-
-    for error_type in (RedisConnectionError, RedisTimeoutError, RedisLockError):
-        app.add_exception_handler(error_type, state_store_unavailable)
+app.add_exception_handler(StateLockError, state_store_busy)
 
 
 app.include_router(auth)
@@ -159,8 +153,8 @@ async def backend_health() -> dict[str, str]:
     try:
         if not disk_scheduler_running():
             raise RuntimeError("Disk scheduler not ready")
-        if not await wait_for(Redis.redis.ping(), timeout=2):
-            raise RuntimeError("State store not ready")
+        if not await wait_for(MemoryManager.client.ping(), timeout=2):
+            raise RuntimeError("Process-local state not ready")
     except Exception:
         raise HTTPException(status_code=503, detail="Backend not ready")
     return {"service": "StoreLimitless", "status": "ok"}

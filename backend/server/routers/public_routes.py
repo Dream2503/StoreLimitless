@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from backend.database.connection import POOL
 from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import get_current_user, session_is_active
 from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
 from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
@@ -51,7 +51,7 @@ async def upload_status(job_id: str, user: User = Depends(get_current_user)) -> 
         raise HTTPException(status_code=404, detail="Upload job not found")
 
     try:
-        progress: Progress = cast("Progress", await Redis.get(job_id, "Progress"))
+        progress: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
 
     except KeyError:
         raise HTTPException(status_code=404, detail="Upload job not found")
@@ -250,7 +250,7 @@ async def _file_response(file: File, request: Request, *, attachment: bool, head
 
 
 async def _ensure_private_link_session_active(payload: dict[str, object], request: Request) -> None:
-    """Require a live Redis session for private links; preserve intentional public shares."""
+    """Require a live MemoryManager session for private links; preserve intentional public shares."""
 
     session_hash = payload.get("session_hash")
     if session_hash is None:
@@ -625,13 +625,13 @@ def _zip_range_headers(
 
 
 def _zip_crc_key(archive_key: str, entry_index: int) -> str:
-    """Build a Redis key for one checksum within an immutable archive snapshot."""
+    """Build a MemoryManager key for one checksum within an immutable archive snapshot."""
 
     return f"storelimitless:zip-crc:{archive_key}:{entry_index}"
 
 
 async def _read_zip_crc_cache(cache_key: str) -> int | None:
-    """Read a small CRC32 value from the process cache or Redis."""
+    """Read a small CRC32 value from the process cache or MemoryManager."""
 
     now = int(time.time())
     memory_value = _ZIP_CRC_MEMORY.get(cache_key)
@@ -642,7 +642,7 @@ async def _read_zip_crc_cache(cache_key: str) -> int | None:
         _ZIP_CRC_MEMORY.pop(cache_key, None)
 
     try:
-        cached = await Redis.get_json(cache_key)
+        cached = await MemoryManager.get_json(cache_key)
     except Exception as error:
         write_log(
             "WARNING",
@@ -674,7 +674,7 @@ async def _write_zip_crc_cache(cache_key: str, checksum: int, expires_at: int) -
             _ZIP_CRC_MEMORY.pop(key, None)
 
     try:
-        await Redis.set_json(cache_key, normalized, ex=ttl)
+        await MemoryManager.set_json(cache_key, normalized, ttl_seconds=ttl)
     except Exception as error:
         write_log(
             "WARNING",

@@ -2,7 +2,7 @@
 
 The Android process runs both the existing FastAPI API (127.0.0.1:8000) and
 the packaged React frontend (127.0.0.1:5173). It deliberately does not invoke
-core.main: desktop-only Vite, Redis and Cloudflare process management are
+core.main: desktop-only Vite and Cloudflare process management are
 not part of the Android runtime.
 """
 
@@ -161,7 +161,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
         from fastapi.middleware.cors import CORSMiddleware
         from uvicorn import Config, Server
 
-        from backend.database.redis_server import Redis
+        from backend.database.state_store import MemoryManager
         from backend.server.app import app
         from backend.server.frontend import frontend_app
         from core.storage import Storage
@@ -202,7 +202,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             frontend_task: asyncio.Task[None] | None = None
 
             try:
-                await Redis.initialize(android=True)
+                await MemoryManager.initialize(android=True)
                 await asyncio.to_thread(_verify_database)
                 await Storage.initialize_cache()
 
@@ -313,7 +313,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
                     discord_thread.join(timeout=3)
 
                 try:
-                    await asyncio.wait_for(Redis.close(), timeout=3)
+                    await asyncio.wait_for(MemoryManager.close(), timeout=3)
                 except Exception:
                     pass
 

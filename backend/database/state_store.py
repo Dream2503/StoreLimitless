@@ -1,15 +1,13 @@
-"""Redis connection and serialization helpers for cached users, directories, files, progress records, and JSON-based application state."""
+"""Process-local state manager and serialization helpers for cached users, directories, files, progress records, and JSON-based application state."""
 
 from __future__ import annotations
 
-from asyncio import to_thread, Lock, sleep
+from asyncio import to_thread, Lock
 from hashlib import sha256
 from datetime import datetime
 from time import monotonic, time
 from json import dumps, loads
 from pathlib import Path
-from os import environ
-from sys import platform
 from typing import Any, Literal, cast, TYPE_CHECKING
 
 from backend.database.connection import POOL, DirectoryDict, FileDict
@@ -95,16 +93,16 @@ def _file_progress_counts(items: list[JsonObject]) -> dict[str, int]:
     }
 
 
-class Redis:
-    """Manage the shared asynchronous Redis client and serialize application model objects to and from Redis keys and hashes."""
+class MemoryManager:
+    """Manage process-local application state and serialize model objects into Python-backed records."""
 
-    def __new__(cls, *args: object, **kwargs: object) -> Redis:
-        """Prevent instantiation because Redis exposes class-level operations only."""
+    def __new__(cls, *args: object, **kwargs: object) -> MemoryManager:
+        """Prevent instantiation because the state manager exposes class-level operations only."""
 
-        raise TypeError("Redis cannot be instantiated")
+        raise TypeError("MemoryManager cannot be instantiated")
 
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
-    redis: Any
+    client: Any
     _metadata_flights = SingleFlight[None]()
     _link_flights = SingleFlight[list[tuple[str, str | None]]]()
     FILE_LINK_TTL_SECONDS = 3600
@@ -131,109 +129,69 @@ class Redis:
 
     @classmethod
     async def initialize(cls, *, android: bool = False) -> None:
-        """Create the asynchronous Redis client and verify connectivity with PING. Existing Redis data is intentionally preserved."""
+        """Initialize a fresh process-local state store for this backend runtime."""
 
+        del android
+        from backend.database.memory_state import MemoryStateClient
         from core.storage import Database
 
-        # Embedded startup explicitly selects a process-local adapter; also
-        # recognize Chaquopy/Android when called by another entry point. Never
-        # require redis-py or a running Redis server on the phone.
-        if (
-            android
-            or platform == "android"
-            or environ.get("STORELIMITLESS_ANDROID_RUNTIME", "").strip() == "1"
-            or environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
-        ):
-            from backend.database.memory_redis import MemoryRedisClient
-
-            cls.redis = MemoryRedisClient()
-            try:
-                await cls.redis.initialize()
-            except Exception as error:
-                write_log(
-                    "ERROR",
-                    Database,
-                    "REDIS",
-                    "server",
-                    f"In-memory state-store initialization failed error={type(error).__name__}: {str(error)[:250]}",
-                )
-                raise
-
-            write_log("INFO", Database, "REDIS", "server", "In-memory state store initialized for Android")
-            return
-
-        import redis.asyncio
-
-        # redis-py 8 defaults to a fail-fast pool of 100 connections. Many
-        # concurrent files plus polling and storage workers can exhaust it.
-        # Grow on demand and wait asynchronously for an available connection
-        # rather than failing an upload or opening unlimited sockets.
-        pool = redis.asyncio.BlockingConnectionPool.from_url(
-            "redis://localhost:6379", decode_responses=True,
-            max_connections=256, timeout=None,
-        )
-        cls.redis = redis.asyncio.Redis.from_pool(pool)
+        cls._dirty_accounts.clear()
+        cls._account_cache_locks.clear()
+        cls._metadata_flights = SingleFlight[None]()
+        cls._link_flights = SingleFlight[list[tuple[str, str | None]]]()
+        cls.client = MemoryStateClient()
         try:
-            await cls.redis.ping()
+            await cls.client.initialize()
         except Exception as error:
-            write_log("ERROR", Database, "REDIS", "server", f"Connection check failed error={type(error).__name__}: {str(error)[:250]}")
+            write_log(
+                "ERROR", Database, "MEMORY STATE", "server",
+                f"State-store initialization failed error={type(error).__name__}: {str(error)[:250]}",
+            )
             raise
 
-        write_log("INFO", Database, "REDIS", "server", "Connected; shared blocking pool capacity=256, acquisition deadline=none")
+        write_log("INFO", Database, "MEMORY STATE", "server",
+                  "Process-local state store initialized; transient state starts empty")
 
     @classmethod
     async def close(cls) -> None:
-        """Close the asynchronous Redis client connection pool."""
+        """Close the process-local state store and discard transient records."""
 
-        await cls.redis.aclose()
+        client = getattr(cls, "client", None)
+        if client is not None:
+            await client.aclose()
         from core.storage import Database
-        write_log("INFO", Database, "REDIS", "server", "Connection pool closed")
+        write_log("INFO", Database, "MEMORY STATE", "server", "Process-local state store closed")
 
     @staticmethod
     def is_transient_error(error: BaseException) -> bool:
-        # Android uses the in-memory adapter instead of redis-py. Do not add a dependency there.
-        try:
-            from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, AuthenticationError, AuthorizationError
-        except ImportError:
-            return False
-        return isinstance(error, (RedisConnectionError, RedisTimeoutError)) and not isinstance(error, (AuthenticationError, AuthorizationError))
+        """Process-local state operations have no remote connection failures."""
+        del error
+        return False
 
     @classmethod
     async def retry_transient(cls, operation, *args, **kwargs):
-        """Retry safe reads/idempotent writes without an overall deadline.
-
-        Never use this for non-idempotent database commits, counters or lock
-        acquisition. asyncio cancellation is deliberately not caught.
-        """
-        delay = 0.25
-        while True:
-            try:
-                return await operation(*args, **kwargs)
-            except Exception as error:
-                if not cls.is_transient_error(error):
-                    raise
-                await sleep(delay)
-                delay = min(delay * 2, 5.0)
+        """Preserve call-site compatibility while executing local operations once."""
+        return await operation(*args, **kwargs)
 
     @classmethod
     async def get_json(cls, key: str) -> object | None:
-        """Read an arbitrary JSON-serializable value stored under a Redis key."""
+        """Read an arbitrary JSON-serializable value stored in process memory."""
 
-        value: str | None = await cls.redis.get(key)
+        value: str | None = await cls.client.get(key)
         return loads(value) if value is not None else None
 
     @classmethod
-    async def set_json(cls, key: str, value: object, *, ex: int | None = None, nx: bool = False) -> bool:
-        """Store JSON data, optionally with an expiry or SET-NX semantics."""
+    async def set_json(cls, key: str, value: object, *, ttl_seconds: int | None = None) -> bool:
+        """Store JSON data, with an optional time-to-live."""
 
-        result = await cls.redis.set(key, dumps(value, default=str), ex=ex, nx=nx)
+        result = await cls.client.set(key, dumps(value, default=str), ttl_seconds=ttl_seconds)
         return bool(result)
 
     @classmethod
     async def delete_key(cls, key: str) -> None:
-        """Delete a raw Redis key regardless of its stored value type."""
+        """Delete a process-local record regardless of its stored value type."""
 
-        await cls.redis.delete(key)
+        await cls.client.delete(key)
 
     @staticmethod
     def _file_links_key(file: File) -> str:
@@ -277,35 +235,35 @@ class Redis:
             links = await to_thread(query)
             if len(links) != file.part_count:
                 raise ValueError("File part count changed; refresh and retry")
-            await cls.set_json(key, links, ex=cls.FILE_LINK_TTL_SECONDS)
+            await cls.set_json(key, links, ttl_seconds=cls.FILE_LINK_TTL_SECONDS)
             return links
 
         return list(await cls._link_flights.run(key, load))
 
     @classmethod
     async def exists(cls, key: str, type: ValueTypes) -> bool:
-        """Check whether a supported Redis key or a specific hash entry exists."""
+        """Check whether a supported in-memory record or a specific collection entry exists."""
 
         match type:
             case "Progress" | "User":
-                return bool(await cls.redis.exists(key))
+                return bool(await cls.client.key_exists(key))
 
             case "Directory" | "File":
                 if " " in key:
                     key, id = key.rsplit(" ", 1)
-                    return bool(await cls.redis.hexists(key, id))
+                    return bool(await cls.client.hash_contains(key, id))
 
-                return bool(await cls.redis.exists(key))
+                return bool(await cls.client.key_exists(key))
 
     @classmethod
     async def get(cls, key: str, type: ValueTypes) -> Progress | Directory | list[Directory] | File | list[File] | User:
-        """Load a supported value from Redis, returning one record or a collection for hash-backed models."""
+        """Load a supported value from process memory, returning one record or a collection for indexed model records."""
 
         from backend.database.models import User, Directory, File
 
         match type:
             case "Progress":
-                data: dict[str, str] = await cls.redis.hgetall(key)
+                data: dict[str, str] = await cls.client.hash_get_all(key)
 
                 if not data:
                     raise KeyError(key)
@@ -360,7 +318,7 @@ class Redis:
 
                 if single:
                     key, item_id = key.rsplit(" ", 1)
-                    value: str | None = await cls.redis.hget(key, item_id)
+                    value: str | None = await cls.client.hash_get(key, item_id)
 
                     if value is None:
                         raise KeyError(item_id)
@@ -368,7 +326,7 @@ class Redis:
                     values = [value]
 
                 else:
-                    values = list((await cls.redis.hgetall(key)).values())
+                    values = list((await cls.client.hash_get_all(key)).values())
 
                     if not values:
                         return []
@@ -419,7 +377,7 @@ class Redis:
                 return items[0] if single else items
 
             case "User":
-                data: dict[str, str] = await cls.redis.hgetall(key)
+                data: dict[str, str] = await cls.client.hash_get_all(key)
 
                 if not data:
                     raise KeyError(key)
@@ -444,15 +402,15 @@ class Redis:
         file_key = f"user:{username}:files"
         names = (directory_key, file_key)
 
-        hgetall_many = getattr(cls.redis, "hgetall_many", None)
-        if callable(hgetall_many):
-            hashes = await hgetall_many(names)
+        hash_get_all_many = getattr(cls.client, "hash_get_all_many", None)
+        if callable(hash_get_all_many):
+            hashes = await hash_get_all_many(names)
             directory_values = hashes.get(directory_key, {}).values()
             file_values = hashes.get(file_key, {}).values()
         else:
-            pipeline = cls.redis.pipeline(transaction=False)
-            pipeline.hgetall(directory_key)
-            pipeline.hgetall(file_key)
+            pipeline = cls.client.transaction(transaction=False)
+            pipeline.hash_get_all(directory_key)
+            pipeline.hash_get_all(file_key)
             directory_hash, file_hash = await pipeline.execute()
             directory_values = directory_hash.values()
             file_values = file_hash.values()
@@ -514,21 +472,21 @@ class Redis:
 
     @classmethod
     async def delete(cls, key: str, type: ValueTypes) -> None:
-        """Delete a Redis key or a single Directory/File hash entry according to the supplied value type."""
+        """Delete a process-local record or a single Directory/File entry according to the supplied value type."""
 
         match type:
             case "Progress" | "User":
-                await cls.redis.delete(key)
+                await cls.client.delete(key)
 
             case "Directory" | "File":
                 if " " in key:
                     key: str
                     id: str
                     key, id = key.rsplit(" ", 1)
-                    await cls.redis.hdel(key, id)
+                    await cls.client.hash_delete(key, id)
 
                 else:
-                    await cls.redis.delete(key)
+                    await cls.client.delete(key)
 
     @classmethod
     async def set(cls, key: str, value: Progress | User | Directory | File) -> None:
@@ -544,16 +502,16 @@ class Redis:
     @classmethod
     async def _set(cls, key: str, value: Progress | User | Directory | File) -> None:
         """
-        Serialize a Progress, User, Directory, or File object into Redis. Saving a User also refreshes the user’s directory and file cache hashes from
+        Serialize a Progress, User, Directory, or File object into process-local state. Saving a User also refreshes the user’s directory and file cache hashes from
         PostgreSQL.
         """
 
         from backend.database.models import User, Directory, File
 
         if isinstance(value, Progress):
-            # Derive rates from backend-observed byte deltas. Redis keeps the last
+            # Derive rates from backend-observed byte deltas. The state manager keeps the last
             # sample so a browser refresh never has to estimate the authoritative rate.
-            previous: dict[str, str] = await cls.redis.hgetall(key)
+            previous: dict[str, str] = await cls.client.hash_get_all(key)
             now_monotonic = monotonic()
             now_wall = time()
             stage = _metric_stage(value)
@@ -619,7 +577,7 @@ class Redis:
             value.last_updated_at = now_wall
             items = [item for item in getattr(value, "torrent_items", []) if isinstance(item, dict)]
             value.file_counts = _file_progress_counts(items) if value.ingestion_type else {}
-            await cls.redis.hset(key, mapping={
+            await cls.client.hash_set(key, mapping={
                 "name": value.name,
                 "message": value.message,
                 "transfer": value.transfer,
@@ -711,7 +669,7 @@ class Redis:
                     for file in files
                 }
 
-                replace_hashes = getattr(cls.redis, "replace_hashes", None)
+                replace_hashes = getattr(cls.client, "replace_hashes", None)
                 if callable(replace_hashes):
                     # An optimized adapter can replace all three account metadata hashes in one
                     # operation instead of issuing thousands of individual writes.
@@ -721,13 +679,13 @@ class Redis:
                         f"{key}:files": file_mapping,
                     })
                 else:
-                    pipeline = cls.redis.pipeline(transaction=True)
+                    pipeline = cls.client.transaction(transaction=True)
                     pipeline.delete(key, f"{key}:directories", f"{key}:files")
-                    pipeline.hset(key, mapping=user_mapping)
+                    pipeline.hash_set(key, mapping=user_mapping)
                     if directory_mapping:
-                        pipeline.hset(f"{key}:directories", mapping=directory_mapping)
+                        pipeline.hash_set(f"{key}:directories", mapping=directory_mapping)
                     if file_mapping:
-                        pipeline.hset(f"{key}:files", mapping=file_mapping)
+                        pipeline.hash_set(f"{key}:files", mapping=file_mapping)
                     await pipeline.execute()
                 write_log("INFO", Database, "METADATA CACHE", value.username,
                           f"Rebuilt {len(directories)} directories and {len(files)} files in {monotonic() - started:.3f}s")
@@ -738,7 +696,7 @@ class Redis:
             if value.id is None:
                 raise ValueError("Directory has no ID")
 
-            await cls.redis.hset(
+            await cls.client.hash_set(
                 key,
                 str(value.id),
                 dumps(
@@ -761,9 +719,9 @@ class Redis:
                 raise ValueError("File has no ID")
 
             if value.links_loaded:
-                await cls.set_json(cls._file_links_key(value), value.links, ex=cls.FILE_LINK_TTL_SECONDS)
+                await cls.set_json(cls._file_links_key(value), value.links, ttl_seconds=cls.FILE_LINK_TTL_SECONDS)
 
-            await cls.redis.hset(
+            await cls.client.hash_set(
                 key,
                 str(value.id),
                 dumps(

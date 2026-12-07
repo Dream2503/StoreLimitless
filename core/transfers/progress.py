@@ -325,7 +325,7 @@ async def upload_growing_file(
             if producer is not None and track_download and not download_from_path:
                 # Browser chunks arrive concurrently and can extend the physical file
                 # beyond a gap at the beginning. Only schedule complete chunks that are
-                # fully inside the contiguous prefix confirmed by Redis.
+                # fully inside the contiguous prefix confirmed by the in-memory upload session.
                 size = min(size, max(0, int(file.size or 0)))
 
             while size >= (part - start_part + 1) * chunk_size and len(upload_tasks) < max(1, int(storage.MAX_PARALLEL_UPLOADS)):

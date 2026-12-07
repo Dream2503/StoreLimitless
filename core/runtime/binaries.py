@@ -1,4 +1,4 @@
-"""Install and launch required external programs such as FFmpeg, Redis, and cloudflared."""
+"""Install and launch required external programs such as FFmpeg and cloudflared."""
 
 from __future__ import annotations
 
@@ -10,14 +10,12 @@ from os import chmod
 from pathlib import Path
 from queue import Empty, Full, Queue
 from re import Match, search
-from socket import create_connection
 from subprocess import PIPE, STDOUT, CalledProcessError, Popen, TimeoutExpired, run
 from threading import Event, Thread
 from time import monotonic, sleep
 from urllib import request
-from zipfile import ZipFile
 
-from core.config import IS_ANDROID, LOG_PATH, TRANSFER_PATH
+from core.config import IS_ANDROID, TRANSFER_PATH
 from core.storage import Binaries
 from core.utils import write_log
 from core.utils.process_env import host_process_env
@@ -126,145 +124,6 @@ def get_ffmpeg_path() -> Path:
         f"Automatic FFmpeg and FFprobe installation is not supported on {system}. "
         "Please install both tools and make sure they are available in PATH."
     )
-
-def _redis_is_responding(timeout: float = 0.2) -> bool:
-    """Verify Redis with a RESP PING instead of trusting an open TCP port alone."""
-
-    try:
-        with create_connection(("127.0.0.1", 6379), timeout=timeout) as connection:
-            connection.sendall(b"*1\r\n$4\r\nPING\r\n")
-
-            with connection.makefile("rb") as response:
-                return response.readline().strip() == b"+PONG"
-
-    except OSError:
-        return False
-
-
-def start_redis_server() -> Popen[bytes] | None:
-    """Use an existing local Redis server or launch a bundled/system installation."""
-
-    if _redis_is_responding(timeout=0.1):
-        return None
-
-    system: str = platform.system()
-
-    if system == "Windows":
-        redis_dir: Path = Path.home() / "AppData" / "Local" / "StoreLimitless" / "redis"
-        redis_path: Path = redis_dir / "redis-server.exe"
-        system_redis: str | None = shutil.which("redis-server")
-
-        if system_redis is not None:
-            redis_path = Path(system_redis)
-
-        elif not redis_path.is_file():
-            write_log("INFO", Binaries, "START_REDIS_SERVER", "server", "Redis is not installed. Downloading and installing Redis for you...")
-            redis_dir.mkdir(parents=True, exist_ok=True)
-            archive: Path = redis_dir / "redis.zip"
-
-            try:
-                request.urlretrieve(
-                    "https://github.com/redis-windows/redis-windows/releases/download/8.2.1/"
-                    "Redis-8.2.1-Windows-x64-msys2.zip",
-                    archive,
-                )
-
-                with ZipFile(archive) as zip_file:
-                    redis_files: list[str] = [name for name in zip_file.namelist() if name.endswith("/redis-server.exe")]
-
-                    if not redis_files:
-                        raise RuntimeError("Redis was downloaded, but redis-server.exe could not be found.")
-
-                    prefix: str = redis_files[0].rsplit("/", 1)[0] + "/"
-                    root: Path = redis_dir.resolve()
-
-                    for name in zip_file.namelist():
-                        if not name.startswith(prefix) or name.endswith("/"):
-                            continue
-
-                        target: Path = (redis_dir / name[len(prefix):]).resolve()
-
-                        if not target.is_relative_to(root):
-                            raise RuntimeError("The Redis archive contains an unsafe file path.")
-
-                        target.parent.mkdir(parents=True, exist_ok=True)
-
-                        with zip_file.open(name) as source:
-                            target.write_bytes(source.read())
-
-            finally:
-                archive.unlink(missing_ok=True)
-
-    elif system == "Linux":
-        redis_executable: str | None = shutil.which("redis-server")
-        redis_path: Path = Path(redis_executable) if redis_executable else Path("/usr/bin/redis-server")
-
-        if redis_executable is None or not redis_path.is_file():
-            write_log(
-                "INFO", Binaries, "START_REDIS_SERVER", "server",
-                "Redis is not installed. Updating APT repositories and installing Redis for you...",
-            )
-            is_root: bool = hasattr(os, "geteuid") and os.geteuid() == 0
-            apt_prefix: list[str] = [] if is_root else ["sudo"]
-
-            try:
-                run(apt_prefix + ["apt-get", "update"], check=True, env=host_process_env())
-                run(apt_prefix + ["apt-get", "install", "-y", "redis-server"], check=True, env=host_process_env())
-
-            except (CalledProcessError, FileNotFoundError) as error:
-                raise RuntimeError(
-                    "Redis is required, but StoreLimitless could not install it automatically.\n\n"
-                    "Please install it manually by running:\n"
-                    "sudo apt-get update && sudo apt-get install -y redis-server"
-                ) from error
-
-            redis_executable = shutil.which("redis-server")
-
-            if redis_executable is None:
-                raise FileNotFoundError("Redis installation finished, but redis-server could not be found in PATH.")
-
-            redis_path = Path(redis_executable)
-
-    else:
-        raise RuntimeError(f"Redis automatic installation is not supported on {system}.")
-
-    if not redis_path.is_file():
-        raise FileNotFoundError(f"Redis executable not found: {redis_path}")
-
-    redis_data_dir: Path = TRANSFER_PATH.parent / "redis"
-    redis_data_dir.mkdir(parents=True, exist_ok=True)
-    # Redis writes persistence and server status reports directly to stdout/stderr.
-    # Send both streams to the application's log file instead of the interactive console.
-    with LOG_PATH.open("ab") as redis_log:
-        redis_process: Popen[bytes] = Popen(
-            [str(redis_path), "--bind", "127.0.0.1", "--port", "6379", "--dir", str(redis_data_dir)],
-            env=host_process_env(),
-            stdout=redis_log,
-            stderr=STDOUT,
-        )
-
-    deadline: float = monotonic() + 10
-
-    while monotonic() < deadline:
-        if redis_process.poll() is not None:
-            raise RuntimeError(f"Redis exited during startup with code {redis_process.returncode}.")
-
-        if _redis_is_responding(timeout=0.2):
-            return redis_process
-
-        sleep(0.2)
-
-    redis_process.terminate()
-
-    try:
-        redis_process.wait(timeout=3)
-
-    except TimeoutExpired:
-        redis_process.kill()
-        redis_process.wait()
-
-    raise TimeoutError("Redis did not respond to PING on 127.0.0.1:6379 within 10 seconds.")
-
 
 def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event | None = None) -> tuple[Popen[str], str]:
     """Retry Quick Tunnel provisioning until a URL is obtained or startup is cancelled."""

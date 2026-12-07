@@ -1,7 +1,7 @@
 """Optional per-account, server-local YouTube authentication.
 
 Credentials are provisioned by the server operator, never via HTTP input.
-They are not written into application data, persisted to Redis, or packaged.
+They are not written into application data, persisted in backend process memory, or packaged.
 """
 from __future__ import annotations
 

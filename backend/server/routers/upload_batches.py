@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from backend.database.models import Directory, File, User
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import resolve_public_share_id, verify_public_stream_token
 from backend.server.utils import perform_validation
@@ -155,7 +155,7 @@ async def append_upload_batch(
     if not isinstance(raw_items, list) or not raw_items or len(raw_items) > 2000:
         raise HTTPException(status_code=422, detail="Append between 1 and 2000 upload items")
 
-    lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
     async with lock:
         metadata = await get_upload_batch_metadata(batch_id)
         if metadata is None or metadata.get("username") != user.username:
@@ -221,7 +221,7 @@ async def append_upload_batch(
         metadata["total_items"] = len(metadata["items"])
         metadata["directories"] = sorted(directories)
         metadata["message"] = f"{metadata['total_items']} files in upload queue"
-        await Redis.set_json(upload_batch_key(batch_id), metadata)
+        await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
 
     return JSONResponse({
         "batch_id": batch_id,
@@ -512,10 +512,10 @@ async def pause_upload_batch(
         job_metadata = await get_upload_job_metadata(current_job_id)
         if job_metadata and job_metadata.get("username") == user.username:
             job_metadata["paused"] = paused
-            await Redis.set_json(upload_job_key(current_job_id), job_metadata)
+            await MemoryManager.set_json(upload_job_key(current_job_id), job_metadata)
 
             try:
-                progress: Progress = cast("Progress", await Redis.get(current_job_id, "Progress"))
+                progress: Progress = cast("Progress", await MemoryManager.get(current_job_id, "Progress"))
                 if paused:
                     metadata["paused_progress_message"] = str(progress.message or "")
                     metadata["paused_upload_speed"] = float(progress.upload_speed or 0)
@@ -523,12 +523,12 @@ async def pause_upload_batch(
                     progress.message = "Paused by you"
                     progress.upload_speed = 0
                     progress.download_speed = 0
-                    await Redis.set(current_job_id, progress)
+                    await MemoryManager.set(current_job_id, progress)
                 elif progress.message == "Paused by you":
                     progress.message = str(metadata.get("paused_progress_message") or "Receiving and uploading")
                     progress.upload_speed = float(metadata.get("paused_upload_speed") or 0)
                     progress.download_speed = float(metadata.get("paused_download_speed") or 0)
-                    await Redis.set(current_job_id, progress)
+                    await MemoryManager.set(current_job_id, progress)
             except KeyError:
                 pass
 
@@ -590,7 +590,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 continue
 
             try:
-                child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                child_progress: Progress = cast("Progress", await MemoryManager.get(child_id, "Progress"))
                 child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
 
             except KeyError:
@@ -616,7 +616,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                     raise
 
                 try:
-                    finished_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                    finished_progress: Progress = cast("Progress", await MemoryManager.get(child_id, "Progress"))
                     finished_meta = await get_upload_job_metadata(child_id)
                     completed_during_cancel = resolve_upload_job_status(str(finished_progress.message or ""), finished_meta or {}) == "completed"
 
@@ -633,7 +633,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
         # Sparse byte progress is stored separately from the batch JSON. Copy the last
         # confirmed values into the terminal item so cancellation does not reset its tray progress.
         if 0 <= current_index < len(item_states):
-            raw_progress = await Redis.redis.hget(upload_batch_progress_key(batch_id), str(current_index))
+            raw_progress = await MemoryManager.client.hash_get(upload_batch_progress_key(batch_id), str(current_index))
             if raw_progress:
                 try:
                     progress_state = json.loads(raw_progress)
@@ -728,7 +728,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
             completed_items=sum(entry.get("status") == "completed" for entry in items),
             message=f"Cancelled queued item {str(item.get('name') or item_index + 1)}",
         )
-        await Redis.redis.hdel(upload_batch_progress_key(batch_id), str(item_index))
+        await MemoryManager.client.hash_delete(upload_batch_progress_key(batch_id), str(item_index))
         write_log(
             "INFO", Database, "UPLOAD QUEUE", user.username,
             f"Cancelled queued item batch_id={batch_id} item_index={item_index}; active item and remaining queue preserved.",
@@ -790,7 +790,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
             raise HTTPException(status_code=409, detail="The active upload does not match this queue item")
 
         try:
-            child_progress = cast("Progress", await Redis.get(child_id, "Progress"))
+            child_progress = cast("Progress", await MemoryManager.get(child_id, "Progress"))
         except KeyError:
             child_progress = None
 
@@ -839,7 +839,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
                 except HTTPException as error:
                     if error.status_code != 409:
                         raise
-                    latest_progress = await Redis.get(child_id, "Progress")
+                    latest_progress = await MemoryManager.get(child_id, "Progress")
                     latest_metadata = await get_upload_job_metadata(child_id) or child_metadata
                     if resolve_upload_job_status(str(latest_progress.message or ""), latest_metadata or {}) == "completed":
                         completed_size = max(0, int(item.get("size") or item.get("total") or latest_progress.total or 0))
@@ -894,7 +894,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
         completed_items=sum(entry.get("status") == "completed" for entry in items),
         message=f"Cancelled {str(item.get('name') or 'current file')}; continuing queue",
     )
-    await Redis.redis.hdel(upload_batch_progress_key(batch_id), str(item_index))
+    await MemoryManager.client.hash_delete(upload_batch_progress_key(batch_id), str(item_index))
 
     write_log(
         "INFO",
@@ -927,14 +927,14 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
     if metadata is None:
         # Serialize stale-index cleanup with late progress writes and concurrent
         # dismiss requests that use the same per-batch lock.
-        batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+        batch_lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
         async with batch_lock:
             latest = await get_upload_batch_metadata(batch_id)
             if latest is not None and latest.get("username") != username:
                 raise HTTPException(status_code=404, detail="Upload task not found")
             if latest is None:
-                await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-                await Redis.delete_key(upload_batch_progress_key(batch_id))
+                await MemoryManager.client.set_remove(user_upload_batches_key(username), batch_id)
+                await MemoryManager.delete_key(upload_batch_progress_key(batch_id))
         return
 
     if metadata.get("username") != username:
@@ -970,7 +970,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
                 continue
 
             try:
-                child_progress: Progress = cast("Progress", await Redis.get(child_id, "Progress"))
+                child_progress: Progress = cast("Progress", await MemoryManager.get(child_id, "Progress"))
                 child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
 
             except KeyError:
@@ -1004,7 +1004,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
         if not child_meta or child_meta.get("username") != username:
             continue
         try:
-            child_progress = await Redis.get(child_id, "Progress")
+            child_progress = await MemoryManager.get(child_id, "Progress")
             child_status = resolve_upload_job_status(str(child_progress.message or ""), child_meta)
         except KeyError:
             child_status = resolve_upload_job_status("Waiting for upload", child_meta)
@@ -1022,23 +1022,23 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
         child_meta = await get_upload_job_metadata(child_id)
         if child_meta and child_meta.get("username") == username:
             await cleanup_upload_artifacts(child_id)
-            await Redis.redis.srem(user_upload_jobs_key(username), child_id)
-            await Redis.delete_key(upload_job_key(child_id))
-            await Redis.delete(child_id, "Progress")
-            await Redis.redis.expire(terminal_upload_job_key(child_id), 24 * 60 * 60)
+            await MemoryManager.client.set_remove(user_upload_jobs_key(username), child_id)
+            await MemoryManager.delete_key(upload_job_key(child_id))
+            await MemoryManager.delete(child_id, "Progress")
+            await MemoryManager.client.set_ttl(terminal_upload_job_key(child_id), 24 * 60 * 60)
 
     # Use the same lock as update_upload_batch(). Once this block removes
     # the key, any already-in-flight PATCH will observe the missing batch and
     # return the idempotent "removed" response instead of leaking a KeyError.
-    batch_lock = Redis.redis.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
+    batch_lock = MemoryManager.client.lock(f"upload:batch-lock:{batch_id}", timeout=60, blocking_timeout=30)
     async with batch_lock:
         latest = await get_upload_batch_metadata(batch_id)
         if latest is not None and latest.get("username") != username:
             raise HTTPException(status_code=404, detail="Upload task not found")
 
-        await Redis.redis.srem(user_upload_batches_key(username), batch_id)
-        await Redis.delete_key(upload_batch_progress_key(batch_id))
-        await Redis.delete_key(upload_batch_key(batch_id))
+        await MemoryManager.client.set_remove(user_upload_batches_key(username), batch_id)
+        await MemoryManager.delete_key(upload_batch_progress_key(batch_id))
+        await MemoryManager.delete_key(upload_batch_key(batch_id))
 
 
 @router.delete("/upload-batches/{batch_id}")
@@ -1054,7 +1054,7 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
     """Clear terminal tasks and terminal rows inside active multi-file batches."""
 
     terminal_statuses = {"completed", "error", "failed", "cancelled", "skipped"}
-    batch_ids = await Redis.redis.smembers(user_upload_batches_key(user.username))
+    batch_ids = await MemoryManager.client.set_members(user_upload_batches_key(user.username))
     removed_batch_ids: list[str] = []
     dismissed_items: dict[str, list[int]] = {}
     deferred_batch_ids: list[str] = []
@@ -1112,7 +1112,7 @@ async def clear_upload_batches(user: User = Depends(get_current_user)) -> JSONRe
 
         if terminal_indexes:
             await update_upload_batch(batch_id, user.username, items=items)
-            await Redis.redis.hdel(
+            await MemoryManager.client.hash_delete(
                 upload_batch_progress_key(batch_id),
                 *(str(index) for index in terminal_indexes),
             )

@@ -1,5 +1,5 @@
 """
-File model and persistence operations. File metadata is stored in PostgreSQL and mirrored in Redis for lookup, listing, trash, and restore operations.
+File model and persistence operations. File metadata is stored in PostgreSQL and mirrored in MemoryManager for lookup, listing, trash, and restore operations.
 """
 
 from asyncio import Lock, to_thread
@@ -13,7 +13,7 @@ from .base import StoreLimitlessModel
 from backend.database.postgres_types import Jsonb
 
 from backend.database.connection import POOL
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from core.storage import Database
 from core.utils import write_log
 
@@ -66,7 +66,7 @@ class File(StoreLimitlessModel):
     async def ensure_links(self) -> None:
         """Hydrate a lightweight cached file before reading its content."""
         if not self.links_loaded:
-            self.links = await Redis.load_file_links(self)
+            self.links = await MemoryManager.load_file_links(self)
             self.links_loaded = True
 
     def _save_to_database(self) -> None:
@@ -164,7 +164,7 @@ class File(StoreLimitlessModel):
     async def save(self) -> None:
         """
         Insert file metadata using an indexed, directory-scoped PostgreSQL lookup without blocking the async event loop.
-        Cache the saved file in Redis after the database transaction commits.
+        Cache the saved file in MemoryManager after the database transaction commits.
         """
 
         if self.description is None and not self.metadata_checked:
@@ -174,18 +174,18 @@ class File(StoreLimitlessModel):
         await to_thread(self._save_to_database)
 
         try:
-            await Redis.set(f"user:{self.username}:files", self)
+            await MemoryManager.set(f"user:{self.username}:files", self)
         except Exception as error:
             write_log(
                 "ERROR",
                 Database,
                 "INSERT FILE CACHE",
                 self.username,
-                f"File metadata committed but Redis cache update failed: {error}",
+                f"File metadata committed but MemoryManager cache update failed: {error}",
             )
             # PostgreSQL already committed. Retry cache hydration on the next
             # metadata read instead of telling the caller to upload twice.
-            Redis.mark_metadata_dirty(self.username)
+            MemoryManager.mark_metadata_dirty(self.username)
 
     @classmethod
     async def get(
@@ -202,7 +202,7 @@ class File(StoreLimitlessModel):
 
         if fid is not None:
             try:
-                file: File = cast("File", await Redis.get(f"user:{username}:files {fid}", "File"))
+                file: File = cast("File", await MemoryManager.get(f"user:{username}:files {fid}", "File"))
 
             except KeyError:
                 return None
@@ -215,7 +215,7 @@ class File(StoreLimitlessModel):
             return file
 
         elif did is not None and name is not None:
-            files: list[File] = cast("list[File]", await Redis.get(f"user:{username}:files", "File"))
+            files: list[File] = cast("list[File]", await MemoryManager.get(f"user:{username}:files", "File"))
 
             for file in files:
                 if file.directory_id != did or file.name != name or trash != (file.deleted_at is not None):
@@ -231,7 +231,7 @@ class File(StoreLimitlessModel):
     async def get_all(cls, username: str, *, directory_id: int | None = None, file_name: str | None = None, trash: bool = False) -> list["File"]:
         """Return the user’s files, optionally filtered by directory, case-insensitive name substring, and trash state."""
 
-        files: list[File] = cast("list[File]", await Redis.get(f"user:{username}:files", "File"))
+        files: list[File] = cast("list[File]", await MemoryManager.get(f"user:{username}:files", "File"))
         query: str | None = file_name.strip().casefold() if file_name else None
         result: list[File] = []
 
@@ -359,9 +359,9 @@ class File(StoreLimitlessModel):
             self.links_loaded = False
             self.links = []
         try:
-            await Redis.set(f"user:{self.username}:files", self)
+            await MemoryManager.set(f"user:{self.username}:files", self)
         except Exception as error:
-            Redis.mark_metadata_dirty(self.username)
+            MemoryManager.mark_metadata_dirty(self.username)
             write_log("WARNING", Database, "UPDATE FILE CACHE", self.username,
                       f"Metadata committed; cache repair deferred ({type(error).__name__})")
 
@@ -422,7 +422,7 @@ class File(StoreLimitlessModel):
             self.links = list(staged.links)
             self.links_loaded = True
             self.modified_at = modified
-            await Redis.set(f"user:{self.username}:files", self)
+            await MemoryManager.set(f"user:{self.username}:files", self)
 
     async def download_part(
             self,
@@ -507,7 +507,7 @@ class File(StoreLimitlessModel):
                     )
 
     async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
-        """Atomically refresh one chunk's cached CDN URL in PostgreSQL and Redis."""
+        """Atomically refresh one chunk's cached CDN URL in PostgreSQL and MemoryManager."""
 
         await self.ensure_links()
         if self.id is None:
@@ -560,7 +560,7 @@ class File(StoreLimitlessModel):
                 (str(pair[0]), str(pair[1]) if pair[1] is not None else None)
                 for pair in raw_links
             ]
-            await Redis.set(f"user:{self.username}:files", self)
+            await MemoryManager.set(f"user:{self.username}:files", self)
 
     async def move_to_trash(self) -> None:
         """Mark the file as deleted by setting deleted_at and modified_at to the current UTC time, then persist the change."""
@@ -573,7 +573,7 @@ class File(StoreLimitlessModel):
         await self.update(include_links=False)
 
     async def delete(self) -> None:
-        """Permanently delete the file record from PostgreSQL and remove its individual Redis cache entry."""
+        """Permanently delete the file record from PostgreSQL and remove its individual MemoryManager cache entry."""
 
         if self.id is None:
             raise ValueError("File has no ID")
@@ -589,7 +589,7 @@ class File(StoreLimitlessModel):
                     (self.id,),
                 )
                 connection.commit()
-                await Redis.delete(f"user:{self.username}:files {self.id}", "File")
+                await MemoryManager.delete(f"user:{self.username}:files {self.id}", "File")
 
             except Exception as e:
                 connection.rollback()
@@ -608,9 +608,9 @@ class File(StoreLimitlessModel):
 
     @classmethod
     async def purge_expired(cls, username: str, older_than_days: int = 30) -> None:
-        """Permanently delete files that have remained in the user’s trash longer than older_than_days, removing their Redis entries too."""
+        """Permanently delete files that have remained in the user’s trash longer than older_than_days, removing their MemoryManager entries too."""
 
-        files: list[File] = cast("list[File]", await Redis.get(f"user:{username}:files", "File"))
+        files: list[File] = cast("list[File]", await MemoryManager.get(f"user:{username}:files", "File"))
         cutoff: datetime = datetime.now(timezone.utc) - timedelta(days=older_than_days)
         expired: list[File] = [file for file in files if file.deleted_at is not None and file.deleted_at < cutoff]
 
@@ -635,7 +635,7 @@ class File(StoreLimitlessModel):
                 connection.commit()
 
                 for file in expired:
-                    await Redis.delete(f"user:{username}:files {file.id}", "File")
+                    await MemoryManager.delete(f"user:{username}:files {file.id}", "File")
 
             except Exception as e:
                 connection.rollback()

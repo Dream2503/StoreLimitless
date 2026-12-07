@@ -2,7 +2,7 @@
 
 Requires matching PostgreSQL client utilities (pg_dump, pg_restore, psql).
 Source: DATABASE_URL. Restore destination: RESTORE_DATABASE_URL.
-No application services, database ID renumbering, or Redis writes are needed.
+No application services, database ID renumbering, or in-memory state writes are needed.
 """
 from __future__ import annotations
 

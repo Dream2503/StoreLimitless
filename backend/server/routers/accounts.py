@@ -21,7 +21,7 @@ from backend.database.connection import POOL
 from backend.database.models import Directory, File, User
 from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
 from backend.database.models.user import UserAlreadyExistsError
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import OAuth2_scheme, get_current_user, get_current_username, get_session_hash, issue_session, revoke_session, verify_token
 from hashlib import sha256
 from hmac import compare_digest
@@ -96,9 +96,9 @@ async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, 
         write_log("WARNING", Database, "AUTH", username, "Login rejected: invalid username or password")
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
-    # A successful login is an explicit cache-rebuild event. Redis.set(User)
+    # A successful login is an explicit cache-rebuild event. MemoryManager.set(User)
     # reloads the account's complete directory/file metadata from PostgreSQL.
-    await Redis.set(f"user:{user.username}", user)
+    await MemoryManager.set(f"user:{user.username}", user)
     await File.purge_expired(user.username)
 
     access_token, session_id = await issue_session(user.username, request.headers.get("user-agent", ""))
@@ -623,7 +623,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
 def _clipboard_lock(username: str):
     """Return a state-store lock so concurrent clients cannot overwrite each other's changes."""
 
-    return Redis.redis.lock(
+    return MemoryManager.client.lock(
         "clipboard:file:" + username,
         timeout=300,
         blocking_timeout=300,

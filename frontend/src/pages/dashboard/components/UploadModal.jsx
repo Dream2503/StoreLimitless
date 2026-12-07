@@ -382,7 +382,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
         // A single authenticated recovery probe is shared by all eight lanes.
         // It verifies the existing job and committed ranges before any retransmission.
-        const recover = (rediscover = false, initialDelay = 0) => {
+        const recover = (process-local statecover = false, initialDelay = 0) => {
             if (recoveryPromise) return recoveryPromise;
             recoveryPromise = (async () => {
                 let delay = 1000;
@@ -397,7 +397,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         continue;
                     }
                     try {
-                        if (rediscover && Date.now() - lastDiscoveryAt >= MAX_RECOVERY_DELAY_MS) {
+                        if (process-local statecover && Date.now() - lastDiscoveryAt >= MAX_RECOVERY_DELAY_MS) {
                             lastDiscoveryAt = Date.now();
                             uploadApiUrl = await getDirectUploadApiUrl({force: true});
                         }
@@ -444,7 +444,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                     } catch (error) {
                         checkActive();
                         if (error.fatal) throw error;
-                        rediscover = true;
+                        process-local statecover = true;
                         await waitForRetry(delay);
                         delay = Math.min(MAX_RECOVERY_DELAY_MS, delay * 2);
                     }
@@ -863,7 +863,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
             /**
              * Publish the complete file queue and the active item's progress. Browser File
-             * objects stay local; Redis stores safe metadata so every signed-in device can
+             * objects stay local; process-local state stores safe metadata so every signed-in device can
              * display the shared queue and its current item.
              */
             const publishBatch = async (updates) => {
@@ -931,7 +931,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
 
             /**
              * Re-register an inspection failure if the backend restarted and lost the
-             * transient Redis batch between preview and failure reporting. This keeps
+             * transient process-local state batch between preview and failure reporting. This keeps
              * the failure visible in the task tray instead of repeatedly PATCHing a
              * batch ID that no longer exists.
              */

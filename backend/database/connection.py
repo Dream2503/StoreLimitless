@@ -366,7 +366,7 @@ try:
             CREATE UNIQUE INDEX IF NOT EXISTS uq_files_public_slug
                 ON files (public_slug);
 
-            -- Match active filenames without loading and deserializing the user's full Redis file cache.
+            -- Match active filenames without loading and deserializing the user's full in-memory file metadata cache.
             CREATE INDEX IF NOT EXISTS idx_files_active_name_lookup
                 ON files (username, directory_id, name)
                 WHERE deleted_at IS NULL;

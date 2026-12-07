@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from backend.database.models import Directory, File, User
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from backend.server.jwt_handler import get_current_user
 from backend.server.security import resolve_public_share_id, verify_public_stream_token
 from backend.server.utils import perform_validation
@@ -331,7 +331,7 @@ async def upload_link(
         job_id = str(uuid4())
         progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", copied_file.size)
         progress.transfer = copied_file.size
-        await Redis.set(job_id, progress)
+        await MemoryManager.set(job_id, progress)
         await register_upload_job(
             job_id,
             username=user.username,
@@ -368,7 +368,7 @@ async def upload_link(
         username=user.username
     )
     job_id: str = str(uuid4())
-    await Redis.set(job_id, Progress(file.name, "Checking required disk space", 0))
+    await MemoryManager.set(job_id, Progress(file.name, "Checking required disk space", 0))
     await register_upload_job(
         job_id,
         username=user.username,
@@ -396,9 +396,9 @@ async def upload_link(
                 or latest_batch.get("username") != user.username
                 or latest_batch.get("cancelled") or latest_batch.get("status") in {"cancelled", "completed", "error"}
         ):
-            await Redis.redis.srem(user_upload_jobs_key(user.username), job_id)
-            await Redis.delete_key(upload_job_key(job_id))
-            await Redis.delete(job_id, "Progress")
+            await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+            await MemoryManager.delete_key(upload_job_key(job_id))
+            await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
     async def run_upload_job() -> None:
@@ -429,7 +429,7 @@ async def upload_link(
                 if not latest or latest.get("cancelled") or latest.get("failed"):
                     return
                 message = "Waiting for disk space" if size is not None else "Waiting for disk space (source size unknown)"
-                await Redis.set(job_id, Progress(file.name, message, size or 0))
+                await MemoryManager.set(job_id, Progress(file.name, message, size or 0))
                 ticket = await enqueue_ingestion_upload(
                     file.name, user.username, size=size, ticket_id=job_id,
                     shared_unknown=not is_magnet and not is_youtube
@@ -448,12 +448,12 @@ async def upload_link(
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled") and not latest.get("failed"):
-                await Redis.set(job_id, Progress(file.name, "Upload failed: disk reservation interrupted", 0))
+                await MemoryManager.set(job_id, Progress(file.name, "Upload failed: disk reservation interrupted", 0))
             raise
         except Exception as error:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled"):
-                await Redis.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+                await MemoryManager.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         finally:
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
@@ -477,7 +477,7 @@ async def upload_link(
             latest_metadata = await get_upload_job_metadata(job_id)
 
             if latest_metadata is None or latest_metadata.get("cancelled"):
-                await Redis.set(job_id, Progress(file.name, "Upload cancelled", 0))
+                await MemoryManager.set(job_id, Progress(file.name, "Upload cancelled", 0))
                 return
 
             # The task is cancelled while the async generator is paused at a
@@ -490,7 +490,7 @@ async def upload_link(
                     latest_metadata = await get_upload_job_metadata(job_id)
 
                     if latest_metadata is None or latest_metadata.get("cancelled"):
-                        await Redis.set(job_id, Progress(file.name, "Upload cancelled", 0))
+                        await MemoryManager.set(job_id, Progress(file.name, "Upload cancelled", 0))
                         return
 
                     if is_youtube and not is_playlist and batch_id:
@@ -539,7 +539,7 @@ async def upload_link(
                             if batch_updates:
                                 await update_upload_batch(batch_id, user.username, **batch_updates)
 
-                    await Redis.set(job_id, progress)
+                    await MemoryManager.set(job_id, progress)
 
             # The storage worker, not the browser's polling loop, owns successful completion.
             # This avoids leaving a finished link/torrent batch stuck at 95% when a proxy
@@ -564,7 +564,7 @@ async def upload_link(
             latest_metadata = await get_upload_job_metadata(job_id)
 
             if latest_metadata and latest_metadata.get("cancelled"):
-                await Redis.set(job_id, Progress(file.name, "Upload cancelled", 0))
+                await MemoryManager.set(job_id, Progress(file.name, "Upload cancelled", 0))
                 return
 
             failure_detail: str = " ".join(sanitize_sensitive_urls(str(error)).split())[:400]
@@ -579,7 +579,7 @@ async def upload_link(
             )
 
             try:
-                await Redis.set(job_id, Progress(file.name, failure_message, 0))
+                await MemoryManager.set(job_id, Progress(file.name, failure_message, 0))
 
             except Exception as status_error:
                 write_log(

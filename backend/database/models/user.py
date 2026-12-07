@@ -1,5 +1,5 @@
 """
-User model and database operations. User records are stored in PostgreSQL and read through the Redis cache; a new user is also given a default /home
+User model and database operations. User records are stored in PostgreSQL and read through the MemoryManager cache; a new user is also given a default /home
 directory.
 """
 
@@ -15,7 +15,7 @@ from pydantic import Field
 from .base import StoreLimitlessModel
 
 from backend.database.connection import POOL, UserDict
-from backend.database.redis_server import Redis
+from backend.database.state_store import MemoryManager
 from core.storage import Database
 from core.utils import write_log
 from .directory import Directory
@@ -88,7 +88,7 @@ class User(StoreLimitlessModel):
         """Return only the cached account record; ordinary authenticated requests never rebuild it from PostgreSQL."""
 
         try:
-            return cast("User", await Redis.get(f"user:{username}", "User"))
+            return cast("User", await MemoryManager.get(f"user:{username}", "User"))
         except KeyError:
             return None
 
