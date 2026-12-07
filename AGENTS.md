@@ -290,6 +290,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Login now returns only the bearer-session payload and a minimal account profile, including the Home directory ID and PostgreSQL-maintained immediate-child counts. The frontend seeds account-scoped sessionStorage counts and the Home path-to-ID index synchronously before dashboard navigation; the dashboard then fetches the authoritative tree, updates IndexedDB/sessionStorage, and reconciles React state. No separate count query is used.
+
+
 - **2026-12-07:** Directory listings are persisted as account-isolated IndexedDB directory and file records with user/directory indexes, schema-version metadata, fetch timestamps, immediate-child counts, and a v2 snapshot compatibility read. Dashboard cache hydration and targeted first-visit directory loading preserve the last successful listing when the network fails. Frontend build and live browser/Android validation pending.
 
 - **2026-12-07:** Android APKs embed `buildTimestampUtc`. Startup update checks compare installed and GitHub APK build timestamps and offer only a strictly newer GitHub build; SHA-256 is download integrity verification only. Legacy installed APKs without the timestamp use Android's package update time as a conservative fallback.
