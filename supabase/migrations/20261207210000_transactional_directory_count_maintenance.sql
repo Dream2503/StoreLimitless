@@ -50,18 +50,18 @@ AS $function$
 DECLARE old_visible BOOLEAN; new_visible BOOLEAN;
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF NEW.deleted_at IS NULL AND NEW.name <> '.clipboard.json' THEN
+        IF NEW.deleted_at IS NULL AND NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
             UPDATE public.directories SET file_count = file_count + 1 WHERE id = NEW.directory_id;
         END IF;
         RETURN NULL;
     ELSIF TG_OP = 'DELETE' THEN
-        IF OLD.deleted_at IS NULL AND OLD.name <> '.clipboard.json' THEN
+        IF OLD.deleted_at IS NULL AND OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
             UPDATE public.directories SET file_count = file_count - 1 WHERE id = OLD.directory_id;
         END IF;
         RETURN NULL;
     END IF;
-    old_visible := OLD.deleted_at IS NULL AND OLD.name <> '.clipboard.json';
-    new_visible := NEW.deleted_at IS NULL AND NEW.name <> '.clipboard.json';
+    old_visible := OLD.deleted_at IS NULL AND OLD.name NOT IN ('.clipboard.json', '.__folder__');
+    new_visible := NEW.deleted_at IS NULL AND NEW.name NOT IN ('.clipboard.json', '.__folder__');
     IF old_visible AND (NOT new_visible OR OLD.directory_id IS DISTINCT FROM NEW.directory_id) THEN
         UPDATE public.directories SET file_count = file_count - 1 WHERE id = OLD.directory_id;
     END IF;
@@ -224,7 +224,7 @@ BEGIN
                AND regexp_replace(c.path, '/[^/]+$', '') = p.path) AS directory_count,
             (SELECT COUNT(*)::INTEGER FROM public.files AS f
              WHERE f.directory_id = p.id AND f.deleted_at IS NULL
-               AND f.name <> '.clipboard.json') AS file_count
+               AND f.name NOT IN ('.clipboard.json', '.__folder__')) AS file_count
         FROM public.directories AS p
     )
     UPDATE public.directories AS d
@@ -257,7 +257,7 @@ BEGIN
             OR d.file_count <> (
                 SELECT COUNT(*)::INTEGER FROM public.files AS f
                 WHERE f.directory_id = d.id AND f.deleted_at IS NULL
-                  AND f.name <> '.clipboard.json'
+                  AND f.name NOT IN ('.clipboard.json', '.__folder__')
             )
         )
         AND NOT EXISTS (
@@ -271,6 +271,9 @@ BEGIN
     );
 END;
 $function$;
+
+-- Normalize Phase Four backfill values against the complete internal-file exclusion list.
+SELECT public.storelimitless_reconcile_directory_counts();
 
 COMMENT ON COLUMN public.files.upload_job_id IS
     'Upload-job idempotency key; retries reuse the already committed file row.';
