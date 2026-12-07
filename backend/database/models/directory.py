@@ -45,6 +45,9 @@ class Directory(StoreLimitlessModel):
     async def save(self) -> None:
         """Insert the directory and cache it in MemoryManager. If its path already exists for the user, append a numbered suffix to make the path unique."""
 
+        if self.id is not None:
+            return
+
         with POOL.connection() as connection:
             try:
                 if self.path != Path("/home"):
@@ -162,29 +165,65 @@ class Directory(StoreLimitlessModel):
 
         with POOL.connection() as connection:
             try:
-                current = connection.execute(
-                    """
-                    SELECT id
-                    FROM public.directories
-                    WHERE id = %s AND username = %s
-                    FOR UPDATE;
-                    """,
-                    (self.id, self.username),
-                ).fetchone()
-                if current is None:
-                    raise ValueError("Directory no longer exists for this user")
+                for attempt in range(3):
+                    observed = connection.execute(
+                        """
+                        SELECT path
+                        FROM public.directories
+                        WHERE id = %s AND username = %s;
+                        """,
+                        (self.id, self.username),
+                    ).fetchone()
+                    if observed is None:
+                        raise ValueError("Directory no longer exists for this user")
 
-                connection.execute(
-                    """
-                    UPDATE public.directories
-                    SET path = %s,
-                        modified_at = %s,
-                        deleted_at = %s
-                    WHERE id = %s AND username = %s;
-                    """,
-                    (str(self.path), self.modified_at, self.deleted_at, self.id, self.username),
-                )
-                connection.commit()
+                    observed_path = Path(str(observed["path"]))
+                    parent_path = str(observed_path.parent)
+                    lock_ids = connection.execute(
+                        """
+                        SELECT id
+                        FROM public.directories
+                        WHERE username = %s
+                          AND (id = %s OR path = %s)
+                        ORDER BY id
+                        FOR UPDATE;
+                        """,
+                        (self.username, self.id, parent_path),
+                    ).fetchall()
+
+                    current = connection.execute(
+                        """
+                        SELECT path
+                        FROM public.directories
+                        WHERE id = %s AND username = %s
+                        FOR UPDATE;
+                        """,
+                        (self.id, self.username),
+                    ).fetchone()
+                    if current is None:
+                        raise ValueError("Directory no longer exists for this user")
+                    if str(current["path"]) != str(observed["path"]):
+                        connection.rollback()
+                        if attempt < 2:
+                            continue
+                        raise ValueError("Directory moved concurrently; retry the operation")
+
+                    # Directory.update is used for trash/restore state changes;
+                    # path changes are handled by the atomic tree-move RPC.
+                    connection.execute(
+                        """
+                        UPDATE public.directories
+                        SET modified_at = %s,
+                            deleted_at = %s
+                        WHERE id = %s AND username = %s;
+                        """,
+                        (self.modified_at, self.deleted_at, self.id, self.username),
+                    )
+                    connection.commit()
+                    break
+                else:
+                    raise RuntimeError("Could not acquire a stable directory lock set")
+
                 await MemoryManager.set(f"user:{self.username}:directories", self)
                 MemoryManager.mark_metadata_dirty(self.username)
 
