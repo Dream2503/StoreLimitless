@@ -2852,6 +2852,8 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             setSearchQuery={setSearchQuery}
             isTrash={isTrash}
             isHomeFolder={currentFolder === ""}
+            favoriteFolders={folders.filter(folder => Boolean(folder.favorite) && !folder.is_deleted)}
+            favoriteFiles={files.filter(file => Boolean(file.favorite) && !file.is_deleted && ![".clipboard.json", ".__folder__"].includes(file.name))}
             selectionSurfaceRef={selectionSurfaceRef}
             handleSelectionMouseDown={handleSelectionMouseDown}
             handleTouchBackgroundStart={handleTouchBackgroundStart}
