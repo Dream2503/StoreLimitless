@@ -108,6 +108,8 @@ export default function PublicFolder() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [query, setQuery] = useState("");
+    const [sortMenuOpen, setSortMenuOpen] = useState(false);
+    const [sortState, setSortState] = useState({key: "name", direction: "asc"});
     const [selectedItems, setSelectedItems] = useState(() => new Set());
     const selectedItemsRef = useRef(selectedItems);
     selectedItemsRef.current = selectedItems;
@@ -170,8 +172,18 @@ export default function PublicFolder() {
             : allFolders.filter((folder) => parentFolderPath(folder.path) === currentPath);
         return candidates.filter((folder) =>
             !isSearching || (String(folder.name) + " " + String(folder.path)).toLocaleLowerCase().includes(normalizedQuery)
-        ).slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {sensitivity: "base"}));
-    }, [allFolders, currentPath, isSearching, normalizedQuery]);
+        ).slice().sort((a, b) => {
+            let comparison = 0;
+            if (sortState.key === "size") {
+                comparison = (folderSizes.get(String(a.path || "")) || 0) - (folderSizes.get(String(b.path || "")) || 0);
+            } else if (sortState.key === "modified") {
+                comparison = new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime();
+            } else {
+                comparison = String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
+            }
+            return comparison * (sortState.direction === "desc" ? -1 : 1);
+        });
+    }, [allFolders, currentPath, folderSizes, isSearching, normalizedQuery, sortState]);
 
     const visibleFiles = useMemo(() => {
         const candidates = isSearching
@@ -179,8 +191,20 @@ export default function PublicFolder() {
             : allFiles.filter((file) => String(file.folder_path || "") === currentPath);
         return candidates.filter((file) =>
             !isSearching || (String(file.name) + " " + String(file.folder_path || "")).toLocaleLowerCase().includes(normalizedQuery)
-        ).slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {sensitivity: "base"}));
-    }, [allFiles, currentPath, isSearching, normalizedQuery]);
+        ).slice().sort((a, b) => {
+            let comparison = 0;
+            if (sortState.key === "size") {
+                comparison = (Number(a.size) || 0) - (Number(b.size) || 0);
+            } else if (sortState.key === "modified") {
+                comparison = new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime();
+            } else if (sortState.key === "description") {
+                comparison = String(a.description || "").localeCompare(String(b.description || ""), undefined, {sensitivity: "base"});
+            } else {
+                comparison = String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
+            }
+            return comparison * (sortState.direction === "desc" ? -1 : 1);
+        });
+    }, [allFiles, currentPath, isSearching, normalizedQuery, sortState]);
 
     const totalBytes = useMemo(
         () => allFiles.reduce((total, file) => total + Math.max(0, Number(file.size) || 0), 0),
@@ -539,6 +563,11 @@ export default function PublicFolder() {
                 }
                 return;
             }
+            if (sortMenuOpen && event.key === "Escape") {
+                event.preventDefault();
+                setSortMenuOpen(false);
+                return;
+            }
             if (detailsItem) return;
 
             const target = event.target;
@@ -690,7 +719,7 @@ export default function PublicFolder() {
 
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [contextMenu, currentPath, detailsItem, navigateUp, normalizedQuery, openDetails, openItem, scrollToItem, selectKeyboardItem, selectableItems, selectedItems]);
+    }, [contextMenu, currentPath, detailsItem, navigateUp, normalizedQuery, openDetails, openItem, scrollToItem, selectKeyboardItem, selectableItems, selectedItems, sortMenuOpen]);
 
     const handleKeyboardContextMenu = (event, item) => {
         event.preventDefault();
@@ -770,6 +799,37 @@ export default function PublicFolder() {
                                 </p>
                             </div>
                             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                                <div className="relative" data-selection-ignore>
+                                    <button type="button" aria-haspopup="menu" aria-expanded={sortMenuOpen}
+                                        onClick={() => setSortMenuOpen(open => !open)}
+                                        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#34483a] bg-[#0c110e] px-3 text-xs font-medium text-[#c9d5cd] transition-colors hover:border-[#3ecf8e]/60 hover:bg-[#17231b]">
+                                        <span className="material-symbols-outlined text-[17px] text-[#3ecf8e]" aria-hidden="true">sort</span>
+                                        Sort
+                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{sortMenuOpen ? "expand_less" : "expand_more"}</span>
+                                    </button>
+                                    {sortMenuOpen && <div role="menu" aria-label="Sort shared contents"
+                                        onKeyDown={(event) => { if (event.key === "Escape") setSortMenuOpen(false); }}
+                                        className="absolute right-0 top-full z-40 mt-2 w-60 overflow-hidden rounded-xl border border-[#344239] bg-[#151d18] p-1.5 shadow-2xl shadow-black/50">
+                                        {[
+                                            ["name", "asc", "Name · A–Z"],
+                                            ["name", "desc", "Name · Z–A"],
+                                            ["size", "asc", "Size · Smallest first"],
+                                            ["size", "desc", "Size · Largest first"],
+                                            ["modified", "desc", "Modified · Newest first"],
+                                            ["modified", "asc", "Modified · Oldest first"],
+                                            ["description", "asc", "Description · A–Z"],
+                                            ["description", "desc", "Description · Z–A"],
+                                        ].map(([key, direction, label]) => {
+                                            const selected = sortState.key === key && sortState.direction === direction;
+                                            return <button key={key + ":" + direction} type="button" role="menuitemradio" aria-checked={selected}
+                                                onClick={() => { setSortState({key, direction}); setSortMenuOpen(false); }}
+                                                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition-colors ${selected ? "bg-[#3ecf8e]/12 text-[#78e0ae]" : "text-[#c7d2cb] hover:bg-white/5 hover:text-white"}`}>
+                                                <span>{label}</span>
+                                                {selected && <span className="material-symbols-outlined text-[16px]" aria-hidden="true">check</span>}
+                                            </button>;
+                                        })}
+                                    </div>}
+                                </div>
                                 <label className="relative block w-full sm:w-64">
                                     <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#718477]" aria-hidden="true">search</span>
                                     <input value={query} onChange={(event) => setQuery(event.target.value)}
