@@ -321,9 +321,8 @@ async def _rewrite_directory_tree_path(user: User, directory: Directory, new_pat
 
     if directory.id is None:
         raise ValueError("Directory has no ID")
-    if Path(directory.path) == new_path:
-        return
-
+    # The database RPC is idempotent: calling it again after a committed
+    # request returns without changing counters, even if the client retried.
     await to_thread(_rewrite_directory_tree_path_sync, user.username, directory.id, new_path)
     directory.path = new_path
     MemoryManager.mark_metadata_dirty(user.username)
