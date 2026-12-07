@@ -290,6 +290,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Dashboard soft and hard refresh both render from the last sessionStorage directory-count snapshot and request the authenticated PostgreSQL-backed `/auth/tree?refresh=true` rebuild. They do not read IndexedDB as the refreshed result or issue count-only queries. Successful responses replace account-scoped IndexedDB records, update sessionStorage counts, and then replace React state; the old IndexedDB listing is retained until a successful replacement so failed refreshes do not erase the last usable cache.
+
+
 - **2026-12-07:** Login now returns only the bearer-session payload and a minimal account profile, including the Home directory ID and PostgreSQL-maintained immediate-child counts. The frontend seeds account-scoped sessionStorage counts and the Home path-to-ID index synchronously before dashboard navigation; the dashboard then fetches the authoritative tree, updates IndexedDB/sessionStorage, and reconciles React state. No separate count query is used.
 
 
