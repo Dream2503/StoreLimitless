@@ -69,7 +69,7 @@ class File(StoreLimitlessModel):
             self.links = await MemoryManager.load_file_links(self)
             self.links_loaded = True
 
-    def _save_to_database(self, idempotency_key: str | None = None) -> None:
+    def _save_to_database(self) -> None:
         """Choose an available active filename and insert its metadata in one synchronous PostgreSQL transaction."""
 
         if not self.links_loaded:
@@ -84,35 +84,6 @@ class File(StoreLimitlessModel):
                 ).fetchone()
                 if owner is None:
                     raise ValueError("Upload destination no longer exists")
-                if idempotency_key:
-                    committed = connection.execute(
-                        """
-                        SELECT id, directory_id, username, name, public_slug
-                        FROM public.files
-                        WHERE upload_job_id = %s
-                        FOR UPDATE;
-                        """,
-                        (idempotency_key,),
-                    ).fetchone()
-                    if committed is not None:
-                        if (
-                            committed["username"] != self.username
-                            or int(committed["directory_id"]) != self.directory_id
-                        ):
-                            raise ValueError("Upload job was already committed to a different owner or directory")
-                        self.id = int(committed["id"])
-                        self.name = str(committed["name"])
-                        self.public_slug = str(committed["public_slug"])
-                        connection.execute(
-                            """
-                            INSERT INTO public.file_links (file_id, links)
-                            VALUES (%s, %s)
-                            ON CONFLICT (file_id) DO NOTHING;
-                            """,
-                            (self.id, Jsonb(self.links)),
-                        )
-                        connection.commit()
-                        return
 
                 existing = connection.execute(
                     """
@@ -154,10 +125,9 @@ class File(StoreLimitlessModel):
                     """
                     INSERT INTO public.files (
                         directory_id, username, name, type, size, description,
-                        modified_at, deleted_at, upload_job_id
+                        modified_at, deleted_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (upload_job_id) WHERE upload_job_id IS NOT NULL DO NOTHING
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
                     (
@@ -169,40 +139,8 @@ class File(StoreLimitlessModel):
                         self.description,
                         self.modified_at,
                         self.deleted_at,
-                        idempotency_key,
                     ),
                 ).fetchone()
-
-                if inserted is None and idempotency_key:
-                    committed = connection.execute(
-                        """
-                        SELECT id, directory_id, username, name, public_slug
-                        FROM public.files
-                        WHERE upload_job_id = %s
-                        FOR UPDATE;
-                        """,
-                        (idempotency_key,),
-                    ).fetchone()
-                    if committed is None:
-                        raise RuntimeError("Upload idempotency conflict could not be resolved")
-                    if (
-                        committed["username"] != self.username
-                        or int(committed["directory_id"]) != self.directory_id
-                    ):
-                        raise ValueError("Upload job was already committed to a different owner or directory")
-                    self.id = int(committed["id"])
-                    self.name = str(committed["name"])
-                    self.public_slug = str(committed["public_slug"])
-                    connection.execute(
-                        """
-                        INSERT INTO public.file_links (file_id, links)
-                        VALUES (%s, %s)
-                        ON CONFLICT (file_id) DO NOTHING;
-                        """,
-                        (self.id, Jsonb(self.links)),
-                    )
-                    connection.commit()
-                    return
 
                 if inserted is None:
                     raise RuntimeError("PostgreSQL did not return the inserted file ID and public slug")
@@ -224,7 +162,7 @@ class File(StoreLimitlessModel):
                 write_log("ERROR", Database, "INSERT FILE", self.username, f"Failed to insert file: {error}")
                 raise
 
-    async def save(self, *, idempotency_key: str | None = None) -> None:
+    async def save(self) -> None:
         """
         Insert file metadata using an indexed, directory-scoped PostgreSQL lookup without blocking the async event loop.
         Cache the saved file in MemoryManager after the database transaction commits.
@@ -236,7 +174,7 @@ class File(StoreLimitlessModel):
             from core.file_metadata import describe_remote
             self.description = await describe_remote(self)
             self.metadata_checked = True
-        await to_thread(self._save_to_database, idempotency_key)
+        await to_thread(self._save_to_database)
 
         try:
             await MemoryManager.set(f"user:{self.username}:files", self)
