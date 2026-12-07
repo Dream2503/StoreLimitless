@@ -289,7 +289,7 @@ def _clean_name(name: str, entity: str) -> str:
     return clean_name
 
 
-async def _update_file_fields(file: File, *, name: str | None = None, directory_id: int | None = None) -> None:
+async def _update_file_fields(file: File, *, name: str | None = None, directory_id: int | None = None, refresh_metadata: bool = True) -> None:
     """Persist supported file changes for both rename and move operations."""
 
     if name is not None:
@@ -298,7 +298,7 @@ async def _update_file_fields(file: File, *, name: str | None = None, directory_
     if directory_id is not None:
         file.directory_id = directory_id
 
-    await file.update(include_links=False)
+    await file.update(include_links=False, refresh_metadata=refresh_metadata)
 
 
 async def _rewrite_directory_tree_path(user: User, directory: Directory, new_path: Path) -> None:
@@ -408,7 +408,7 @@ async def _resolve_move_destination(user: User, directory_path: str) -> Director
     return destination
 
 
-async def _move_file_to_directory(user: User, fid: int, destination: Directory) -> dict[str, object]:
+async def _move_file_to_directory(user: User, fid: int, destination: Directory, *, refresh_metadata: bool = True) -> dict[str, object]:
     """Move one owned file to a destination, shared by single and bulk routes."""
 
     file: File | None = await File.get(user.username, fid=fid, load_links=False)
@@ -443,7 +443,7 @@ async def _move_file_to_directory(user: User, fid: int, destination: Directory) 
             suffix += 1
             final_name = f"{stem}({suffix}){extension}"
 
-    await _update_file_fields(file, name=final_name, directory_id=destination.id)
+    await _update_file_fields(file, name=final_name, directory_id=destination.id, refresh_metadata=refresh_metadata)
     return {
         "status": "moved", "type": "file", "id": fid, "name": file.name,
         "message": "File moved successfully", "directory_id": destination.id,
@@ -557,7 +557,7 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
 
         try:
             result: dict[str, object] = await (
-                _move_file_to_directory(user, cast("int", item_id), destination)
+                _move_file_to_directory(user, cast("int", item_id), destination, refresh_metadata=False)
                 if item_type == "file"
                 else _move_directory_to_destination(user, cast("int", item_id), destination)
             )
@@ -575,6 +575,9 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
                 "error": error.detail,
                 "status_code": error.status_code,
             })
+
+    if any(item.get("type") == "file" for item in moved):
+        MemoryManager.mark_metadata_dirty(user.username)
 
     write_log(
         "INFO" if not failed else "WARNING",
