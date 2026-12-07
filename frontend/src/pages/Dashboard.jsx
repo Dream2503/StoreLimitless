@@ -164,44 +164,96 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         }
     }, [fetchFiles]);
 
-    const handleResetFileProgress = useCallback(async (file) => {
-        try {
-            await updateFileActivity(file.id, {clear_activity: true});
-            await fetchFiles(true);
-        } catch (error) {
-            setPageError(error instanceof Error ? error.message : "Could not reset file progress.");
-        }
-    }, [fetchFiles, setPageError]);
+    // Small dashboard-only mutations are optimistic. The current tree stays on
+    // screen while the API write runs; only a failed write restores the old value.
+    const pendingDashboardMutationsRef = useRef(new Set());
+    const runBackgroundDashboardMutation = useCallback((key, optimisticUpdate, operation, rollback, fallbackMessage) => {
+        const pending = pendingDashboardMutationsRef.current;
+        if (pending.has(key)) return;
+        pending.add(key);
+        optimisticUpdate();
+        void Promise.resolve().then(operation).catch((error) => {
+            rollback();
+            setPageError(error instanceof Error ? error.message : fallbackMessage);
+        }).finally(() => {
+            pending.delete(key);
+        });
+    }, [setPageError]);
 
-    const handleToggleFileFavorite = useCallback(async (file) => {
-        try {
-            await updateFileActivity(file.id, {favorite: !Boolean(file.favorite)});
-            await fetchFiles(true);
-        } catch (error) {
-            setPageError(error instanceof Error ? error.message : "Could not update file favorite.");
-        }
-    }, [fetchFiles, setPageError]);
+    const handleResetFileProgress = useCallback((file) => {
+        const id = String(file.id);
+        const previousResumeState = file.resume_state && typeof file.resume_state === "object"
+            ? {...file.resume_state}
+            : file.resume_state;
+        runBackgroundDashboardMutation(
+            `file:progress:${id}`,
+            () => setFiles(current => current.map(item =>
+                String(item.id) === id ? {...item, resume_state: {}} : item
+            )),
+            () => updateFileActivity(file.id, {clear_activity: true}),
+            () => setFiles(current => current.map(item => {
+                if (String(item.id) !== id) return item;
+                const currentState = item.resume_state;
+                const stillCleared = !currentState || (typeof currentState === "object" && Object.keys(currentState).length === 0);
+                return stillCleared ? {...item, resume_state: previousResumeState} : item;
+            })),
+            "Could not reset file progress."
+        );
+    }, [runBackgroundDashboardMutation, setFiles]);
 
-    const handleToggleFolderFavorite = useCallback(async (folder) => {
+    const handleToggleFileFavorite = useCallback((file) => {
+        const id = String(file.id);
+        const previousFavorite = Boolean(file.favorite);
+        const nextFavorite = !previousFavorite;
+        runBackgroundDashboardMutation(
+            `file:favorite:${id}`,
+            () => setFiles(current => current.map(item =>
+                String(item.id) === id ? {...item, favorite: nextFavorite} : item
+            )),
+            () => updateFileActivity(file.id, {favorite: nextFavorite}),
+            () => setFiles(current => current.map(item =>
+                String(item.id) === id && Boolean(item.favorite) === nextFavorite
+                    ? {...item, favorite: previousFavorite}
+                    : item
+            )),
+            "Could not update file favorite."
+        );
+    }, [runBackgroundDashboardMutation, setFiles]);
+
+    const handleToggleFolderFavorite = useCallback((folder) => {
+        const id = String(folder.id);
         const token = getToken();
         if (!token) {
             setPageError("Sign in again to update folder favorites.");
             return;
         }
-        try {
-            const response = await fetch(API_URL + "/auth/directory/" + encodeURIComponent(folder.id) + "/activity", {
-                method: "PATCH",
-                headers: {Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json"},
-                body: JSON.stringify({favorite: !Boolean(folder.favorite)}),
-                cache: "no-store",
-            });
-            const result = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not update folder favorite.");
-            await fetchFiles(true);
-        } catch (error) {
-            setPageError(error instanceof Error ? error.message : "Could not update folder favorite.");
-        }
-    }, [fetchFiles, setPageError]);
+        const previousFavorite = Boolean(folder.favorite);
+        const nextFavorite = !previousFavorite;
+        runBackgroundDashboardMutation(
+            `folder:favorite:${id}`,
+            () => setFolders(current => current.map(item =>
+                String(item.id) === id ? {...item, favorite: nextFavorite} : item
+            )),
+            async () => {
+                const response = await fetch(API_URL + "/auth/directory/" + encodeURIComponent(folder.id) + "/activity", {
+                    method: "PATCH",
+                    headers: {Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json"},
+                    body: JSON.stringify({favorite: nextFavorite}),
+                    cache: "no-store",
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(typeof result.detail === "string" ? result.detail : "Could not update folder favorite.");
+                }
+            },
+            () => setFolders(current => current.map(item =>
+                String(item.id) === id && Boolean(item.favorite) === nextFavorite
+                    ? {...item, favorite: previousFavorite}
+                    : item
+            )),
+            "Could not update folder favorite."
+        );
+    }, [runBackgroundDashboardMutation, setFolders, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
