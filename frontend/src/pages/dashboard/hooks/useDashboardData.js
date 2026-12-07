@@ -278,7 +278,7 @@ export default function useDashboardData(currentFolder, navigate) {
             .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path), is_deleted: false}))
             .filter((folder) => folder.path !== HOME_PATH && parentDirectoryPath(folder.path) === path);
         const freshFiles = result.fileRecords
-            .filter((file) => file && file.name !== ".__folder__")
+            .filter((file) => file && ![".__folder__", ".clipboard.json"].includes(file.name))
             .map((file) => ({
                 ...file,
                 total_parts: file.total_parts
