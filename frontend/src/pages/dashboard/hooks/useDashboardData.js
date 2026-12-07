@@ -6,6 +6,7 @@ import {
     deleteDirectoryTreeCache,
     readDirectoryTreeCache,
     readSessionDirectoryCounts,
+    readSessionDirectoryId,
     writeDirectoryTreeCache,
     writeSessionDirectoryCounts,
     writeSessionDirectoryCountsFromRecords,
@@ -331,10 +332,15 @@ export default function useDashboardData(currentFolder, navigate) {
             }
             return [...byPath.values()];
         });
-        writeSessionDirectoryCounts(token, path, refreshedCounts);
+        const targetDirectoryId = directoryMetadata.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
+            ?? directoryMetadata.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
+            ?? folderRecords.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
+            ?? folderRecords.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
+            ?? readSessionDirectoryId(token, path);
+        if (targetDirectoryId != null) writeSessionDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
         writeSessionDirectoryCountsFromRecords(token, freshFolders);
         void fetchMetadata();
-    }, [fetchDirectory, fetchMetadata]);
+    }, [fetchDirectory, fetchMetadata, directoryMetadata, folderRecords]);
 
     // A cached directory is already present in the hydrated tree and can be
     // shown immediately. A first visit with no IndexedDB listing fetches only
@@ -463,7 +469,12 @@ export default function useDashboardData(currentFolder, navigate) {
         const record = directoryMetadata.find((directory) =>
             normalizeDirectoryPath(directory.path) === currentDirectoryPath
         );
-        const previous = readSessionDirectoryCounts(getToken(), currentDirectoryPath);
+        const token = getToken();
+        const directoryId = record?.id
+            ?? record?.directory_id
+            ?? folderRecords.find((folder) => normalizeDirectoryPath(folder.path) === currentDirectoryPath)?.id
+            ?? readSessionDirectoryId(token, currentDirectoryPath);
+        const previous = readSessionDirectoryCounts(token, directoryId);
         const directoryCount = Number(record?.directory_count ?? previous?.directory_count ?? 0);
         const fileCount = Number(record?.file_count ?? previous?.file_count ?? 0);
         return {
@@ -471,7 +482,7 @@ export default function useDashboardData(currentFolder, navigate) {
             file_count: Number.isSafeInteger(fileCount) && fileCount >= 0 ? fileCount : 0,
             known: Boolean(record || previous),
         };
-    }, [directoryMetadata, currentDirectoryPath]);
+    }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
     return {
         files,
