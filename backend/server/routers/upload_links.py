@@ -401,7 +401,7 @@ async def upload_link(
                 or latest_batch.get("username") != user.username
                 or latest_batch.get("cancelled") or latest_batch.get("status") in {"cancelled", "completed", "error"}
         ):
-            await MemoryManager.client.set_remove(user_upload_jobs_key(user.username), job_id)
+            await MemoryManager.remove_members(user_upload_jobs_key(user.username), job_id)
             await MemoryManager.delete_key(upload_job_key(job_id))
             await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
