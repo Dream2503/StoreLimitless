@@ -175,6 +175,7 @@ class File(StoreLimitlessModel):
 
         try:
             await MemoryManager.set(f"user:{self.username}:files", self)
+            MemoryManager.mark_metadata_dirty(self.username)
         except Exception as error:
             write_log(
                 "ERROR",
@@ -255,7 +256,7 @@ class File(StoreLimitlessModel):
         result.sort(key=lambda file: file.name.casefold())
         return result
 
-    async def update(self, *, include_links: bool = True) -> None:
+    async def update(self, *, include_links: bool = True, refresh_metadata: bool = True) -> None:
         """Persist file metadata and, when loaded, chunk references in their separate table."""
         if self.id is None:
             raise ValueError("File has no ID")
@@ -360,6 +361,8 @@ class File(StoreLimitlessModel):
             self.links = []
         try:
             await MemoryManager.set(f"user:{self.username}:files", self)
+            if refresh_metadata:
+                MemoryManager.mark_metadata_dirty(self.username)
         except Exception as error:
             MemoryManager.mark_metadata_dirty(self.username)
             write_log("WARNING", Database, "UPDATE FILE CACHE", self.username,
@@ -590,6 +593,7 @@ class File(StoreLimitlessModel):
                 )
                 connection.commit()
                 await MemoryManager.delete(f"user:{self.username}:files {self.id}", "File")
+                MemoryManager.mark_metadata_dirty(self.username)
 
             except Exception as e:
                 connection.rollback()
