@@ -91,8 +91,7 @@ class Directory(StoreLimitlessModel):
                         """
                         SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
                         FROM public.directories
-                        WHERE username = %s AND create_request_id = %s
-                        FOR UPDATE;
+                        WHERE username = %s AND create_request_id = %s;
                         """,
                         (self.username, idempotency_key),
                     ).fetchone()
@@ -143,8 +142,7 @@ class Directory(StoreLimitlessModel):
                         """
                         SELECT id, path, public_slug, create_request_path, modified_at, deleted_at
                         FROM public.directories
-                        WHERE username = %s AND create_request_id = %s
-                        FOR UPDATE;
+                        WHERE username = %s AND create_request_id = %s;
                         """,
                         (self.username, idempotency_key),
                     ).fetchone()
