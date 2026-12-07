@@ -93,9 +93,9 @@ internal class AppUpdateDialog(private val activity: Activity, light: Boolean) {
         actions.visibility = View.GONE
     }
 
-    fun ready(update: AppUpdate, uploadedAt: String, onInstall: () -> Unit, onLater: () -> Unit) {
+    fun ready(update: AppUpdate, builtAt: String, onInstall: () -> Unit, onLater: () -> Unit) {
         title.text = "Ready to install"
-        detail.text = "Version ${update.versionName}  ·  Build ${update.versionCode}\nReleased $uploadedAt"
+        detail.text = "Version ${update.versionName}  ·  Build ${update.versionCode}\nBuilt $builtAt"
         status.text = "Download complete · Verified"
         bar.isIndeterminate = false
         bar.progress = 100

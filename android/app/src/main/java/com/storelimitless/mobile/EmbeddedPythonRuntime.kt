@@ -248,6 +248,9 @@ internal object EmbeddedPythonRuntime {
             }
         }
         check(info.optInt("schema") == 1) { "The APK uses an unsupported runtime build identity schema." }
+        check(info.optString("buildTimestampUtc").matches(Regex("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"))) {
+            "The APK is missing a valid UTC build timestamp."
+        }
         return info
     }
 
