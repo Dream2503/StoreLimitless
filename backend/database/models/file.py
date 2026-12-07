@@ -815,11 +815,14 @@ class File(StoreLimitlessModel):
                         """
                         SELECT id, directory_id
                         FROM public.files
-                        WHERE username = %s AND id = ANY(%s)
+                        WHERE username = %s
+                          AND id = ANY(%s)
+                          AND deleted_at IS NOT NULL
+                          AND deleted_at < %s
                         ORDER BY id
                         FOR UPDATE;
                         """,
-                        (username, expired_ids),
+                        (username, expired_ids, cutoff),
                     ).fetchall()
                     current_directory_ids = {int(row["directory_id"]) for row in current}
                     if not current_directory_ids.issubset(set(directory_ids)):
