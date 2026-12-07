@@ -84,7 +84,6 @@ internal object EmbeddedPythonRuntime {
         // persisted SQLite state from older APKs is intentionally not migrated.
         migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
         migratePreviousSharedLayout(storageRoot, transferDirectory)
-        discardLegacyStateDatabase(transferDirectory, app.filesDir, storageRoot)
 
         // Compare the source-derived backend identity from this APK with the
         // last successfully started build. If backend code changed, remove
@@ -166,17 +165,6 @@ internal object EmbeddedPythonRuntime {
         copyTreeMissing(File(oldPrivateRoot, "backup"), File(transferDirectory, "backup"))
     }
 
-    private fun discardLegacyStateDatabase(vararg roots: File) {
-        roots.forEach { root ->
-            listOf("redis.sqlite3", "redis.sqlite3-wal", "redis.sqlite3-shm").forEach { name ->
-                val legacyState = File(root, name)
-                if (legacyState.exists() && !legacyState.delete()) {
-                    Log.w(TAG, "Could not remove obsolete legacy SQLite state file: ${legacyState.absolutePath}")
-                }
-            }
-        }
-    }
-
     private fun migratePreviousSharedLayout(sharedRoot: File, transferDirectory: File) {
         val oldLogs = File(sharedRoot, "logs")
         listOf("logs.log", "logs.lock", "mobile-startup.log").forEach { name ->
@@ -193,9 +181,6 @@ internal object EmbeddedPythonRuntime {
             oldLogs.delete()
         }
         File(sharedRoot, "backup").deleteRecursively()
-        File(sharedRoot, "redis.sqlite3").delete()
-        File(sharedRoot, "redis.sqlite3-wal").delete()
-        File(sharedRoot, "redis.sqlite3-shm").delete()
         File(sharedRoot, "cache").deleteRecursively()
         File(sharedRoot, "tmp").deleteRecursively()
         File(sharedRoot, "home").deleteRecursively()
