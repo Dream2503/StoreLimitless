@@ -19,7 +19,6 @@ import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModa
 import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDashboardData.js";
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
-import {syncClipboardCache} from "./dashboard/clipboardCache.js";
 import {clearSessionDirectoryCounts} from "./dashboard/directoryCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
@@ -152,22 +151,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         files, setFiles, folders, setFolders, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
     } = useDashboardData(currentFolder, navigate);
 
-    const syncAfterRefresh = useCallback(async (hard) => {
-        const token = getToken();
-        await fetchFiles(true, {hard});
-        if (!token) return;
-
-        try {
-            // Clipboard reads use the authenticated account metadata rebuilt by
-            // the same PostgreSQL refresh operation.
-            await syncClipboardCache(token);
-        } catch (error) {
-            console.warn("The PostgreSQL tree refreshed, but clipboard sync failed:", error);
-        }
-    }, [fetchFiles]);
-
-    const handleSoftRefresh = useCallback(() => syncAfterRefresh(false), [syncAfterRefresh]);
-    const handleHardRefresh = useCallback(() => syncAfterRefresh(true), [syncAfterRefresh]);
     const handleStorageClick = useCallback(() => {
         setShowStorageAnalyzer(true);
         // Storage analysis needs account-wide data, so load it on demand rather
@@ -2997,8 +2980,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             dropTargetKey={dropTargetKey}
             pageError={pageError}
             fetchFiles={fetchFiles}
-            onSoftRefresh={handleSoftRefresh}
-            onHardRefresh={handleHardRefresh}
             skeletonCounts={skeletonCounts}
             searchError={searchError}
             isSearching={isSearching}
