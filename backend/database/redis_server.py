@@ -658,7 +658,7 @@ class Redis:
                             """
                             SELECT id, path, modified_at, deleted_at,
                                    COALESCE((tags->>'favorite')::boolean, FALSE) AS favorite,
-                                   COALESCE(tags->'tags', '[]'::jsonb) AS tags,
+                                   COALESCE(tags->'items', '[]'::jsonb) AS tags,
                                    public_slug, username
                             FROM directories
                             WHERE username = %s;
@@ -675,7 +675,7 @@ class Redis:
                                    f.size,
                                    f.description,
                                    COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
-                                   COALESCE(f.tags->'tags', '[]'::jsonb) AS tags,
+                                   COALESCE(f.tags->'items', '[]'::jsonb) AS tags,
                                    f.resume_state,
                                    f.modified_at,
                                    COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,
