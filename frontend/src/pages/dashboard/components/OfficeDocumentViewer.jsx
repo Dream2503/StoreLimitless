@@ -286,7 +286,7 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
     },[]);
     return <div className="flex h-full min-h-0 min-w-0 flex-col bg-[#111713]">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#344239] p-2 text-xs">
-            <span className="min-w-0 truncate" title="The preview preserves document content but may not match Microsoft Office layout">{kind==="docx"?"Word document":"PowerPoint presentation"} · Read only · Approximate layout</span>
+            <span className="min-w-0 truncate">{kind==="docx"?"Word document":"PowerPoint presentation"} · Read only</span>
             <div className="flex items-center gap-2">
                 {data?.slides&&<><button aria-label="Previous slide" disabled={!index} onClick={()=>goToSlide(currentIndex.current-1)} className="rounded border px-2 py-1 disabled:opacity-30">‹</button><span>{index+1} / {data.slides.length}</span><button aria-label="Next slide" disabled={index>=data.slides.length-1} onClick={()=>goToSlide(currentIndex.current+1)} className="rounded border px-2 py-1 disabled:opacity-30">›</button></>}
                 <button aria-label="Zoom out" onClick={()=>setZoom(z=>Math.max(.5,z-.25))} className="rounded border px-2 py-1">−</button><button onClick={()=>setZoom(1)} className="rounded border px-2 py-1">{Math.round(zoom*100)}%</button><button aria-label="Zoom in" onClick={()=>setZoom(z=>Math.min(3,z+.25))} className="rounded border px-2 py-1">+</button>
@@ -299,5 +299,6 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
                 </section>)}
             </div>:<PreviewMessage message="Loading slides…"/>}
         </div>
+        <div className="truncate border-t border-[#344239] px-3 py-1 text-xs text-[#9ba99f]">{fileName} · Layout may differ from Microsoft Office</div>
     </div>;
 }
