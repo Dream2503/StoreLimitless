@@ -13,6 +13,13 @@ import android.util.Log
 class MobileTransferForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!MobileTransferScheduler.reconcileProcessSession(this)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         createNotificationChannel()
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -29,13 +36,6 @@ class MobileTransferForegroundService : Service() {
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .build()
         )
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!MobileTransferScheduler.reconcileProcessSession(this)) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
         Thread({
             try {
                 EmbeddedPythonRuntime.start(applicationContext)
