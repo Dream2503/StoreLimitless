@@ -140,7 +140,7 @@ async def clear_cache_directory(cache_dir: Path) -> tuple[int, int]:
         return file_count, total_bytes
 
     # Serialize against active cache writes, then reset the LRU index. This
-    # lock is intentionally separate from transfer/session locks and SQLite.
+    # This lock is intentionally separate from transfer/session and process-memory state locks.
     async with CACHE_IO_LOCK:
         file_count, total_bytes = await to_thread(clear_directory)
         async with lock():
