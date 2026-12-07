@@ -402,35 +402,43 @@ try:
             if not connection.execute(session_agent_ready).fetchone()["ready"]:
                 connection.execute("ALTER TABLE public.device_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''")
         # Consolidate activity into file/directory metadata. The tags JSONB object
-        # stores custom labels in "items" and represents favorites only when
+        # stores custom labels in "tags" and represents favorites only when
         # the optional "favorite" key is true. No separate activity/recent table
         # or last-opened timestamp is required.
         connection.execute("SELECT pg_advisory_xact_lock(1968347108)")
         connection.execute("SET LOCAL statement_timeout = '120s'")
         connection.execute("""
             ALTER TABLE public.files
-                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"items":[]}'::jsonb,
+                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"tags":[]}'::jsonb,
                 ADD COLUMN IF NOT EXISTS resume_state JSONB NOT NULL DEFAULT '{}'::jsonb;
             ALTER TABLE public.directories
-                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"items":[]}'::jsonb;
+                ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{"tags":[]}'::jsonb;
 
+            -- Drop the old array-only constraint before converting legacy JSONB arrays.
+            ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_array;
             -- Databases from the intermediate array-based migration are upgraded
             -- in place before the object-shape constraint is validated.
             UPDATE public.files
             SET tags = CASE
-                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('items', tags)
+                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('tags', tags)
                 WHEN jsonb_typeof(tags) = 'object' THEN tags
-                ELSE '{"items":[]}'::jsonb
+                ELSE '{"tags":[]}'::jsonb
             END
             WHERE jsonb_typeof(tags) IS DISTINCT FROM 'object';
+            UPDATE public.files
+            SET tags = (tags - 'items') || jsonb_build_object('tags', tags->'items')
+            WHERE tags ? 'items' AND NOT (tags ? 'tags');
 
             UPDATE public.directories
             SET tags = CASE
-                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('items', tags)
+                WHEN jsonb_typeof(tags) = 'array' THEN jsonb_build_object('tags', tags)
                 WHEN jsonb_typeof(tags) = 'object' THEN tags
-                ELSE '{"items":[]}'::jsonb
+                ELSE '{"tags":[]}'::jsonb
             END
             WHERE jsonb_typeof(tags) IS DISTINCT FROM 'object';
+            UPDATE public.directories
+            SET tags = (tags - 'items') || jsonb_build_object('tags', tags->'items')
+            WHERE tags ? 'items' AND NOT (tags ? 'tags');
 
             -- Fold an intermediate favorite BOOLEAN column into the same JSONB
             -- object, then remove redundant scalar activity columns.
@@ -466,14 +474,14 @@ try:
                     UPDATE public.files AS f
                     SET tags =
                         jsonb_build_object(
-                            'items',
+                            'tags',
                             CASE
                                 WHEN COALESCE(fa.tags, '') <> '' THEN COALESCE((
                                     SELECT jsonb_agg(to_jsonb(trim(tag)) ORDER BY ordinal)
                                     FROM regexp_split_to_table(fa.tags, ',') WITH ORDINALITY AS split(tag, ordinal)
                                     WHERE trim(tag) <> ''
                                 ), '[]'::jsonb)
-                                ELSE COALESCE(f.tags->'items', '[]'::jsonb)
+                                ELSE COALESCE(f.tags->'tags', '[]'::jsonb)
                             END
                         ) ||
                         CASE
@@ -502,12 +510,11 @@ try:
             END;
             $activity_migration$;
 
-            ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_array;
             ALTER TABLE public.files DROP CONSTRAINT IF EXISTS ck_files_tags_object;
             ALTER TABLE public.files ADD CONSTRAINT ck_files_tags_object
                 CHECK (
                     jsonb_typeof(tags) = 'object'
-                    AND jsonb_typeof(COALESCE(tags->'items', '[]'::jsonb)) = 'array'
+                    AND jsonb_typeof(COALESCE(tags->'tags', '[]'::jsonb)) = 'array'
                     AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
                 ) NOT VALID;
             ALTER TABLE public.files VALIDATE CONSTRAINT ck_files_tags_object;
@@ -516,7 +523,7 @@ try:
             ALTER TABLE public.directories ADD CONSTRAINT ck_directories_tags_object
                 CHECK (
                     jsonb_typeof(tags) = 'object'
-                    AND jsonb_typeof(COALESCE(tags->'items', '[]'::jsonb)) = 'array'
+                    AND jsonb_typeof(COALESCE(tags->'tags', '[]'::jsonb)) = 'array'
                     AND (tags->'favorite' IS NULL OR jsonb_typeof(tags->'favorite') = 'boolean')
                 ) NOT VALID;
             ALTER TABLE public.directories VALIDATE CONSTRAINT ck_directories_tags_object;
@@ -525,12 +532,12 @@ try:
                 ON public.files (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
             CREATE INDEX IF NOT EXISTS idx_files_tags_items
-                ON public.files USING GIN ((tags->'items'));
+                ON public.files USING GIN ((tags->'tags'));
             CREATE INDEX IF NOT EXISTS idx_directories_favorite
                 ON public.directories (username, modified_at DESC)
                 WHERE tags @> '{"favorite":true}'::jsonb;
             CREATE INDEX IF NOT EXISTS idx_directories_tags_items
-                ON public.directories USING GIN ((tags->'items'));
+                ON public.directories USING GIN ((tags->'tags'));
             DROP INDEX IF EXISTS public.idx_files_last_opened;
         """)
         connection.commit()

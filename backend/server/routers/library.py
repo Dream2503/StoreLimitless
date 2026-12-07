@@ -20,7 +20,7 @@ _COLUMNS = """
     CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
     COALESCE((f.tags->>'favorite')::boolean, FALSE) AS favorite,
     COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
-        FROM jsonb_array_elements_text(COALESCE(f.tags->'items', '[]'::jsonb))
+        FROM jsonb_array_elements_text(COALESCE(f.tags->'tags', '[]'::jsonb))
         WITH ORDINALITY AS tags(tag, ordinal)), '') AS tags,
     CASE WHEN f.resume_state->>'kind' = 'video'
          THEN COALESCE((f.resume_state->>'position_seconds')::double precision, 0)
@@ -44,7 +44,7 @@ _MODES = {
     "videos": ("(left(lower(f.type), 6) = 'video/' OR lower(f.name) ~ '[.](mkv|mp4|webm|mov|avi|m4v|ts|mpeg|mpg)$')", "lower(f.name), f.id"),
     "music": ("(left(lower(f.type), 6) = 'audio/' OR lower(f.name) ~ '[.](mp3|flac|wav|m4a|ogg|opus|aac)$')", "lower(f.name), f.id"),
     "photos": ("(left(lower(f.type), 6) = 'image/' OR lower(f.name) ~ '[.](jpg|jpeg|png|gif|webp|avif|heic|bmp)$')", "lower(f.name), f.id"),
-    "tagged": ("jsonb_array_length(COALESCE(f.tags->'items', '[]'::jsonb)) > 0", "lower(f.name), f.id"),
+    "tagged": ("jsonb_array_length(COALESCE(f.tags->'tags', '[]'::jsonb)) > 0", "lower(f.name), f.id"),
 }
 
 
@@ -206,7 +206,7 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
         if tags is not None:
             connection.execute(
                 """UPDATE public.files
-                   SET tags = jsonb_set(tags, '{items}', %s::jsonb, true)
+                   SET tags = jsonb_set(tags, '{tags}', %s::jsonb, true)
                    WHERE username = %s AND id = %s""",
                 (json.dumps(tags, ensure_ascii=False), username, fid),
             )
