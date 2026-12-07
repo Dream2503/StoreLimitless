@@ -80,8 +80,8 @@ internal object EmbeddedPythonRuntime {
         }
 
         // Preserve user files, backups, logs, and reusable transfer data from older
-        // layouts. Android's operational state store is now process-local;
-        // persisted SQLite state from older APKs is intentionally not migrated.
+        // layouts. Operational state is volatile process memory and is intentionally
+        // not imported from any legacy on-disk state database.
         migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
         migratePreviousSharedLayout(storageRoot, transferDirectory)
 
