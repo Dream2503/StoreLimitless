@@ -631,7 +631,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                     style={{width: layout.width, height: pageGeometry.height}}
                 >
                     <div ref={pageLayerRef} className="relative" style={{width: layout.width, height: pageGeometry.height}}>
-                    {Array.from({}
+                    {Array.from({
                         length: Math.max(0, Math.min(pageCount, visibleRange.last) - Math.min(pageCount, visibleRange.first)),
                     }, (_, offset) => {
                         const index = Math.min(pageCount, visibleRange.first) + offset;
