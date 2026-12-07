@@ -1,4 +1,4 @@
-import {useRef} from "react";
+import {useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
@@ -7,6 +7,32 @@ import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
  * Main dashboard workspace: search, breadcrumbs, folder cards, and file rows.
  * State and interaction handlers remain owned by DashboardPage.
  */
+const FILE_SORT_OPTIONS = [
+    ["id:asc", "ID · Lowest first"], ["id:desc", "ID · Highest first"],
+    ["name:asc", "Name · A–Z"], ["name:desc", "Name · Z–A"],
+    ["size:asc", "Size · Smallest first"], ["size:desc", "Size · Largest first"],
+    ["modified:asc", "Modified · Oldest first"], ["modified:desc", "Modified · Newest first"],
+    ["description:asc", "Description · A–Z"], ["description:desc", "Description · Z–A"],
+    ["total_parts:asc", "Parts · Fewest first"], ["total_parts:desc", "Parts · Most first"],
+];
+
+function fileProgressLabel(file) {
+    const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
+    if (!state) return "";
+    if (state.kind === "video") {
+        const seconds = Math.max(0, Math.floor(Number(state.position_seconds) || 0));
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+    }
+    if (state.kind === "pdf") return `${Number(state.page) || 1}p`;
+    if (state.kind === "office" && state.unit === "slide") return `${Number(state.slide) || 1}s`;
+    if (state.kind === "office" && state.unit === "document") return `${Math.round(100 * (Number(state.scroll_ratio) || 0))}%`;
+    if (state.kind === "text") return `L${Number(state.line) || 1}`;
+    if (state.kind === "markdown") return `${Math.round(100 * (Number(state.scroll_ratio) || 0))}%`;
+    return "";
+}
+
 function fileProgressPercent(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state || !state.kind) return null;
@@ -26,6 +52,7 @@ function fileProgressPercent(file) {
 }
 
 export default function DashboardWorkspace(props) {
+    const [sortMenuOpen, setSortMenuOpen] = useState(false);
     const sortPointerRef = useRef(false);
     const {
         active,
@@ -33,6 +60,7 @@ export default function DashboardWorkspace(props) {
         searchQuery,
         setSearchQuery,
         isTrash,
+        isHomeFolder,
         selectionSurfaceRef,
         handleSelectionMouseDown,
         handleTouchBackgroundStart,
@@ -64,6 +92,8 @@ export default function DashboardWorkspace(props) {
         handleItemMenuButton,
         draggingKeys,
         onResetFileProgress,
+        onToggleFileFavorite,
+        onToggleFolderFavorite,
     } = props;
 
     return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
@@ -197,7 +227,7 @@ export default function DashboardWorkspace(props) {
                         </h3>
 
                         <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                            {filteredFolders.map(({path, id, is_deleted: folderIsDeleted, total_size_bytes: totalSizeBytes}) => {
+                            {filteredFolders.map(({path, id, is_deleted: folderIsDeleted, total_size_bytes: totalSizeBytes, favorite: folderFavorite = false}) => {
                                 const displayName = path.split("/").pop();
                                 const itemKey = `folder:${id}`;
                                 const isSelected = selectedItems.has(itemKey);
@@ -208,7 +238,8 @@ export default function DashboardWorkspace(props) {
                                     name: displayName,
                                     path,
                                     is_deleted: Boolean(folderIsDeleted),
-                                    object: {path, id, is_deleted: Boolean(folderIsDeleted), total_size_bytes: totalSizeBytes ?? 0}
+                                    favorite: Boolean(folderFavorite),
+                                    object: {path, id, is_deleted: Boolean(folderIsDeleted), total_size_bytes: totalSizeBytes ?? 0, favorite: Boolean(folderFavorite)}
                                 };
                                 const folderDropKey = `folder-drop:${id}`;
                                 const isFolderDropTarget = dropTargetKey === folderDropKey;
@@ -253,9 +284,19 @@ export default function DashboardWorkspace(props) {
                                         onClick={(event) => event.stopPropagation()}
                                         onDoubleClick={(event) => event.stopPropagation()}
                                         className="absolute right-2 top-2 flex items-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                                        {!isTrash && <button
+                                            type="button"
+                                            data-selection-ignore
+                                            onClick={(event) => { event.stopPropagation(); void onToggleFolderFavorite?.({id, path, favorite: Boolean(folderFavorite)}); }}
+                                            aria-label={folderFavorite ? `Remove ${displayName} from favorites` : `Add ${displayName} to favorites`}
+                                            aria-pressed={Boolean(folderFavorite)}
+                                            title={folderFavorite ? "Remove from favorites" : "Add to favorites"}
+                                            className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/10 ${folderFavorite ? "text-[#eec666]" : "text-[#777] hover:text-[#eec666]"}`}>
+                                            <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' " + (folderFavorite ? 1 : 0)}}>star</span>
+                                        </button>}
                                         <button
                                             type="button"
-                                            onClick={(event) => handleItemMenuButton(event, selectionItem)}
+                                            onClick={(event) => handleItemMenuButton(event, selectionItem)
                                             onContextMenu={(event) => {
                                                 event.preventDefault();
                                                 event.stopPropagation();
@@ -285,35 +326,29 @@ export default function DashboardWorkspace(props) {
                                 <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
                                 Files
                             </h3>
-                            <label data-selection-ignore onPointerDown={() => { sortPointerRef.current = true; }} className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#343434] bg-[#202020] px-2 text-[#a8b5ad] sm:hidden">
-                                <span className="material-symbols-outlined shrink-0 text-[18px]" aria-hidden="true">sort</span>
-                                <span className="shrink-0 text-xs">Sort:</span>
-                                <select aria-label="Sort files" value={`${fileSort?.key || "name"}:${fileSort?.direction || "asc"}`}
-                                    onKeyDown={() => { sortPointerRef.current = false; }}
-                                    onBlur={() => { sortPointerRef.current = false; }}
-                                    onChange={(event) => {
-                                        const select = event.currentTarget;
-                                        const [key, direction] = select.value.split(":");
-                                        onSortFiles?.(key, direction);
-                                        // Native mobile pickers can leave the select focused after closing.
-                                        // Release pointer focus without interrupting keyboard navigation.
-                                        if (sortPointerRef.current) select.blur();
-                                    }}
-                                    className="min-h-10 min-w-0 max-w-full cursor-pointer rounded bg-[#202020] py-2 pr-1 text-xs text-[#fafafa] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]">
-                                    <option value="id:asc">ID (lowest first)</option>
-                                    <option value="id:desc">ID (highest first)</option>
-                                    <option value="name:asc">Name (A–Z)</option>
-                                    <option value="name:desc">Name (Z–A)</option>
-                                    <option value="size:asc">Size (smallest first)</option>
-                                    <option value="size:desc">Size (largest first)</option>
-                                    <option value="modified:asc">Date modified (oldest first)</option>
-                                    <option value="modified:desc">Date modified (newest first)</option>
-                                    <option value="description:asc">Description (A–Z)</option>
-                                    <option value="description:desc">Description (Z–A)</option>
-                                    <option value="total_parts:asc">Total parts (fewest first)</option>
-                                    <option value="total_parts:desc">Total parts (most first)</option>
-                                </select>
-                            </label>
+                            <div className="relative flex min-w-0 max-w-full sm:hidden" data-selection-ignore>
+                                <button type="button" aria-haspopup="menu" aria-expanded={sortMenuOpen}
+                                    onClick={() => setSortMenuOpen(open => !open)}
+                                    className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-[#343434] bg-[#202020] px-3 text-xs font-medium text-[#c9d5cd] transition-colors hover:border-[#3ecf8e]/50 hover:bg-[#252d27]">
+                                    <span className="material-symbols-outlined text-[17px] text-[#3ecf8e]" aria-hidden="true">sort</span>
+                                    Sort
+                                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{sortMenuOpen ? "expand_less" : "expand_more"}</span>
+                                </button>
+                                {sortMenuOpen && <div role="menu" aria-label="Sort files"
+                                    onKeyDown={(event) => { if (event.key === "Escape") setSortMenuOpen(false); }}
+                                    className="absolute right-0 top-full z-40 mt-2 max-h-[min(65vh,420px)] w-64 overflow-y-auto rounded-xl border border-[#344239] bg-[#151d18] p-1.5 shadow-2xl shadow-black/50">
+                                    {FILE_SORT_OPTIONS.map(([value, label]) => {
+                                        const [key, direction] = value.split(":");
+                                        const selected = (fileSort?.key || "name") === key && (fileSort?.direction || "asc") === direction;
+                                        return <button key={value} type="button" role="menuitemradio" aria-checked={selected}
+                                            onClick={() => { onSortFiles?.(key, direction); setSortMenuOpen(false); }}
+                                            className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition-colors ${selected ? "bg-[#3ecf8e]/12 text-[#78e0ae]" : "text-[#c7d2cb] hover:bg-white/5 hover:text-white"}`}>
+                                            <span>{label}</span>
+                                            {selected && <span className="material-symbols-outlined text-[16px]" aria-hidden="true">check</span>}
+                                        </button>;
+                                    })}
+                                </div>}
+                            </div>
                         </div>
 
                         <div
@@ -342,7 +377,7 @@ export default function DashboardWorkspace(props) {
                             }}
                         >
                             <div className="min-w-0 sm:min-w-[1100px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_44px_135px_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_36px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     {[
                                         ["id", "ID"],
                                         ["name", "Name"],
@@ -432,7 +467,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_44px_135px_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_36px] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_36px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -462,7 +497,7 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
                                                 {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
-                                                {progressPercent !== null && <><span className="text-[#3ecf8e]">{Math.round(progressPercent)}% read</span><button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}} aria-label={`Reset progress for ${file.name}`} title="Reset progress" className="text-[#7f9a89] hover:text-[#3ecf8e]"><span className="material-symbols-outlined text-[14px]" aria-hidden="true">restart_alt</span></button></>}
+                                                {progressPercent !== null && <span className="inline-flex min-w-0 items-center gap-1.5 text-[#3ecf8e]"><span className="h-1.5 w-12 overflow-hidden rounded-full bg-white/10"><span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: progressPercent + "%"}}/></span><span className="tabular-nums">{fileProgressLabel(file)}</span><button type="button" data-selection-ignore onClick={(event) => {event.stopPropagation(); void onResetFileProgress?.(file);}} aria-label={`Reset progress for ${file.name}`} title="Reset progress" className="text-[#7f9a89] hover:text-[#3ecf8e]"><span className="material-symbols-outlined text-[14px]" aria-hidden="true">restart_alt</span></button></span>}
                                             </p>
                                         </div>
                                     </div>
@@ -470,6 +505,7 @@ export default function DashboardWorkspace(props) {
                                     {/* Reading progress, shown only after a viewer has saved a position. */}
                                     <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
                                         {progressPercent !== null && <>
+                                            <span className="w-10 shrink-0 truncate text-[10px] tabular-nums text-[#9eb5a5]" title={fileProgressLabel(file)}>{fileProgressLabel(file)}</span>
                                             <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/10" title={`Reading progress ${Math.round(progressPercent)}%`}>
                                                 <span className="block h-full rounded-full bg-[#3ecf8e]" style={{width: progressPercent + "%"}}/>
                                             </div>
@@ -503,7 +539,15 @@ export default function DashboardWorkspace(props) {
                                         data-selection-ignore
                                         onClick={(event) => event.stopPropagation()}
                                         onDoubleClick={(event) => event.stopPropagation()}
-                                        className="flex justify-end">
+                                        className="flex justify-end gap-1">
+                                        {!isTrash && <button type="button"
+                                            onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
+                                            aria-label={file.favorite ? `Remove ${file.name} from favorites` : `Add ${file.name} to favorites`}
+                                            aria-pressed={Boolean(file.favorite)}
+                                            title={file.favorite ? "Remove from favorites" : "Add to favorites"}
+                                            className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/10 ${file.favorite ? "text-[#eec666]" : "text-[#777] hover:text-[#eec666]"}`}>
+                                            <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' " + (file.favorite ? 1 : 0)}}>star</span>
+                                        </button>}
                                         <button
                                             type="button"
                                             onClick={(event) => handleItemMenuButton(event, selectionItem)}
@@ -523,6 +567,50 @@ export default function DashboardWorkspace(props) {
                             </div>
                         </div>
                     </div>))}
+                    {isHomeFolder && !isTrash && (() => {
+                        const favoriteFolders = filteredFolders.filter(folder => Boolean(folder.favorite));
+                        const favoriteFiles = filteredFiles.filter(file => Boolean(file.favorite));
+                        if (!favoriteFolders.length && !favoriteFiles.length) return null;
+                        return <section className="mt-10 border-t border-[#343434] pt-6">
+                            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
+                                <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
+                                Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteFolders.length + favoriteFiles.length}</span>
+                            </h3>
+                            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                {favoriteFolders.map(folder => <div key={"favorite-folder:" + folder.id}
+                                    className="flex min-w-0 items-center gap-2 rounded-lg border border-[#343434] bg-[#202720] px-3 py-2.5">
+                                    <button type="button" onClick={() => openFolder(folder.path)}
+                                        className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-[#e8f0eb] hover:text-[#3ecf8e]">
+                                        <span className="material-symbols-outlined text-[19px] text-[#a0afa5]" aria-hidden="true">folder</span>
+                                        <span className="truncate">{String(folder.path || "").split("/").pop()}</span>
+                                    </button>
+                                    <button type="button" data-selection-ignore onClick={() => void onToggleFolderFavorite?.(folder)}
+                                        aria-label={`Remove ${String(folder.path || "").split("/").pop()} from favorites`}
+                                        title="Remove from favorites" className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#eec666] hover:bg-white/10">
+                                        <span className="material-symbols-outlined text-[17px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
+                                    </button>
+                                </div>)}
+                                {favoriteFiles.map(file => {
+                                    const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
+                                        directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file};
+                                    const icon = getFileIcon(file.name);
+                                    return <div key={"favorite-file:" + file.id}
+                                        className="flex min-w-0 items-center gap-2 rounded-lg border border-[#343434] bg-[#202720] px-3 py-2.5">
+                                        <button type="button" onClick={() => openSelectedItem(item)}
+                                            className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-[#e8f0eb] hover:text-[#3ecf8e]">
+                                            <span className={`material-symbols-outlined text-[19px] ${icon.color}`} aria-hidden="true">{icon.icon}</span>
+                                            <span className="truncate">{file.name}</span>
+                                        </button>
+                                        <button type="button" data-selection-ignore onClick={() => void onToggleFileFavorite?.(file)}
+                                            aria-label={`Remove ${file.name} from favorites`} title="Remove from favorites"
+                                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#eec666] hover:bg-white/10">
+                                            <span className="material-symbols-outlined text-[17px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
+                                        </button>
+                                    </div>;
+                                })}
+                            </div>
+                        </section>;
+                    })()}
                 </>)}
                 {marquee && (<div
                     aria-hidden="true"

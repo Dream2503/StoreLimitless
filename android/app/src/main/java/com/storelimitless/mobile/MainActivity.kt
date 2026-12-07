@@ -465,10 +465,11 @@ class MainActivity : Activity() {
         callback?.onCustomViewHidden()
     }
 
-    private fun currentFrontendRoute(): String {
-        val uri = runCatching { URI(webView.url.orEmpty()) }.getOrNull() ?: return "/home"
+    private fun safeFrontendRoute(rawRoute: String): String {
+        val uri = runCatching { URI(rawRoute) }.getOrNull() ?: return "/home"
         val path = uri.rawPath?.ifEmpty { "/" } ?: "/home"
-        if (!path.startsWith("/") || path.startsWith("//") ||
+        if (uri.isAbsolute || uri.rawAuthority != null ||
+            !path.startsWith("/") || path.startsWith("//") ||
             path.split('/').any { it == "." || it == ".." } ||
             path.any { it == '\\' || it.code < 32 || it.code == 127 }) return "/home"
         val query = uri.rawQuery?.let { "?$it" }.orEmpty()
@@ -491,7 +492,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun requestBackendSwitch(target: String) {
+    private fun requestBackendSwitch(target: String, requestedRoute: String) {
         if (target != "local" && target != "cloud") {
             dispatchBackendSwitchResult("error", message = "Unknown backend mode.")
             return
@@ -515,7 +516,7 @@ class MainActivity : Activity() {
                     return@execute
                 }
 
-                val route = currentFrontendRoute()
+                val route = safeFrontendRoute(requestedRoute)
                 if (targetIsRemote) {
                     val hostedOrigin = BackendSelection.discoverHosted()
                     if (hostedOrigin == null) {
@@ -1345,8 +1346,8 @@ class MainActivity : Activity() {
         fun isHostedBackend(): Boolean = BackendSelection.isRemote
 
         @JavascriptInterface
-        fun requestBackendSwitch(target: String) {
-            this@MainActivity.requestBackendSwitch(target)
+        fun requestBackendSwitch(target: String, route: String) {
+            this@MainActivity.requestBackendSwitch(target, route)
         }
 
         @JavascriptInterface

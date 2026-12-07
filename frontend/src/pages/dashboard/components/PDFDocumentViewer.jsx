@@ -159,6 +159,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
     const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const containerRef = useRef(null);
+    const pageLayerRef = useRef(null);
     const pinchRef = useRef(null);
     const anchorRef = useRef(null);
     const zoomFrameRef = useRef(null);
@@ -407,6 +408,12 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         const anchor = anchorRef.current;
         const container = containerRef.current;
         if (!container) return;
+        const previewLayer = pageLayerRef.current;
+        if (previewLayer) {
+            previewLayer.style.transform = "";
+            previewLayer.style.transformOrigin = "";
+            previewLayer.style.willChange = "";
+        }
         const previous = previousLayoutRef.current;
         previousLayoutRef.current = layout;
         if (!anchor && previous && layout && previous.width === layout.width && previous.pages.length === layout.pages.length) {
@@ -438,51 +445,89 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         });
         const start = event => {
             if (event.touches.length !== 2) return;
+            if (event.cancelable) event.preventDefault();
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
             const point = geometry(event.touches);
             const pages = Array.from(container.querySelectorAll("[data-pdf-page]"));
             const page = pages.find(node => {
                 const rect = node.getBoundingClientRect();
-                return point.y >= rect.top && point.y <= rect.bottom;
+                return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
             }) || pages.find(node => node.dataset.pdfPage === String(zoomStateRef.current.pageNumber)) || pages[0];
             if (!page) return;
-            const rect = page.getBoundingClientRect();
+            const pageRect = page.getBoundingClientRect();
+            const containerRect = container.getBoundingClientRect();
+            const layerRect = pageLayer.getBoundingClientRect();
             const state = zoomStateRef.current;
             const initialZoom = state.fitToWidth ? 1 : state.zoom;
-            pinchRef.current = {distance: point.distance, zoom: initialZoom, page: page.dataset.pdfPage,
-                x: Math.max(0, Math.min(1, (point.x - rect.left) / rect.width)),
-                y: Math.max(0, Math.min(1, (point.y - rect.top) / rect.height))};
-            if (event.cancelable) event.preventDefault();
+            pinchRef.current = {
+                distance: point.distance,
+                zoom: initialZoom,
+                previewZoom: initialZoom,
+                page: Number(page.dataset.pdfPage),
+                x: Math.max(0, Math.min(1, (point.x - pageRect.left) / Math.max(1, pageRect.width))),
+                y: Math.max(0, Math.min(1, (point.y - pageRect.top) / Math.max(1, pageRect.height))),
+                startX: point.x,
+                startY: point.y,
+                layerX: point.x - layerRect.left,
+                layerY: point.y - layerRect.top,
+                localX: point.x - containerRect.left,
+                localY: point.y - containerRect.top,
+            };
+            pageLayer.style.transformOrigin = `${pinchRef.current.layerX}px ${pinchRef.current.layerY}px`;
+            pageLayer.style.willChange = "transform";
         };
         const move = event => {
             if (event.touches.length !== 2) return;
-            if (!pinchRef.current) start(event);
             const pinch = pinchRef.current;
             if (!pinch) return;
             if (event.cancelable) event.preventDefault();
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
             const point = geometry(event.touches);
+            // Update the final zoom/anchor synchronously. Only the transform
+            // write is deferred, so touchend never commits a stale frame.
+            pinch.previewZoom = Math.min(3, Math.max(0.25, pinch.zoom * point.distance / pinch.distance));
+            const containerRect = container.getBoundingClientRect();
+            pinch.localX = point.x - containerRect.left;
+            pinch.localY = point.y - containerRect.top;
             if (zoomFrameRef.current !== null) window.cancelAnimationFrame(zoomFrameRef.current);
             zoomFrameRef.current = window.requestAnimationFrame(() => {
                 zoomFrameRef.current = null;
-                const rect = container.getBoundingClientRect();
-                const nextZoom = Math.min(3, Math.max(0.25, pinch.zoom * point.distance / pinch.distance));
-                const anchor = {...pinch, localX: point.x - rect.left, localY: point.y - rect.top};
-                if (!zoomStateRef.current.fitToWidth && nextZoom === zoomStateRef.current.zoom) {
-                    // At the zoom limit, a moving midpoint still pans the page.
-                    const page = container.querySelector(`[data-pdf-page="${anchor.page}"]`);
-                    if (page) {
-                        const bounds = page.getBoundingClientRect();
-                        container.scrollLeft += bounds.left + bounds.width * anchor.x - rect.left - anchor.localX;
-                        container.scrollTop += bounds.top + bounds.height * anchor.y - rect.top - anchor.localY;
-                    }
-                    return;
-                }
-                anchorRef.current = anchor;
-                setFitToWidth(false);
-                setZoom(nextZoom);
+                const ratio = pinch.previewZoom / pinch.zoom;
+                const translateX = point.x - pinch.startX;
+                const translateY = point.y - pinch.startY;
+                // Keep the existing canvases on screen during the gesture.
+                // PDF.js rasterization and React layout happen once on release.
+                pageLayer.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${ratio})`;
             });
         };
         const end = event => {
-            if (event.touches.length < 2) pinchRef.current = null;
+            if (event.touches.length >= 2) return;
+            const pinch = pinchRef.current;
+            pinchRef.current = null;
+            if (zoomFrameRef.current !== null) {
+                window.cancelAnimationFrame(zoomFrameRef.current);
+                zoomFrameRef.current = null;
+            }
+            if (!pinch) return;
+            const pageLayer = pageLayerRef.current;
+            if (!pageLayer) return;
+            if (Math.abs(pinch.previewZoom - pinch.zoom) > 0.001) {
+                anchorRef.current = {
+                    page: pinch.page,
+                    x: pinch.x,
+                    y: pinch.y,
+                    localX: pinch.localX,
+                    localY: pinch.localY,
+                };
+                setFitToWidth(false);
+                setZoom(pinch.previewZoom);
+            } else {
+                pageLayer.style.transform = "";
+                pageLayer.style.transformOrigin = "";
+                pageLayer.style.willChange = "";
+            }
         };
         container.addEventListener("touchstart", start, {passive: false});
         container.addEventListener("touchmove", move, {passive: false});
@@ -497,6 +542,12 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             zoomFrameRef.current = null;
             pinchRef.current = null;
             anchorRef.current = null;
+            const layer = pageLayerRef.current;
+            if (layer) {
+                layer.style.transform = "";
+                layer.style.transformOrigin = "";
+                layer.style.willChange = "";
+            }
         };
     }, []);
 
@@ -579,7 +630,8 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                     className="relative"
                     style={{width: layout.width, height: pageGeometry.height}}
                 >
-                    {Array.from({
+                    <div ref={pageLayerRef} className="relative" style={{width: layout.width, height: pageGeometry.height}}>
+                    {Array.from({}
                         length: Math.max(0, Math.min(pageCount, visibleRange.last) - Math.min(pageCount, visibleRange.first)),
                     }, (_, offset) => {
                         const index = Math.min(pageCount, visibleRange.first) + offset;
@@ -595,17 +647,12 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                             onError={handlePageError}
                         />;
                     })}
+                    </div>
                 </div>
             )}
             {pageError && <div role="alert" className="sticky bottom-3 mx-auto mt-3 max-w-xl rounded-lg border border-[#784448] bg-[#301d20] px-4 py-3 text-sm text-[#ffb8bc]">{pageError}</div>}
         </div>
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2e3a32] bg-[#171d19] px-3 py-1.5 text-[11px] text-[#849188]">
-            <span className="min-w-0 truncate" title={fileName}>{fileName || "PDF document"}</span>
-            <div className="flex shrink-0 items-center gap-2">
-                {prefetchProgress && <span title="Nearby PDF pages prepared">{prefetchProgress.state === "ready" ? "Nearby pages ready" : `${prefetchProgress.ready}/${prefetchProgress.total} pages ready`}</span>}
-                <span>{displayedPageCount ? `Page ${displayedPageNumber} of ${displayedPageCount}` : "PDF viewer"}</span>
-            </div>
-        </div>
+
     </div>;
 }
 

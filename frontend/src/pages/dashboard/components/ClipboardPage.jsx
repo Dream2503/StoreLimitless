@@ -612,10 +612,6 @@ export default function ClipboardPage() {
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" onClick={chooseFile} className="clipboard-secondary-button">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">upload_file</span>
-                        Add files
-                    </button>
                     <button type="button" onClick={openComposer} className="clipboard-primary-button">
                         <span className="material-symbols-outlined text-[19px]" aria-hidden="true">edit_note</span>
                         New clip
@@ -628,7 +624,7 @@ export default function ClipboardPage() {
                 <div>
                     <p className="text-xs font-semibold">Synced to your account</p>
                     <p className="clipboard-muted mt-1 text-xs leading-5">
-                        Press Ctrl+V to paste text or files, or choose Add files. Each attachment must be strictly smaller than 10 MB. Images, audio, and PDFs can be previewed here.
+                        Open New clip to write text, add multiple files, or combine both. Each attachment must be strictly smaller than 10 MB. Images, audio, and PDFs can be previewed here.
                     </p>
                 </div>
             </div>
