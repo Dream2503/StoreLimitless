@@ -297,12 +297,20 @@ export default function useDashboardData(currentFolder, navigate) {
         };
         setFolderRecords((current) => [...current.filter((folder) => folder.is_deleted || parentDirectoryPath(folder.path) !== path), ...freshFolders,]);
         setFiles((current) => [...current.filter((file) => file.is_deleted || (file.directory || "") !== displayPath), ...freshFiles,]);
-        setDirectoryMetadata((current) => current.map((directory) =>
-            normalizeDirectoryPath(directory.path) === path
-                ? {...directory, ...refreshedCounts}
-                : directory
-        ));
+        setDirectoryMetadata((current) => {
+            const byPath = new Map(current.map((directory) => [
+                normalizeDirectoryPath(directory.path),
+                directory,
+            ]));
+            const parent = byPath.get(path) || {path};
+            byPath.set(path, {...parent, ...refreshedCounts});
+            for (const folder of freshFolders) {
+                byPath.set(normalizeDirectoryPath(folder.path), folder);
+            }
+            return [...byPath.values()];
+        });
         writeSessionDirectoryCounts(token, path, refreshedCounts);
+        writeSessionDirectoryCountsFromRecords(token, freshFolders);
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
