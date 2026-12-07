@@ -221,6 +221,7 @@ try:
                 modified_at  TIMESTAMPTZ NOT NULL,
                 deleted_at   TIMESTAMPTZ,
                 public_slug  TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
+                upload_job_id TEXT,
 
                 CONSTRAINT ck_files_public_slug_format
                     CHECK (length(public_slug) = 32 AND public_slug ~ '^[0-9a-f]+$'),
@@ -374,6 +375,11 @@ try:
             CREATE INDEX IF NOT EXISTS idx_files_active_name_lookup
                 ON files (username, directory_id, name)
                 WHERE deleted_at IS NULL;
+
+            ALTER TABLE public.files ADD COLUMN IF NOT EXISTS upload_job_id TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_files_upload_job_id
+                ON public.files (upload_job_id)
+                WHERE upload_job_id IS NOT NULL;
 
             ALTER TABLE files DROP CONSTRAINT IF EXISTS ck_files_public_slug_format;
             ALTER TABLE files ADD CONSTRAINT ck_files_public_slug_format
