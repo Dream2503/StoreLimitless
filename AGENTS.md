@@ -284,6 +284,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-07:** Clipboard title input no longer inherits the 150px minimum height of the multiline editor. It is explicitly constrained to a compact 40px single-line field in both the new-entry and inline-edit composers.
+
 - **2026-12-07:** Editing a saved clipboard entry now renders the existing composer inside that entry's card in place, replacing its displayed content while editing. It no longer opens a duplicate editor above the saved entries; creating new entries still uses the top composer.
 
 - **2026-12-07:** Removed the mobile Parts · Fewest first / Parts · Most first sort menu choices at the user's request. Parts metadata and the desktop table column remain unchanged; size sorting is retained.
@@ -301,6 +303,3 @@ Required maintenance procedure:
 
 
 - **2026-12-07:** Store file/folder labels in one nullable JSONB string-array column: SQL NULL means no tags, and "favorite" is a reserved tag value (for example ["favorite", "work"]). `resume_state` stores video positions/durations and viewer checkpoints. Dashboard progress bars appear only for positive saved progress; single-view images and one-unit text/slide files are marked complete, and clearing a checkpoint hides the bar. Redundant activity columns/tables are not part of the current schema; `file_links` remains separate. Android metadata uses process-local memory with PostgreSQL as the source of truth. Frontend/Android build and device validation are still required.
-
-
-- **2026-12-07:** Opening the cross-device clipboard from a dashboard folder records the originating route; its Back action returns to that folder, with Home retained as the fallback for direct clipboard entry. Browser and Android navigation validation pending.
