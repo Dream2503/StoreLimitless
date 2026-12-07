@@ -21,7 +21,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from uvicorn import Config, Server
 
 from backend.database.connection import POOL
-from backend.database.state_store import MemoryManager
 from backend.server.app import app
 from backend.server.frontend import frontend_app
 from core.config import HOST, TRANSFER_PATH
@@ -30,7 +29,7 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
 from core.runtime.binaries import start_cloudflare_tunnel
 from core.discord_storage import Discord
-from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler, disk_scheduler_running
+from core.ingestion.queue import disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
 from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
 
@@ -232,8 +231,6 @@ async def main() -> None:
         write_log("INFO", Database, "PLAYWRIGHT", "server",
                   "Chromium verification/installation running in background")
 
-        await MemoryManager.initialize()
-        write_log("INFO", Database, "LIFECYCLE", "server", "Process-local state initialized")
         await Storage.initialize_cache()
         write_log("INFO", Database, "LIFECYCLE", "server", "Remote chunk cache initialized")
         # The CDN session belongs to this API event loop, not Discord's bot thread.
@@ -308,14 +305,13 @@ async def main() -> None:
 
         # Clear a stale process left behind by a previously interrupted launch.
         _release_port(8000)
-        # Initialize explicitly after MemoryManager is ready, even in frozen builds.
-        # FastAPI lifespan also calls this idempotently for other ASGI entry points.
-        await start_disk_scheduler()
+        # FastAPI lifespan owns the state manager and disk scheduler lifecycle.
         server = Server(Config(
             app,
             lifespan="on",
             host="0.0.0.0",
             port=8000,
+            workers=1,
             log_level="warning",
             # Long-lived video streams must not block an intentional shutdown forever.
             timeout_graceful_shutdown=2,
@@ -495,7 +491,7 @@ async def main() -> None:
         try:
             await shutdown_upload_workers()
         finally:
-            await stop_disk_scheduler()
+            pass  # FastAPI lifespan already stopped the scheduler and state manager.
 
         if browser_setup_thread is not None and browser_setup_thread.is_alive():
             await to_thread(browser_setup_thread.join, 4)
