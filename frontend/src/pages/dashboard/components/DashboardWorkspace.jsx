@@ -122,6 +122,7 @@ export default function DashboardWorkspace(props) {
         {length: Math.min(30, Math.max(0, Number(skeletonCounts.file_count) || 0))},
         (_, index) => index,
     );
+    const hasSkeletonItems = folderSkeletons.length > 0 || fileSkeletons.length > 0;
 
     return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
         {/* Header */}
@@ -236,46 +237,75 @@ export default function DashboardWorkspace(props) {
                         {searchError}
                     </div>)}
 
-                {(loadingFiles || isSearchBusy) ? (isSearchBusy ? (
+                {(loadingFiles && hasSkeletonItems) || isSearchBusy ? (isSearchBusy ? (
                     <div className="flex flex-col items-center justify-center py-24 text-sm text-[#898989]">
                         <span className="material-symbols-outlined mb-3 animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                         Searching cached files…
                     </div>
                 ) : (
-                    <div className="space-y-8" aria-label="Loading directory contents" aria-busy="true">
+                    <div
+                        className="space-y-8"
+                        aria-label={`Loading directory contents: ${skeletonCounts.directory_count} folders and ${skeletonCounts.file_count} files`}
+                        aria-busy="true"
+                        data-folder-count={skeletonCounts.directory_count}
+                        data-file-count={skeletonCounts.file_count}
+                    >
                         {folderSkeletons.length > 0 && <section>
                             <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h3>
                             <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                                {folderSkeletons.map(index => <div key={`folder-skeleton-${index}`}
-                                    className="h-[112px] animate-pulse rounded-lg border border-[#2e2e2e] bg-[#202020] p-4">
-                                    <div className="h-9 w-9 rounded-md bg-white/[0.07]"/>
-                                    <div className="mt-4 h-3 w-3/4 rounded bg-white/[0.07]"/>
+                                {folderSkeletons.map(index => <div
+                                    key={`folder-skeleton-${index}`}
+                                    className="sl-skeleton-shimmer relative min-h-[112px] min-w-0 rounded-lg border border-[#2e2e2e] p-4"
+                                >
+                                    <div className="h-9 w-9 rounded-md sl-skeleton-block"/>
+                                    <div className="mt-3 h-3 w-3/4 rounded sl-skeleton-block"/>
                                 </div>)}
                             </div>
                         </section>}
                         {fileSkeletons.length > 0 && <section>
                             <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h3>
-                            <div className="divide-y divide-[#2e2e2e] overflow-hidden rounded-lg border border-[#2e2e2e]">
-                                {fileSkeletons.map(index => <div key={`file-skeleton-${index}`}
-                                    className="flex h-[58px] animate-pulse items-center gap-3 bg-[#202020] px-4">
-                                    <div className="h-8 w-8 shrink-0 rounded-md bg-white/[0.07]"/>
-                                    <div className="min-w-0 flex-1">
-                                        <div className="h-3 w-2/5 rounded bg-white/[0.07]"/>
-                                        <div className="mt-2 h-2 w-1/5 rounded bg-white/[0.05]"/>
+                            <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
+                                <div className="min-w-0 sm:min-w-[1100px]">
+                                    <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] px-4 py-2.5">
+                                        {["ID", "Name", "", "Description", "Size", "Modified", "Parts", ""].map((label, index) =>
+                                            <div key={`file-skeleton-heading-${index}`} className="h-3 rounded sl-skeleton-block" style={{width: label ? (index === 1 ? "34%" : "54%") : "18%"}}/>
+                                        )}
                                     </div>
-                                    <div className="hidden h-3 w-16 rounded bg-white/[0.05] sm:block"/>
-                                </div>)}
+                                    <div className="divide-y divide-[#2e2e2e]">
+                                        {fileSkeletons.map(index => <div
+                                            key={`file-skeleton-${index}`}
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                        >
+                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                            <div className="flex min-w-0 items-center gap-3">
+                                                <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
+                                                    <div className="mt-2 flex gap-2 sm:hidden">
+                                                        <div className="h-2 w-10 rounded sl-skeleton-block"/>
+                                                        <div className="h-2 w-12 rounded sl-skeleton-block"/>
+                                                        <div className="h-2 w-16 rounded sl-skeleton-block"/>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-4/5 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-7 w-7 rounded-md sl-skeleton-block sm:block"/>
+                                        </div>)}
+                                    </div>
+                                </div>
                             </div>
                         </section>}
-                        {folderSkeletons.length === 0 && fileSkeletons.length === 0 && (
-                            <div className="flex items-center justify-center gap-3 py-16 text-sm text-[#898989]">
-                                <span className="material-symbols-outlined animate-spin text-[24px]" aria-hidden="true">progress_activity</span>
-                                Loading your files and folders…
-                            </div>
+                        {(skeletonCounts.directory_count > folderSkeletons.length || skeletonCounts.file_count > fileSkeletons.length) && (
+                            <p className="text-xs text-[#707070]" role="status">
+                                Showing a lightweight loading preview for {folderSkeletons.length} of {skeletonCounts.directory_count} folders and {fileSkeletons.length} of {skeletonCounts.file_count} files.
+                            </p>
                         )}
                     </div>
-                )) : (<>
-                    {isSearching && !searchError && (<p className="mb-4 text-xs text-[#707070]">
+                )) : (<>{isSearching && !searchError && (<p className="mb-4 text-xs text-[#707070]">
                         Search results across all folders
                     </p>)}
                     {filteredFolders.length > 0 && (<div className="mb-8">
