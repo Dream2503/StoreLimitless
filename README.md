@@ -2005,7 +2005,7 @@ Stop the normal StoreLimitless backend before running the utility so the same Di
 - A `File` belongs to a user and a parent `Directory`.
 - Directory and file lookups must always be scoped to the authenticated username.
 - The `/home` directory is the logical root and must not become an ordinary movable/deletable folder.
-- `File.links` is the lazily hydrated in-memory representation of ordered `[message_reference, cdn_url_or_null]` pairs stored durably in `public.file_links`; `public.files` must remain free of chunk arrays.
+- `File.links` is the lazily hydrated in-memory representation of ordered Discord `channel_id/message_id` strings stored durably in the `TEXT[]` column `public.file_links.links`; `public.files` must remain free of chunk arrays.
 - `file.size`, `Discord.MAX_SIZE`, and the number of remote links must stay consistent.
 - Upload job metadata, the username-indexed job index, progress state, and active chunk-session state use separate process-local records; keep them consistent and ownership-scoped. Do not assume process-local state job records alone can resume process-local background tasks after a runtime restart.
 - Folder move/rename operations must update descendant paths.
