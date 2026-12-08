@@ -283,6 +283,10 @@ try:
                     ALTER TABLE public.file_links RENAME COLUMN links_text TO links;
                 ELSIF current_links_type = '_varchar' THEN
                     ALTER TABLE public.file_links
+                        DROP CONSTRAINT IF EXISTS file_links_links_array_check;
+                    ALTER TABLE public.file_links
+                        ALTER COLUMN links DROP DEFAULT;
+                    ALTER TABLE public.file_links
                         ALTER COLUMN links TYPE TEXT[] USING links::text[];
                 ELSIF current_links_type <> '_text' THEN
                     RAISE EXCEPTION 'Unsupported public.file_links.links type: %', current_links_type;
