@@ -19,7 +19,7 @@ import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModa
 import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDashboardData.js";
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
-import {clearSessionDirectoryCounts} from "./dashboard/directoryCache.js";
+import {clearSessionDirectoryCounts, writeSessionFavoriteCounts} from "./dashboard/directoryCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {openFileWith} from "./dashboard/openWith.js";
@@ -151,6 +151,20 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         files, setFiles, folders, setFolders, favoriteFiles, setFavoriteFiles, favoriteFolders, setFavoriteFolders, favoriteSkeletonCounts, setFavoriteSkeletonCounts, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
     } = useDashboardData(currentFolder, navigate);
 
+    const favoriteSkeletonCountsRef = useRef(favoriteSkeletonCounts);
+    favoriteSkeletonCountsRef.current = favoriteSkeletonCounts;
+    const adjustFavoriteSkeletonCount = useCallback((field, delta) => {
+        const current = favoriteSkeletonCountsRef.current;
+        const next = {
+            ...current,
+            [field]: Math.max(0, Number(current[field]) || 0) + delta,
+            known: true,
+        };
+        favoriteSkeletonCountsRef.current = next;
+        setFavoriteSkeletonCounts(next);
+        writeSessionFavoriteCounts(getToken(), next);
+    }, [setFavoriteSkeletonCounts]);
+
     const handleStorageClick = useCallback(() => {
         // The complete account tree is already loaded at login. Opening the
         // analyzer must reuse that data rather than trigger another database read.
@@ -263,14 +277,12 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                         ? current.map(item => String(item.id) === id ? {...item, favorite: true} : item)
                         : [...current, {...file, favorite: true, is_deleted: false}];
                 });
-                setFavoriteSkeletonCounts(current => ({
-                    ...current, file_count: Math.max(0, current.file_count + (nextFavorite ? 1 : -1)), known: true,
-                }));
+                adjustFavoriteSkeletonCount("file_count", nextFavorite ? 1 : -1);
             },
             nextFavorite => updateFileActivity(file.id, {favorite: nextFavorite}),
             "Could not update file favorite."
         );
-    }, [queueBackgroundFavoriteMutation, setFiles, setFavoriteFiles, setFavoriteSkeletonCounts]);
+    }, [queueBackgroundFavoriteMutation, setFiles, setFavoriteFiles, adjustFavoriteSkeletonCount]);
 
     const handleToggleFolderFavorite = useCallback((folder) => {
         const id = String(folder.id);
@@ -293,9 +305,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                         ? current.map(item => String(item.id) === id ? {...item, favorite: true} : item)
                         : [...current, {...folder, favorite: true, is_deleted: false}];
                 });
-                setFavoriteSkeletonCounts(current => ({
-                    ...current, folder_count: Math.max(0, current.folder_count + (nextFavorite ? 1 : -1)), known: true,
-                }));
+                adjustFavoriteSkeletonCount("folder_count", nextFavorite ? 1 : -1);
             },
             async nextFavorite => {
                 if (token !== getToken()) throw new Error("Sign in again to update folder favorites.");
@@ -312,7 +322,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             },
             "Could not update folder favorite."
         );
-    }, [queueBackgroundFavoriteMutation, setFolders, setFavoriteFolders, setFavoriteSkeletonCounts, setPageError]);
+    }, [queueBackgroundFavoriteMutation, setFolders, setFavoriteFolders, adjustFavoriteSkeletonCount, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
