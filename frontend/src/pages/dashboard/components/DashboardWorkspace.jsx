@@ -526,8 +526,14 @@ export default function DashboardWorkspace(props) {
                             onWheel={(event) => {
                                 const table = event.currentTarget;
                                 const main = table.closest(".dashboard-main-scroll");
+                                // Trackpads often report a tiny deltaX during ordinary
+                                // vertical scrolling. Do not let that nudge the file table
+                                // sideways and hide its ID column.
+                                const intentionalHorizontalScroll = event.shiftKey
+                                    || Math.abs(event.deltaX) > Math.abs(event.deltaY);
                                 const horizontalDelta = event.shiftKey ? event.deltaY : event.deltaX;
-                                const canScrollHorizontally = horizontalDelta !== 0
+                                const canScrollHorizontally = intentionalHorizontalScroll
+                                    && Math.abs(horizontalDelta) > 2
                                     && table.scrollWidth > table.clientWidth
                                     && (horizontalDelta < 0
                                         ? table.scrollLeft > 0
