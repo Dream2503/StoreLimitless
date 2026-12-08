@@ -444,7 +444,7 @@ def describe(stream, name, mime, size):
     return None
 
 
-def probe_local_video_metadata(path):
+def probe_local_video_metadata(path, fallback_duration=None):
     """Read video dimensions and duration using FFprobe without copying the file."""
     from core.metadata_probe import ffprobe_executable, parse_duration, parse_video_dimensions
     executable = ffprobe_executable()
@@ -459,7 +459,7 @@ def probe_local_video_metadata(path):
         data = json.loads(output.stdout)
         width, height = parse_video_dimensions(data)
         if width and height:
-            return video_description(width, height, duration_label(parse_duration(data)))
+            return video_description(width, height, duration_label(parse_duration(data)) or fallback_duration)
     except Exception:
         pass
     return None
@@ -475,7 +475,7 @@ async def describe_local(path, name, mime, size):
             with path.open("rb") as stream:
                 result = describe(stream,name,mime,size)
             if is_video_media(name, mime):
-                video = probe_local_video_metadata(path)
+                video = probe_local_video_metadata(path, result)
                 if video is not None:
                     return video
             if result is not None:
@@ -628,7 +628,7 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 )
                 report(reason)
                 if width and height:
-                    return video_description(width, height, duration_label(seconds))
+                    return video_description(width, height, duration_label(seconds) or result)
                 if seconds is not None:
                     return duration_label(seconds)
                 if result is not None:
