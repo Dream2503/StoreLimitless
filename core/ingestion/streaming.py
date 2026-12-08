@@ -49,7 +49,7 @@ class AcknowledgedPart:
     index: int
     size: int
     message_reference: str
-    cdn_url: str
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +81,7 @@ async def upload_binary_stream(
     source: AsyncIterator[bytes],
     *,
     chunk_size: int,
-    send: Callable[[int, bytes], Awaitable[tuple[str, str]]],
+    send: Callable[[int, bytes], Awaitable[str]],
     acknowledge: Callable[[AcknowledgedPart], Awaitable[None]],
     budget: ByteBudget,
     expected_size: int | None = None,
@@ -161,10 +161,10 @@ async def upload_binary_stream(
             index, payload = item
             del item
             await honor_pause()
-            reference, url = await send(index, payload)
-            if not reference or not url:
+            reference = await send(index, payload)
+            if not reference:
                 raise RuntimeError(f"Incomplete storage response for part {index}")
-            part = AcknowledgedPart(index, len(payload), str(reference), str(url))
+            part = AcknowledgedPart(index, len(payload), str(reference))
             # Shield journal persistence once the remote send is acknowledged.
             # Do not release this part and claim success until the journal settles.
             journal = asyncio.create_task(acknowledge(part))
