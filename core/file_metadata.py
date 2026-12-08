@@ -35,7 +35,7 @@ html htm css scss sass js jsx mjs cjs ts tsx py pyw ipynb c h cc cpp cxx hpp hh 
 swift rb php sh bash zsh fish sql r lua pl pm ex exs erl hrl hs lhs scala sc dart vue svelte
 graphql gql proto make cmake dockerfile gitignore editorconfig diff patch properties gradle markdown mdown mkd md
 bat cmd ps1 asm s v vhd vhdl tex rst srt vtt ass ssa nim zig sol""".split())
-MEDIA_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp mp3 m4a aac wav flac ogg opus wma aiff mka".split())
+MEDIA_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp 3g2 mp3 m4a aac wav flac ogg opus wma aiff mka".split())
 VIDEO_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp 3g2".split())
 IMAGE_EXTENSIONS = set("png jpg jpeg gif webp bmp tiff tif svg ico avif heic heif".split())
 OFFICE_EXTENSIONS = set("docx docm pptx pptm ppsx ppsm doc ppt pps".split())
@@ -453,7 +453,7 @@ def probe_local_video_metadata(path, fallback_duration=None):
     try:
         output = subprocess.run(
             [executable, "-v", "error", "-show_entries",
-             "format=duration:stream=codec_type,width,height", "-of", "json", str(path.resolve())],
+             "format=duration:stream=codec_type,width,height,disposition", "-of", "json", str(path.resolve())],
             capture_output=True, text=True, timeout=20, check=True,
         )
         data = json.loads(output.stdout)
