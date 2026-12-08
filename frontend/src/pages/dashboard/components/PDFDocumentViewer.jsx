@@ -181,18 +181,22 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
         Math.trunc(Number(pageNumber) || 1) - Math.floor(skeletonPageCount / 2),
     ));
     const availableWidth = Math.max(0, Math.floor(containerWidth));
-    const pageWidth = layout?.width || (availableWidth ? Math.max(availableWidth, Math.ceil(availableWidth * (fitToWidth ? 1 : zoom))) : 816);
-    const fallbackPageHeight = pageWidth * 11 / 8.5;
+    const scale = fitToWidth ? 1 : Math.max(0.25, Math.min(3, Number(zoom) || 1));
+    const outerWidth = layout?.width || availableWidth || 816;
+    const fallbackPageWidth = availableWidth ? availableWidth * scale : 816 * scale;
+    const fallbackPageHeight = fallbackPageWidth * 11 / 8.5;
     const pageGap = 24;
     const documentHeight = layout && pageGeometry ? pageGeometry.height : displayedPageCount * (fallbackPageHeight + pageGap) - pageGap + 32;
     return (
-        <div className="relative mx-auto" style={{width: pageWidth, height: documentHeight}}
+        <div className="relative mx-auto" style={{width: outerWidth, height: documentHeight}}
             aria-label={`Loading PDF preview at page ${pageNumber}`} aria-busy="true">
             {Array.from({length: skeletonPageCount}, (_, pageIndex) => {
                 const number = firstPage + pageIndex;
+                const pageWidth = layout?.pages[number - 1]?.width || fallbackPageWidth;
+                const pageHeight = layout?.pages[number - 1]?.height || fallbackPageHeight;
                 return <div key={number} data-pdf-skeleton-page={number}
                     className="absolute left-1/2 top-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                    style={{width: pageWidth, height: layout?.pages[number - 1]?.height || fallbackPageHeight, transform: "translateX(-50%)", top: pageGeometry?.offsets[number - 1] ?? (number - 1) * (fallbackPageHeight + pageGap)}}>
+                    style={{width: pageWidth, height: pageHeight, transform: "translateX(-50%)", top: pageGeometry?.offsets[number - 1] ?? (number - 1) * (fallbackPageHeight + pageGap)}}>
                     <div className="absolute inset-0 p-[8%]">
                         <div className="mb-[7%] flex items-center justify-between">
                             <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
@@ -244,12 +248,9 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     const [fitToWidth, setFitToWidth] = useState(() => resumeState?.kind === "pdf" ? resumeState.fit_width !== false : true);
     const [containerWidth, setContainerWidth] = useState(0);
     const [containerHeight, setContainerHeight] = useState(0);
-    const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
-    const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const showSkeleton = loading || (!resumeReady && !loadError);
-    // Do not show the default Fit Width skeleton while the saved checkpoint
-    // is still being fetched. Derive the displayed configuration directly from
-    // the checkpoint as soon as it becomes available.
+    // Derive the preview geometry from the saved checkpoint in the same render
+    // that receives it. Do not wait for state effects to update the viewer zoom.
     const hasSavedPdfState = resumeReady && resumeState?.kind === "pdf";
     const displayFitToWidth = hasSavedPdfState
         ? (typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true)
@@ -260,6 +261,9 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     const displayPageNumber = hasSavedPdfState
         ? Math.max(1, Math.trunc(Number(resumeState.page) || 1))
         : pageNumber;
+    const layoutZoom = displayFitToWidth ? 1 : displayZoom;
+    const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, layoutZoom), [pageSizes, containerWidth, layoutZoom]);
+    const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const containerRef = useRef(null);
     const pageLayerRef = useRef(null);
     const pinchRef = useRef(null);
