@@ -355,6 +355,7 @@ function describeShakaTrack(track, kind, index) {
 
     return {
         id: "shaka-" + kind + "-" + String(track.id ?? index),
+        trackIndex: index,
         label: parts.join(" · ") || (kind[0].toUpperCase() + kind.slice(1) + " track " + (index + 1)),
         language: track.language || "",
         codec: track.codecs || track.mimeType || "",
@@ -419,6 +420,7 @@ function mapSourceTracks(sourceTracks, playerTracks) {
 
             return {
                 id: source.id,
+                trackIndex: index,
                 label: labelParts.filter(Boolean).join(" · ") || (kind[0].toUpperCase() + kind.slice(1) + " track " + (index + 1)),
                 language: source.language,
                 codec: kind === "text" ? subtitleCodecLabel(source.codecId) : (source.codecs || source.codecId || "Unknown codec"),
