@@ -7,7 +7,7 @@ export function storedDuration(description) {
     return Number.isSafeInteger(seconds) && seconds > 0 ? {seconds, estimated: Boolean(match[1])} : null;
 }
 export function storedLineCount(description) {
-    const match = /^([\\d,]+)\\s+lines?$/i.exec(String(description ?? "").trim());
+    const match = /^([\d,]+)\s+lines?$/i.exec(String(description ?? "").trim());
     if (!match) return 0;
     const count = Number(match[1].replaceAll(",", ""));
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
