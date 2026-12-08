@@ -9,6 +9,7 @@ import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer, VideoPreviewSkeleton} from "./VideoPlayer.jsx";
 import {getVideoAspectRatio} from "./videoLayout.js";
+import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
 import {previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
 export {VideoPlayer} from "./VideoPlayer.jsx";
 const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
@@ -860,7 +861,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             setAndroidHeaderVisible((visible) => !visible);
         } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
             {fileId && !publicToken && privateFilePending ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -871,7 +872,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{privateFileError}</p>
                 </div>
             ) : publicToken && !publicFile && !publicFileError ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing shared file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -882,7 +883,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
             ) : fileId && !publicToken && resumeLookup?.fileId !== fileId ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Restoring your last position…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
