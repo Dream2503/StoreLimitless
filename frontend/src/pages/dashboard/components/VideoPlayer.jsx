@@ -216,21 +216,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const saveSelectedTrack = useCallback((kind, track) => {
         if (kind !== "audio" && kind !== "text") return;
         const prefix = kind === "audio" ? "audio" : "subtitle";
-        const index = (playerTrackGroups[kind] || []).findIndex((item) => item.id === track?.id);
-        const rawNumber = track ? (track.sourceTrack?.number ?? track.number ?? (Number.isFinite(Number(track.trackIndex)) ? Number(track.trackIndex) + 1 : index + 1)) : null;
-        const number = Number(rawNumber);
+        const tracks = playerTrackGroups[kind] || [];
+        const foundIndex = track ? tracks.findIndex((item) => item.id === track.id) : -1;
+        const index = track
+            ? (Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) >= 0
+                ? Number(track.trackIndex)
+                : foundIndex)
+            : null;
+        if (track && index == null || track && index < 0) return;
         const next = {...resumeTrackStateRef.current, kind:"video"};
-        next[prefix + "_track_number"] = Number.isFinite(number) && number > 0 ? number : null;
-        next[prefix + "_track_off"] = kind === "text" && !track;
-        next[prefix + "_track_id"] = track?.id == null ? null : String(track.id);
-        next[prefix + "_track_label"] = track?.label || track?.sourceTrack?.name || null;
-        next[prefix + "_track_language"] = track?.language || track?.sourceTrack?.language || null;
-        next[prefix + "_track_codec"] = track?.codec || track?.sourceTrack?.codecId || track?.sourceTrack?.codecs || null;
-        next[prefix + "_group_index"] = Number.isFinite(Number(track?.groupIndex)) ? Number(track.groupIndex) : null;
-        next[prefix + "_index"] = Number.isFinite(Number(track?.trackIndex)) ? Number(track.trackIndex) : null;
+        if (kind === "audio") {
+            if (track) next.audio_index = index;
+        } else {
+            next.subtitle_enabled = Boolean(track);
+            if (track) next.subtitle_index = index;
+            else delete next.subtitle_index;
+        }
         resumeTrackStateRef.current = next;
         onResumeStateChange?.(next, true);
     }, [onResumeStateChange, playerTrackGroups]);
+
     const nativeStateRef = useRef(null);
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
@@ -1036,16 +1041,61 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }
 
     useEffect(() => {
-        if (!active || useMovi || resumeAppliedRef.current || !activityFileId || !Number.isFinite(duration) || duration <= 0) return;
-        if (Number.isFinite(resumeAt) && resumeAt > 0 && resumeAt < duration) {
-            // A new Android bridge starts at the saved position before prepare.
-            // Older APKs and browsers seek once the real duration is available.
-            if (!(isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function")) {
-                try { if (!seekTo(resumeAt)) return; } catch { return; }
-            }
+        resumeAppliedRef.current = false;
+        lastQueuedPositionRef.current = null;
+        playbackWasStartedRef.current = false;
+        endedRef.current = false;
+    }, [activityFileId, streamUrl]);
+
+    useEffect(() => {
+        if (!active || useMovi || resumeAppliedRef.current || !activityFileId) return undefined;
+        if (!Number.isFinite(resumeAt) || resumeAt <= 0) {
+            resumeAppliedRef.current = true;
+            return undefined;
         }
-        resumeAppliedRef.current = true;
-    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, seekTo, useMovi]);
+        if (isNativeMedia3 && typeof nativeBridge.openNativeVideoAt === "function") {
+            if (Number.isFinite(duration) && duration > 0) resumeAppliedRef.current = true;
+            return undefined;
+        }
+        const video = videoRef.current;
+        if (!video) return undefined;
+        let applied = false;
+        const apply = () => {
+            if (applied || !video.isConnected || !Number.isFinite(video.duration) || video.duration <= 0) return;
+            const target = Math.min(resumeAt, video.duration);
+            const ranges = video.seekable;
+            if (ranges?.length) {
+                let available = false;
+                for (let i = 0; i < ranges.length; i++) {
+                    if (target >= ranges.start(i) - 0.5 && target <= ranges.end(i) + 0.5) {
+                        available = true;
+                        break;
+                    }
+                }
+                if (!available) return;
+            } else if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+                return;
+            }
+            try {
+                video.currentTime = target;
+                if (Math.abs(video.currentTime - target) > 1.5 && video.seeking !== true) return;
+                applied = true;
+                resumeAppliedRef.current = true;
+                setCurrentTime(target);
+                if (Number.isFinite(video.duration) && video.duration > 0) {
+                    playbackSnapshotRef.current = {currentTime:target, duration:video.duration};
+                }
+                updateBuffered();
+            } catch {
+                // Keep listening: range-backed streams may not expose the target range immediately.
+            }
+        };
+        const events = ["loadedmetadata", "durationchange", "progress", "canplay", "loadeddata", "seeked"];
+        events.forEach((name) => video.addEventListener(name, apply));
+        apply();
+        return () => events.forEach((name) => video.removeEventListener(name, apply));
+    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, streamUrl, updateBuffered, useMovi]);
+
 
     const savePlayback = useCallback((finished = false, exact = false) => {
         if (finished) endedRef.current = true;
@@ -1532,47 +1582,30 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [isNativeMedia3, nativeBridge, saveSelectedTrack, useMovi]);
     useEffect(() => {
         if (!active || !resumeState || resumeState.kind !== "video" || restoredTrackKindsRef.current.source !== streamUrl) return;
-        const restoreKind = (kind, prefix) => {
+        const restoreKind = (kind, key) => {
             if (restoredTrackKindsRef.current[kind]) return;
-            const savedNumber = Number(resumeTrackStateRef.current[prefix + "_track_number"]);
-            const savedId = resumeTrackStateRef.current[prefix + "_track_id"];
-            const savedLabel = String(resumeTrackStateRef.current[prefix + "_track_label"] || "").trim().toLowerCase();
-            const savedLanguage = String(resumeTrackStateRef.current[prefix + "_track_language"] || "").trim().toLowerCase();
-            const savedCodec = String(resumeTrackStateRef.current[prefix + "_track_codec"] || "").trim().toLowerCase();
-            const savedGroup = resumeTrackStateRef.current[prefix + "_group_index"];
-            const savedIndex = resumeTrackStateRef.current[prefix + "_index"];
             const tracks = playerTrackGroups[kind] || [];
-            if (kind === "text" && resumeTrackStateRef.current.subtitle_track_off === true) {
+            const savedIndex = resumeTrackStateRef.current[key];
+            if (kind === "text" && resumeTrackStateRef.current.subtitle_enabled === false) {
                 turnCaptionsOff();
                 restoredTrackKindsRef.current[kind] = true;
                 return;
             }
-            if (resumeTrackStateRef.current[prefix + "_track_number"] == null && !savedId && !savedLabel) {
+            if (savedIndex == null) {
                 restoredTrackKindsRef.current[kind] = true;
                 return;
             }
             if (!tracks.length) return;
-            let match = tracks.find((track) => Number(track.sourceTrack?.number ?? track.number) === savedNumber && savedNumber > 0);
-            if (!match && savedGroup != null && savedIndex != null) {
-                match = tracks.find((track) => Number(track.groupIndex) === Number(savedGroup) && Number(track.trackIndex) === Number(savedIndex));
-            }
-            if (!match && savedLabel) {
-                match = tracks.find((track) =>
-                    String(track.label || track.sourceTrack?.name || "").trim().toLowerCase() === savedLabel
-                    && (!savedLanguage || String(track.language || track.sourceTrack?.language || "").trim().toLowerCase() === savedLanguage)
-                    && (!savedCodec || String(track.codec || track.sourceTrack?.codecId || track.sourceTrack?.codecs || "").trim().toLowerCase() === savedCodec)
-                );
-            }
-            if (!match && savedId) match = tracks.find((track) => String(track.id) === String(savedId));
-            if (match?.supported) {
-                selectPlayerTrack(kind, match);
-            } else if (kind === "text" && resumeTrackStateRef.current.subtitle_track_number != null) {
-                return;
-            }
+            const match = tracks.find((track, index) =>
+                Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex)
+                || index === Number(savedIndex)
+            );
+            if (!match) return;
+            if (match.supported) selectPlayerTrack(kind, match);
             restoredTrackKindsRef.current[kind] = true;
         };
-        restoreKind("audio", "audio");
-        restoreKind("text", "subtitle");
+        restoreKind("audio", "audio_index");
+        restoreKind("text", "subtitle_index");
     }, [active, playerTrackGroups, resumeState, selectPlayerTrack, streamUrl, turnCaptionsOff]);
 
 
