@@ -190,6 +190,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const number = Number(rawNumber);
         const next = {...resumeTrackStateRef.current, kind:"video"};
         next[prefix + "_track_number"] = Number.isFinite(number) && number > 0 ? number : null;
+        next[prefix + "_track_off"] = kind === "text" && !track;
         next[prefix + "_track_id"] = track?.id == null ? null : String(track.id);
         next[prefix + "_track_label"] = track?.label || track?.sourceTrack?.name || null;
         next[prefix + "_track_language"] = track?.language || track?.sourceTrack?.language || null;
@@ -1542,6 +1543,11 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             const savedGroup = resumeTrackStateRef.current[prefix + "_group_index"];
             const savedIndex = resumeTrackStateRef.current[prefix + "_index"];
             const tracks = playerTrackGroups[kind] || [];
+            if (kind === "text" && resumeTrackStateRef.current.subtitle_track_off === true) {
+                turnCaptionsOff();
+                restoredTrackKindsRef.current[kind] = true;
+                return;
+            }
             if (resumeTrackStateRef.current[prefix + "_track_number"] == null && !savedId && !savedLabel) {
                 restoredTrackKindsRef.current[kind] = true;
                 return;
@@ -1568,7 +1574,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         };
         restoreKind("audio", "audio");
         restoreKind("text", "subtitle");
-    }, [active, playerTrackGroups, resumeState, selectPlayerTrack, streamUrl]);
+    }, [active, playerTrackGroups, resumeState, selectPlayerTrack, streamUrl, turnCaptionsOff]);
 
 
     const handleLoadedData = useCallback((event) => {
