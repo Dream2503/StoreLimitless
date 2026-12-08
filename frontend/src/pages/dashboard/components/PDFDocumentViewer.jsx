@@ -173,7 +173,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     </div>;
 }
 
-export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true, containerWidth = 0}) {
+export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true, containerWidth = 0, layout, pageGeometry}) {
     const displayedPageCount = Math.max(1, storedPageCount(description) || 2);
     const skeletonPageCount = Math.min(displayedPageCount, 3);
     const firstPage = Math.max(1, Math.min(
@@ -181,10 +181,10 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
         Math.trunc(Number(pageNumber) || 1) - Math.floor(skeletonPageCount / 2),
     ));
     const availableWidth = Math.max(0, Math.floor(containerWidth));
-    const pageWidth = availableWidth ? Math.max(availableWidth, Math.ceil(availableWidth * (fitToWidth ? 1 : zoom))) : 816;
-    const pageHeight = pageWidth * 11 / 8.5;
+    const pageWidth = layout?.width || (availableWidth ? Math.max(availableWidth, Math.ceil(availableWidth * (fitToWidth ? 1 : zoom))) : 816);
+    const fallbackPageHeight = pageWidth * 11 / 8.5;
     const pageGap = 24;
-    const documentHeight = displayedPageCount * (pageHeight + pageGap) - pageGap + 32;
+    const documentHeight = layout && pageGeometry ? pageGeometry.height : displayedPageCount * (fallbackPageHeight + pageGap) - pageGap + 32;
     return (
         <div className="relative mx-auto" style={{width: pageWidth, height: documentHeight}}
             aria-label={`Loading PDF preview at page ${pageNumber}`} aria-busy="true">
@@ -192,7 +192,7 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
                 const number = firstPage + pageIndex;
                 return <div key={number} data-pdf-skeleton-page={number}
                     className="absolute left-1/2 top-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                    style={{width: pageWidth, height: pageHeight, transform: "translateX(-50%)", top: (number - 1) * (pageHeight + pageGap)}}>
+                    style={{width: pageWidth, height: layout?.pages[number - 1]?.height || fallbackPageHeight, transform: "translateX(-50%)", top: pageGeometry?.offsets[number - 1] ?? (number - 1) * (fallbackPageHeight + pageGap)}}>
                     <div className="absolute inset-0 p-[8%]">
                         <div className="mb-[7%] flex items-center justify-between">
                             <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
@@ -224,7 +224,7 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
     );
 }
 
-export function PDFDocumentViewer({streamUrl, fileName, description, resumeState, onResumeStateChange}) {
+export function PDFDocumentViewer({streamUrl, fileName, description, resumeState, onResumeStateChange, resumeReady = true}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [prefetch, setPrefetch] = useState(null);
     const [prefetchProgress, setPrefetchProgress] = useState(null);
@@ -236,7 +236,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const displayedPageCount = pageCount || storedPageCount(description);
     const [pageNumber, setPageNumber] = useState(1);
     const [visibleRange, setVisibleRange] = useState({first: 0, last: 5});
-    const displayedPageNumber = pageNumber;
+    const displayedPageNumber = resumeState?.kind === "pdf" && !resumeAppliedRef.current ? Math.max(1, Math.trunc(Number(resumeState.page) || 1)) : pageNumber;
     const [pageInput, setPageInput] = useState(String(Math.max(1, Math.trunc(Number(resumeState?.kind === "pdf" ? resumeState.page : 1) || 1))));
     const [zoom, setZoom] = useState(() => resumeState?.kind === "pdf" && resumeState.fit_width === false
         ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1)) : 1);
@@ -245,6 +245,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const [containerHeight, setContainerHeight] = useState(0);
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
     const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
+    const showSkeleton = loading || (!resumeReady && !loadError);
     const containerRef = useRef(null);
     const pageLayerRef = useRef(null);
     const pinchRef = useRef(null);
@@ -360,7 +361,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
 
 
     useEffect(() => {
-        if (!loading || resumeState?.kind !== "pdf") return;
+        if (resumeAppliedRef.current || resumeState?.kind !== "pdf") return;
         const restoredPage = Math.max(1, Math.trunc(Number(resumeState.page) || 1));
         const restoredFit = typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true;
         const restoredZoom = restoredFit ? 1 : Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1));
@@ -451,20 +452,26 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
 
     useLayoutEffect(() => {
         const container = containerRef.current;
-        if (!container || !loading || documentProxy || !containerWidth) return;
+        if (!container || !showSkeleton || !containerWidth) return;
+        const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+        const markerOffset = Math.min(180, container.clientHeight * 0.35);
+        const targetPage = Math.max(1, Math.trunc(Number(resumeState?.kind === "pdf" ? resumeState.page : pageNumber) || 1));
+        const offset = Math.max(0, Math.min(1, Number(resumeState?.offset) || 0));
+        if (layout && pageCount) {
+            const page = Math.min(pageCount, targetPage);
+            container.scrollTop = Math.max(0, paddingTop + pageGeometry.offsets[page - 1] + offset * layout.pages[page - 1].height - markerOffset);
+            return;
+        }
         const count = Math.max(1, storedPageCount(description) || 2);
         const pageWidth = Math.max(containerWidth, Math.ceil(containerWidth * (fitToWidth ? 1 : zoom)));
         const pageHeight = pageWidth * 11 / 8.5;
-        const page = Math.max(1, Math.min(count, pageNumber));
-        const offset = Math.max(0, Math.min(1, Number(resumeState?.offset) || 0));
-        const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
-        const markerOffset = Math.min(180, container.clientHeight * 0.35);
+        const page = Math.min(count, targetPage);
         container.scrollTop = Math.max(0, paddingTop + (page - 1) * (pageHeight + 24) + offset * pageHeight - markerOffset);
-    }, [loading, documentProxy, containerWidth, fitToWidth, zoom, pageNumber, resumeState?.offset, description]);
+    }, [showSkeleton, containerWidth, fitToWidth, zoom, pageNumber, resumeState?.kind, resumeState?.page, resumeState?.offset, description, layout, pageCount, pageGeometry]);
 
     useLayoutEffect(() => {
         const container = containerRef.current;
-        if (!container || !documentProxy || !layout || !pageCount || resumeAppliedRef.current) return;
+        if (!container || !documentProxy || !layout || !pageCount || !resumeReady || resumeAppliedRef.current) return;
         const state = resumeState?.kind === "pdf" ? resumeState : null;
         const desiredFit = typeof state?.fit_width === "boolean" ? state.fit_width : true;
         const desiredZoom = desiredFit ? 1 : Math.max(0.25, Math.min(3, Number(state?.zoom) || 1));
@@ -490,7 +497,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             container.scrollTop, container.clientHeight, paddingTop,
         ));
         resumeAppliedRef.current = true;
-    }, [documentProxy, fitToWidth, layout, pageCount, pageGeometry, prefetch, resumeState, zoom]);
+    }, [documentProxy, fitToWidth, layout, pageCount, pageGeometry, prefetch, resumeState, resumeReady, zoom]);
 
     useEffect(() => {
         if (resumeAppliedRef.current) updateCurrentPage();
@@ -687,7 +694,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         <div className="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#2e3a32] bg-[#171d19] px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
                 <button type="button" className={iconButtonClass} onClick={() => goToPage(pageNumber - 1)}
-                        disabled={loading || pageNumber <= 1} aria-label="Previous page" title="Previous page">
+                        disabled={showSkeleton || pageNumber <= 1} aria-label="Previous page" title="Previous page">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">chevron_left</span>
                 </button>
                 <input
@@ -703,31 +710,31 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                             event.currentTarget.blur();
                         }
                     }}
-                    disabled={loading || Boolean(loadError)}
+                    disabled={showSkeleton || Boolean(loadError)}
                     aria-label="Current PDF page"
                     className="h-8 w-14 rounded-md border border-[#3a493f] bg-[#101410] px-1 text-center text-xs tabular-nums text-white outline-none focus:border-[#3ecf8e]"
                 />
                 <span className="whitespace-nowrap text-xs text-[#9aa79e]">of {displayedPageCount || "—"}</span>
                 <button type="button" className={iconButtonClass} onClick={() => goToPage(pageNumber + 1)}
-                        disabled={loading || pageNumber >= pageCount} aria-label="Next page" title="Next page">
+                        disabled={showSkeleton || pageNumber >= pageCount} aria-label="Next page" title="Next page">
                     <span className="material-symbols-outlined text-[19px]" aria-hidden="true">chevron_right</span>
                 </button>
             </div>
 
             <div className="flex items-center gap-1.5">
                 <button type="button" className={iconButtonClass} onClick={() => changeZoom(-0.15)}
-                        disabled={loading || Boolean(loadError) || (!fitToWidth && zoom <= 0.25)} aria-label="Zoom out" title="Zoom out">
+                        disabled={showSkeleton || Boolean(loadError) || (!fitToWidth && zoom <= 0.25)} aria-label="Zoom out" title="Zoom out">
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                 </button>
                 <span className="min-w-12 text-center text-xs tabular-nums text-[#c5d0c8]">
                     {fitToWidth ? "Fit width" : Math.round(zoom * 100) + "%"}
                 </span>
                 <button type="button" className={iconButtonClass} onClick={() => changeZoom(0.15)}
-                        disabled={loading || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
+                        disabled={showSkeleton || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
                 </button>
                 <button type="button" className={buttonClass} onClick={() => { setZoom(1); setFitToWidth(true); }}
-                        disabled={loading || Boolean(loadError) || fitToWidth} title="Fit page to viewer width">
+                        disabled={showSkeleton || Boolean(loadError) || fitToWidth} title="Fit page to viewer width">
                     <span className="material-symbols-outlined text-[16px]" aria-hidden="true">fit_screen</span>
                     <span className="hidden sm:inline">Fit width</span>
                 </button>
@@ -741,9 +748,9 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth}/>}
+            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
-            {!loading && !loadError && documentProxy && layout && (
+            {!showSkeleton && !loadError && documentProxy && layout && (
                 <div
                     className="relative"
                     style={{width: layout.width, height: pageGeometry.height}}
