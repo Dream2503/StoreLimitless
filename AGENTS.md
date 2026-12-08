@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Video metadata descriptions now include encoded dimensions (for example, `1920 × 1080 px · 02:10:30`) when FFprobe can identify them. Local uploads probe the staged file; remote-only saves use the bounded Discord range reader and loopback FFprobe. The video skeleton and player initialize from the stored dimensions and share the same aspect-aware inline sizing. `scripts.tools.backfill_video_dimensions` inspects existing video records through bounded Discord ranges and updates only `files.description`; it accepts an external local `env.py`, supports `--dry-run`, and never downloads complete video files.
+
+
 - **2026-12-08:** Video previews now use a 16:9 player-shaped skeleton while file metadata, playback resume state, and stream URL are prepared, then keep the overlay visible until the playback engine confirms its first decoded/rendered frame. The standalone skeleton uses the same full-width aspect ratio, inline-height rule, and top-aligned placement as the real player so the preview does not jump when the player mounts. Browser playback uses `requestVideoFrameCallback` when available, Movi uses its decoded `frame` event, and Android Media3 exposes its existing `onRenderedFirstFrame` callback through the native state event. Existing stream URLs, range requests, player controls, playback, and resume behavior remain unchanged.
 
 
