@@ -188,6 +188,41 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
         node.scrollTop=top;
         updateVisible(next);
     },[count,slideHeight,updateVisible]);
+    const changeOfficeZoom=useCallback((delta)=>setZoom(value=>Math.max(0.5,Math.min(3,Math.round((value+delta)*100)/100))),[]);
+    const handleOfficeKeys=useCallback((event)=>{
+        const target=event.target;
+        if(target instanceof HTMLElement&&(target.isContentEditable||target.closest("input, textarea, select, [contenteditable='true']")))return;
+        if(event.altKey||event.metaKey||event.shiftKey)return;
+        if(event.ctrlKey){
+            if(["+","=","Add"].includes(event.key)){event.preventDefault();changeOfficeZoom(0.05);}
+            else if(["-","_","Subtract"].includes(event.key)){event.preventDefault();changeOfficeZoom(-0.05);}
+            return;
+        }
+        const node=viewport.current;
+        if(!node)return;
+        if(event.key==="ArrowUp"||event.key==="ArrowDown"){
+            event.preventDefault();
+            node.scrollBy({top:(event.key==="ArrowDown"?1:-1)*Math.max(80,node.clientHeight*0.8),behavior:"auto"});
+        }else if(event.key==="ArrowLeft"||event.key==="ArrowRight"){
+            event.preventDefault();
+            if(data?.slides?.length)goToSlide(currentIndex.current+(event.key==="ArrowRight"?1:-1));
+            else node.scrollBy({top:(event.key==="ArrowRight"?1:-1)*Math.max(80,node.clientHeight*0.9),behavior:"auto"});
+        }
+    },[changeOfficeZoom,data,goToSlide]);
+    const handleOfficeWheel=useCallback((event)=>{
+        if(!event.ctrlKey)return;
+        event.preventDefault();
+        event.stopPropagation();
+        if(event.deltaY!==0)changeOfficeZoom(event.deltaY<0?0.05:-0.05);
+    },[changeOfficeZoom]);
+    useEffect(()=>{
+        const node=viewport.current;
+        if(!node)return undefined;
+        const options={passive:false,capture:true};
+        node.addEventListener("wheel",handleOfficeWheel,options);
+        return()=>node.removeEventListener("wheel",handleOfficeWheel,options);
+    },[handleOfficeWheel]);
+
     const handleScroll=useCallback(()=>{
         const node=viewport.current;
         if(!node)return;
@@ -293,7 +328,7 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
                 <button aria-label="Zoom out" onClick={()=>setZoom(z=>Math.max(.5,z-.25))} className="rounded border px-2 py-1">−</button><button onClick={()=>setZoom(1)} className="rounded border px-2 py-1">{Math.round(zoom*100)}%</button><button aria-label="Zoom in" onClick={()=>setZoom(z=>Math.min(3,z+.25))} className="rounded border px-2 py-1">+</button>
             </div>
         </div>
-        <div ref={viewport} onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
+        <div ref={viewport} tabIndex={0} onKeyDown={handleOfficeKeys} data-office-keyboard-surface="true" onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
             {error?<PreviewMessage message={error}/>:!data?<OfficeDocumentSkeleton kind={kind}/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:width>0?<div className="flex flex-col items-center" style={{width:Math.max(width,slideWidth),gap:SLIDE_GAP}}>
                 {data.slides.map((path,i)=><section key={i+":"+path} aria-label={`Slide ${i+1} of ${count}`} data-pptx-slide={i+1} className="relative shrink-0 overflow-hidden bg-[#1c241f] shadow-md" style={{width:slideWidth,height:slideHeight}}>
                     {i>=visible.first&&i<=visible.last?<LazySlide data={data} path={path} scale={scale}/>:null}
