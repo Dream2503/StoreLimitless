@@ -1,6 +1,6 @@
 import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
-import FileContentPreview, {MediaPreview} from "./FileContentPreview.jsx";
+import FileContentPreview, {MediaPreview, TextPreviewSkeleton} from "./FileContentPreview.jsx";
 import {queuePlaybackCheckpoint, updateFileActivity, waitForPlaybackCheckpoint} from "./LibraryModal.jsx";
 import {endAuthSession, folderPathToRoute, getFileKind, getToken} from "../utils.js";
 import {API_URL, publicShareUrl} from "../../../api.js";
@@ -858,7 +858,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             setAndroidHeaderVisible((visible) => !visible);
         } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
             {fileId && !publicToken && privateFilePending ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -869,7 +869,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{privateFileError}</p>
                 </div>
             ) : publicToken && !publicFile && !publicFileError ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing shared file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -880,12 +880,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
             ) : fileId && !publicToken && resumeLookup?.fileId !== fileId ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Restoring your last position…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                 </div>
-            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
+            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} description={description} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
                 <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "audio" ?
                     <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={description} publicToken={publicToken} active={active} resumeAt={resumeLookup?.position || 0} activityFileId={!publicToken && resumeLookup?.available ? fileId : null}/> : kind !== "video" ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#898989]">
