@@ -264,10 +264,10 @@ export default function DashboardWorkspace(props) {
                             <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                                 {folderSkeletons.map(index => <div
                                     key={`folder-skeleton-${index}`}
-                                    className="sl-skeleton-shimmer relative min-h-[112px] min-w-0 rounded-lg border border-[#2e2e2e] p-4"
+                                    className="sl-skeleton-shimmer relative min-w-0 rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4"
                                 >
                                     <div className="h-9 w-9 rounded-md sl-skeleton-block"/>
-                                    <div className="mt-3 h-3 w-3/4 rounded sl-skeleton-block"/>
+                                    <div className="mt-3 h-5 w-3/4 rounded sl-skeleton-block"/>
                                 </div>)}
                             </div>
                         </section>}
@@ -283,7 +283,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="divide-y divide-[#2e2e2e]">
                                         {fileSkeletons.map(index => <div
                                             key={`file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                            className="sl-skeleton-shimmer relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
                                         >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
@@ -317,9 +317,9 @@ export default function DashboardWorkspace(props) {
                                 <h4 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h4>
                                 <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                                     {favoriteFolderSkeletons.map(index => <div key={`favorite-folder-skeleton-${index}`}
-                                        className="sl-skeleton-shimmer relative min-h-[112px] min-w-0 rounded-lg border border-[#2e2e2e] p-4">
+                                        className="sl-skeleton-shimmer relative min-w-0 rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4">
                                         <div className="h-9 w-9 rounded-md sl-skeleton-block"/>
-                                        <div className="mt-3 h-3 w-3/4 rounded sl-skeleton-block"/>
+                                        <div className="mt-3 h-5 w-3/4 rounded sl-skeleton-block"/>
                                     </div>)}
                                 </div>
                             </div>}
@@ -340,7 +340,7 @@ export default function DashboardWorkspace(props) {
                                         </div>
                                         <div className="divide-y divide-[#2e2e2e]">
                                         {favoriteFileSkeletons.map(index => <div key={`favorite-file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                            className="sl-skeleton-shimmer relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
                                                 <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
