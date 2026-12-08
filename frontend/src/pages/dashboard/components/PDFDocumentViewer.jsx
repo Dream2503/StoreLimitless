@@ -236,7 +236,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const displayedPageCount = pageCount || storedPageCount(description);
     const [pageNumber, setPageNumber] = useState(1);
     const [visibleRange, setVisibleRange] = useState({first: 0, last: 5});
-    const displayedPageNumber = resumeState?.kind === "pdf" && !resumeAppliedRef.current ? Math.max(1, Math.trunc(Number(resumeState.page) || 1)) : pageNumber;
+    const displayedPageNumber = resumeState?.kind === "pdf" && (loading || !resumeReady) ? Math.max(1, Math.trunc(Number(resumeState.page) || 1)) : pageNumber;
     const [pageInput, setPageInput] = useState(String(Math.max(1, Math.trunc(Number(resumeState?.kind === "pdf" ? resumeState.page : 1) || 1))));
     const [zoom, setZoom] = useState(() => resumeState?.kind === "pdf" && resumeState.fit_width === false
         ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1)) : 1);
