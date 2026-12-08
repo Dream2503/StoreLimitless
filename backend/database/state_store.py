@@ -27,25 +27,16 @@ if TYPE_CHECKING:
     from backend.database.models import User, Directory, File
 
 
-def _normalize_file_links(value: object) -> list[tuple[str, str | None]]:
-    """Read both legacy message-ID strings and the new [message, CDN] pair format."""
+def _normalize_file_links(value: object) -> list[str]:
+    """Validate the ordered PostgreSQL text[] of durable Discord message references."""
 
     if not isinstance(value, list):
         raise ValueError("Cached file links must be a list")
 
-    normalized: list[tuple[str, str | None]] = []
-    for entry in value:
-        if isinstance(entry, str):
-            normalized.append((entry, None))
-            continue
+    if any(not isinstance(reference, str) or not reference for reference in value):
+        raise ValueError("Cached file links must contain non-empty message references")
 
-        if not isinstance(entry, (list, tuple)) or len(entry) != 2 or not isinstance(entry[0], str):
-            raise ValueError("Cached file link must be a message reference or a two-element pair")
-
-        cdn_url = entry[1] if isinstance(entry[1], str) and entry[1] else None
-        normalized.append((entry[0], cdn_url))
-
-    return normalized
+    return list(value)
 
 
 def _metric_stage(progress: Progress) -> str:
@@ -258,21 +249,21 @@ class MemoryManager:
     @staticmethod
     def _file_links_key(file: File) -> str:
         identity = dumps([file.username, file.id, file.public_slug, file.modified_at.isoformat()])
-        return "file-links:v2:" + sha256(identity.encode("utf-8")).hexdigest()
+        return "file-links:v3:" + sha256(identity.encode("utf-8")).hexdigest()
 
     @classmethod
-    async def load_file_links(cls, file: File) -> list[tuple[str, str | None]]:
+    async def load_file_links(cls, file: File) -> list[str]:
         """Hydrate only a previously resolved, owned file; cache by content version."""
         if file.id is None:
             raise ValueError("File has no ID")
         key = cls._file_links_key(file)
 
-        async def load() -> list[tuple[str, str | None]]:
+        async def load() -> list[str]:
             cached = await cls.get_json(key)
             if isinstance(cached, list) and len(cached) == file.part_count:
                 return _normalize_file_links(cached)
 
-            def query() -> list[tuple[str, str | None]]:
+            def query() -> list[str]:
                 with POOL.connection() as connection:
                     connection.execute("SET LOCAL statement_timeout = '30s';")
                     connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
@@ -696,7 +687,7 @@ class MemoryManager:
                                    COALESCE(f.tags, '[]'::jsonb) AS tags,
                                    f.resume_state,
                                    f.modified_at,
-                                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts,
+                                   COALESCE(cardinality(fl.links), 0) AS total_parts,
                                    f.deleted_at,
                                    f.username,
                                    f.public_slug
