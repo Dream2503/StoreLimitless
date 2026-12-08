@@ -737,7 +737,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                 </button>
                 <span className="min-w-12 text-center text-xs tabular-nums text-[#c5d0c8]">
-                    {resumeReady ? (displayFitToWidth ? "Fit width" : Math.round(displayZoom * 100) + "%") : "Restoring…"}
+                    {resumeReady ? (fitToWidth ? "Fit width" : Math.round(zoom * 100) + "%") : "Restoring…"}
                 </span>
                 <button type="button" className={iconButtonClass} onClick={() => changeZoom(0.15)}
                         disabled={showSkeleton || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
