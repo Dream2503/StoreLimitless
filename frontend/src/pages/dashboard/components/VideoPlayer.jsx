@@ -1586,20 +1586,23 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setTrackMenuType("");
     }, [isNativeMedia3, nativeBridge, saveSelectedTrack, useMovi]);
 
-    const selectPlayerTrack = useCallback((kind, track) => {
-        if (!track?.supported) return;
+    const selectPlayerTrack = useCallback((kind, track, {persist = true} = {}) => {
+        if (!track?.supported) return false;
         if (useMovi) {
-            void moviTransportRef.current?.selectTrack(kind, Number(track.trackIndex)).then(ok => {
-                if (ok) {
-                    if (kind === "audio" || kind === "text") saveSelectedTrack(kind, track);
-                    setTrackMenuType("");
-                }
+            const transport = moviTransportRef.current;
+            if (!transport?.selectTrack) return false;
+            return transport.selectTrack(kind, Number(track.trackIndex)).then((ok) => {
+                if (!ok) return false;
+                if (persist && (kind === "audio" || kind === "text")) saveSelectedTrack(kind, track);
+                if (kind === "text") setCaptionsOn(true);
+                setTrackMenuType("");
+                return true;
             });
-            return;
         }
 
         if (isNativeMedia3) {
-            nativeBridge.selectNativeVideoTrack?.(kind, Number(track.groupIndex), Number(track.trackIndex));
+            if (typeof nativeBridge.selectNativeVideoTrack !== "function") return false;
+            nativeBridge.selectNativeVideoTrack(kind, Number(track.groupIndex), Number(track.trackIndex));
             if (kind === "text") setNativeCaptionLines([]);
             setNativeTracks((current) => ({
                 ...current,
@@ -1619,25 +1622,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }));
         } else if (track.nativeTrack) {
             const selected = selectNativeVideoTrack(videoRef.current, kind, track.id);
-            if (!selected) return;
+            if (!selected) return false;
             setBrowserTracks((current) => ({
                 ...current,
                 [kind]: current[kind].map((item) => ({...item, selected: item.id === track.id})),
             }));
         } else {
-            return;
+            return false;
         }
 
         if (kind === "text") {
             setCaptionsOn(true);
             setNativeCaptionLines([]);
         }
-        if (kind === "audio" || kind === "text") saveSelectedTrack(kind, track);
+        if (persist && (kind === "audio" || kind === "text")) saveSelectedTrack(kind, track);
         setTrackMenuType("");
+        return true;
     }, [isNativeMedia3, nativeBridge, saveSelectedTrack, useMovi]);
     useEffect(() => {
         if (!active || !resumeState || resumeState.kind !== "video" || restoredTrackKindsRef.current.source !== streamUrl) return;
-        const restoreKind = (kind, key) => {
+        const restoreKind = async (kind, key) => {
             if (restoredTrackKindsRef.current[kind]) return;
             const tracks = playerTrackGroups[kind] || [];
             const savedIndex = resumeTrackStateRef.current[key];
@@ -1652,15 +1656,22 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }
             if (!tracks.length) return;
             const match = tracks.find((track, index) =>
-                Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex)
+                (Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex))
                 || index === Number(savedIndex)
             );
             if (!match) return;
-            if (match.supported) selectPlayerTrack(kind, match);
-            restoredTrackKindsRef.current[kind] = true;
+            // Keep retrying when the engine is not ready or selection fails.
+            // In particular, Movi selection is asynchronous and must be
+            // confirmed before the resume entry is considered restored.
+            if (!match.supported) {
+                restoredTrackKindsRef.current[kind] = true;
+                return;
+            }
+            const selected = await selectPlayerTrack(kind, match, {persist:false});
+            if (selected) restoredTrackKindsRef.current[kind] = true;
         };
-        restoreKind("audio", "audio_index");
-        restoreKind("text", "subtitle_index");
+        void restoreKind("audio", "audio_index");
+        void restoreKind("text", "subtitle_index");
     }, [active, playerTrackGroups, resumeState, selectPlayerTrack, streamUrl, turnCaptionsOff]);
 
 
