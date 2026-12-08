@@ -760,14 +760,15 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {showSkeleton && (resumeReady
-                ? <PDFLoadingSkeleton description={description} pageNumber={displayPageNumber} zoom={displayZoom} fitToWidth={displayFitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>
-                : <div className="flex min-h-full items-center justify-center" role="status" aria-live="polite">
-                    <div className="flex items-center gap-2 rounded-lg border border-[#303a33] bg-[#171d19] px-3 py-2 text-xs text-[#9aa79e]">
-                        <span className="material-symbols-outlined animate-spin text-[16px] text-[#3ecf8e]" aria-hidden="true">progress_activity</span>
-                        Restoring saved PDF view…
-                    </div>
-                </div>)}
+            {showSkeleton && <PDFLoadingSkeleton
+                description={description}
+                pageNumber={displayPageNumber}
+                zoom={displayZoom}
+                fitToWidth={displayFitToWidth}
+                containerWidth={containerWidth}
+                layout={layout}
+                pageGeometry={pageGeometry}
+            />}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!showSkeleton && !loadError && documentProxy && layout && (
                 <div
