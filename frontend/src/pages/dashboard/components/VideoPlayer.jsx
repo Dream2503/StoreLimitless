@@ -182,25 +182,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         resumeTrackStateRef.current = resumeState && resumeState.kind === "video" ? {...resumeState} : {kind:"video"};
         restoredTrackKindsRef.current = {source:streamUrl, audio:false, text:false};
     }, [resumeState, streamUrl]);
-    const saveSelectedTrack = useCallback((kind, track) => {
-        if (kind !== "audio" && kind !== "text") return;
-        const prefix = kind === "audio" ? "audio" : "subtitle";
-        const index = (playerTrackGroups[kind] || []).findIndex((item) => item.id === track?.id);
-        const rawNumber = track ? (track.sourceTrack?.number ?? track.number ?? (Number.isFinite(Number(track.trackIndex)) ? Number(track.trackIndex) + 1 : index + 1)) : null;
-        const number = Number(rawNumber);
-        const next = {...resumeTrackStateRef.current, kind:"video"};
-        next[prefix + "_track_number"] = Number.isFinite(number) && number > 0 ? number : null;
-        next[prefix + "_track_off"] = kind === "text" && !track;
-        next[prefix + "_track_id"] = track?.id == null ? null : String(track.id);
-        next[prefix + "_track_label"] = track?.label || track?.sourceTrack?.name || null;
-        next[prefix + "_track_language"] = track?.language || track?.sourceTrack?.language || null;
-        next[prefix + "_track_codec"] = track?.codec || track?.sourceTrack?.codecId || track?.sourceTrack?.codecs || null;
-        next[prefix + "_group_index"] = Number.isFinite(Number(track?.groupIndex)) ? Number(track.groupIndex) : null;
-        next[prefix + "_index"] = Number.isFinite(Number(track?.trackIndex)) ? Number(track.trackIndex) : null;
-        resumeTrackStateRef.current = next;
-        onResumeStateChange?.(next, true);
-    }, [onResumeStateChange, playerTrackGroups]);
-
     useModalBack(active && Boolean(trackMenuType), () => setTrackMenuType(""), 900);
     useModalBack(active && showShortcuts, () => setShowShortcuts(false), 901);
     // Manual hiding is independent of the playback auto-hide timer and native
@@ -232,6 +213,24 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [nativeBridge, useMovi]);
     const useBrowserShaka = Boolean(!bridgePlayback && matroskaSource && streamUrl && browserShakaFailedFor !== streamUrl);
     const playerTrackGroups = bridgePlayback ? nativeTracks : browserTracks;
+    const saveSelectedTrack = useCallback((kind, track) => {
+        if (kind !== "audio" && kind !== "text") return;
+        const prefix = kind === "audio" ? "audio" : "subtitle";
+        const index = (playerTrackGroups[kind] || []).findIndex((item) => item.id === track?.id);
+        const rawNumber = track ? (track.sourceTrack?.number ?? track.number ?? (Number.isFinite(Number(track.trackIndex)) ? Number(track.trackIndex) + 1 : index + 1)) : null;
+        const number = Number(rawNumber);
+        const next = {...resumeTrackStateRef.current, kind:"video"};
+        next[prefix + "_track_number"] = Number.isFinite(number) && number > 0 ? number : null;
+        next[prefix + "_track_off"] = kind === "text" && !track;
+        next[prefix + "_track_id"] = track?.id == null ? null : String(track.id);
+        next[prefix + "_track_label"] = track?.label || track?.sourceTrack?.name || null;
+        next[prefix + "_track_language"] = track?.language || track?.sourceTrack?.language || null;
+        next[prefix + "_track_codec"] = track?.codec || track?.sourceTrack?.codecId || track?.sourceTrack?.codecs || null;
+        next[prefix + "_group_index"] = Number.isFinite(Number(track?.groupIndex)) ? Number(track.groupIndex) : null;
+        next[prefix + "_index"] = Number.isFinite(Number(track?.trackIndex)) ? Number(track.trackIndex) : null;
+        resumeTrackStateRef.current = next;
+        onResumeStateChange?.(next, true);
+    }, [onResumeStateChange, playerTrackGroups]);
     const nativeStateRef = useRef(null);
     const selectedBrowserAudioTrack = browserTracks.audio.find((track) => track.selected)
         || browserTracks.audio[0]
