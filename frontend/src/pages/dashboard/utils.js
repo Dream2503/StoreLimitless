@@ -246,9 +246,11 @@ export function localTransferCacheMode() {
     try {
         const page = new URL(window.location.href);
         const api = new URL(API_URL);
-        // The packaged LOCAL frontend and API share the browser's hostname.
+        // LOCAL laptop deployments may serve the UI either from the Vite
+        // development server (5173) or from the packaged backend frontend (8000).
+        // In both cases the API must be the same local host on port 8000.
         // Never send a destructive request to the hosted gateway or tunnel.
-        if (page.protocol !== "http:" || page.port !== "5173" ||
+        if (page.protocol !== "http:" || !["5173", "8000"].includes(page.port) ||
             api.protocol !== page.protocol || api.hostname !== page.hostname ||
             api.port !== "8000" || api.username || api.password ||
             api.pathname !== "/" || api.search || api.hash) return null;
