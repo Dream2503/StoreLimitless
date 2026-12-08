@@ -362,9 +362,12 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 || target.closest("input, textarea, select, [contenteditable='true']")
             )) return;
 
-            // Video uses left/right for seeking; PDFDocumentViewer uses them
-            // for page navigation. Neither should trigger folder file navigation.
-            if (kind === "video" || kind === "pdf") return;
+            // Video reserves left/right for seeking. For PDFs, reserve the
+            // keys only while focus is inside the PDF surface; header focus must
+            // continue to navigate to the previous/next file.
+            if (kind === "video") return;
+            if (kind === "pdf" && target instanceof HTMLElement
+                && target.closest("[data-pdf-keyboard-surface='true']")) return;
 
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
