@@ -34,7 +34,7 @@ TEXT_EXTENSIONS = set("""txt text log csv tsv json jsonl xml yaml yml toml ini c
 html htm css scss sass js jsx mjs cjs ts tsx py pyw ipynb c h cc cpp cxx hpp hh hxx rs go java kt kts
 swift rb php sh bash zsh fish sql r lua pl pm ex exs erl hrl hs lhs scala sc dart vue svelte
 graphql gql proto make cmake dockerfile gitignore editorconfig diff patch properties gradle markdown mdown mkd md
-bat cmd ps1 asm s v vhd vhdl tex rst srt vtt ass ssa nim zig sol""".split())
+bat cmd ps1 asm s vhd vhdl tex rst srt vtt ass ssa nim zig sol md5 sha1 sha256 sha512 sfv nfo diz""".split())
 MEDIA_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp 3g2 mp3 m4a aac wav flac ogg opus wma aiff mka".split())
 VIDEO_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp 3g2".split())
 IMAGE_EXTENSIONS = set("png jpg jpeg gif webp bmp tiff tif svg ico avif heic heif".split())
