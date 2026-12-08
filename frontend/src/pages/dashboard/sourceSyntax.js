@@ -15,6 +15,7 @@ import "prismjs/components/prism-ruby.js";
 import "prismjs/components/prism-markup-templating.js";
 import "prismjs/components/prism-php.js";
 import "prismjs/components/prism-bash.js";
+import "prismjs/components/prism-batch.js";
 import "prismjs/components/prism-sql.js";
 import "prismjs/components/prism-json.js";
 import "prismjs/components/prism-yaml.js";
@@ -62,6 +63,7 @@ const LANGUAGE_GROUPS = [
     ["ruby", "Ruby", "rb"],
     ["php", "PHP", "php"],
     ["bash", "Shell", "sh bash zsh"],
+    ["batch", "Windows Batch", "bat cmd"],
     ["sql", "SQL", "sql"],
     ["json", "JSON", "json jsonl ipynb"],
     ["yaml", "YAML", "yaml yml"],
