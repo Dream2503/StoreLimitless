@@ -140,15 +140,21 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     </div>;
 }
 
-export function PDFLoadingSkeleton({description}) {
+export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true}) {
     const displayedPageCount = storedPageCount(description);
+    const skeletonPageCount = Math.min(Math.max(displayedPageCount || 2, 2), 3);
+    const firstPage = Math.max(1, Math.min(
+        Math.max(1, displayedPageCount - skeletonPageCount + 1),
+        Math.trunc(Number(pageNumber) || 1) - Math.floor(skeletonPageCount / 2),
+    ));
     return (
-                <div className="mx-auto flex w-full max-w-[860px] flex-col items-center gap-6" aria-label="Loading PDF preview" aria-busy="true">
-                    {Array.from({length: Math.min(Math.max(displayedPageCount || 2, 2), 3)}, (_, pageIndex) => (
+                <div className="mx-auto flex w-full max-w-[860px] flex-col items-center gap-6" aria-label={`Loading PDF preview at page ${pageNumber}`} aria-busy="true">
+                    {Array.from({length: skeletonPageCount}, (_, pageIndex) => (
                         <div
-                            key={pageIndex}
-                            className="relative w-full max-w-[816px] overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                            style={{aspectRatio: "8.5 / 11"}}
+                            key={firstPage + pageIndex}
+                            data-pdf-skeleton-page={firstPage + pageIndex}
+                            className="relative w-full max-w-[816px] shrink-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+                            style={{aspectRatio: "8.5 / 11", width: fitToWidth ? "100%" : `min(calc(100% * ${zoom}), 816px)`}}
                         >
                             <div className="absolute inset-0 animate-pulse p-[8%]">
                                 <div className="mb-[7%] flex items-center justify-between">
@@ -193,10 +199,11 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
     const displayedPageCount = pageCount || storedPageCount(description);
     const [pageNumber, setPageNumber] = useState(1);
     const [visibleRange, setVisibleRange] = useState({first: 0, last: 5});
-    const displayedPageNumber = pageCount ? pageNumber : 0;
-    const [pageInput, setPageInput] = useState("1");
-    const [zoom, setZoom] = useState(1);
-    const [fitToWidth, setFitToWidth] = useState(true);
+    const displayedPageNumber = pageNumber;
+    const [pageInput, setPageInput] = useState(String(Math.max(1, Math.trunc(Number(resumeState?.kind === "pdf" ? resumeState.page : 1) || 1))));
+    const [zoom, setZoom] = useState(() => resumeState?.kind === "pdf" && resumeState.fit_width === false
+        ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1)) : 1);
+    const [fitToWidth, setFitToWidth] = useState(() => resumeState?.kind === "pdf" ? resumeState.fit_width !== false : true);
     const [containerWidth, setContainerWidth] = useState(0);
     const [containerHeight, setContainerHeight] = useState(0);
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
@@ -307,6 +314,17 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             });
         };
     }, [streamUrl, recordPageSize]);
+
+    useEffect(() => {
+        if (!loading || resumeState?.kind !== "pdf") return;
+        const restoredPage = Math.max(1, Math.trunc(Number(resumeState.page) || 1));
+        const restoredFit = typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true;
+        const restoredZoom = restoredFit ? 1 : Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1));
+        setPageNumber(restoredPage);
+        setPageInput(String(restoredPage));
+        setFitToWidth(restoredFit);
+        setZoom(restoredZoom);
+    }, [loading, resumeState]);
 
     useEffect(() => {
         prefetch?.setPriority(pageNumber);
@@ -619,7 +637,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                     type="number"
                     min={pageCount ? 1 : 0}
                     max={displayedPageCount || 1}
-                    value={pageCount ? pageInput : "0"}
+                    value={pageInput}
                     onChange={(event) => setPageInput(event.target.value)}
                     onBlur={() => goToPage(pageInput)}
                     onKeyDown={(event) => {
@@ -666,7 +684,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {loading && <PDFLoadingSkeleton description={description}/>}
+            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth}/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!loading && !loadError && documentProxy && layout && (
                 <div
