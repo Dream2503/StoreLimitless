@@ -813,7 +813,6 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             data-no-pull-refresh="true"
             style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto", overflowX: fitToWidth || zoom <= 1 ? "hidden" : "auto"}}
             onScroll={handleViewerScroll}
-            onWheel={handleViewerWheel}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
             {showSkeleton && <PDFLoadingSkeleton
