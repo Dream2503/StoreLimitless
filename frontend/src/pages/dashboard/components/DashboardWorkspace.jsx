@@ -393,19 +393,28 @@ export default function DashboardWorkspace(props) {
                                             )}
                                         </div>
                                         <div className="divide-y divide-[#2e2e2e]">
-                                        {favoriteFileSkeletons.map(index => <div key={`favorite-file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                        {favoriteFileSkeletons.map(index => <div
+                                            key={`favorite-file-skeleton-${index}`}
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                        >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
                                                 <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
-                                                <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
+                                                    <div className="mt-2 flex gap-2 sm:hidden">
+                                                        <div className="h-2 w-10 rounded sl-skeleton-block"/>
+                                                        <div className="h-2 w-12 rounded sl-skeleton-block"/>
+                                                        <div className="h-2 w-16 rounded sl-skeleton-block"/>
+                                                    </div>
+                                                </div>
                                             </div>
                                             <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-4/5 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-7 w-7 rounded-md sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-8 w-8 rounded-md sl-skeleton-block sm:block"/>
                                         </div>)}
                                         </div>
                                     </div>
@@ -827,12 +836,18 @@ export default function DashboardWorkspace(props) {
                                 <div ref={resetFavoriteFileListScroll} className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]" style={{overflowAnchor: "none"}}>
                                     <div className="min-w-0 sm:min-w-[1100px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
-                                                <div key={`favorite-file-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]">
-                                                    {label || <span className="sr-only">Progress</span>}
-                                                    {index === 1 && <span className="material-symbols-outlined ml-1 align-middle text-[14px] text-[#3ecf8e]">arrow_upward</span>}
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                                <div key={`favorite-file-heading-${index}`} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
+                                                    {label ? (
+                                                        <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
+                                                            {label}
+                                                            <span className={`material-symbols-outlined text-[14px] ${index === 1 ? "opacity-100 text-[#3ecf8e]" : "opacity-0"}`}>
+                                                                {index === 1 ? "arrow_upward" : "unfold_more"}
+                                                            </span>
+                                                        </span>
+                                                    ) : null}
                                                 </div>
-                                            )}
+                                            ))}
                                         </div>
                                         {favoriteFiles.map((file, index) => {
                                             const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
@@ -840,7 +855,7 @@ export default function DashboardWorkspace(props) {
                                             const icon = getFileIcon(file.name);
                                             const isLast = index === favoriteFiles.length - 1;
                                             return <div key={"favorite-file:" + file.id}
-                                                className={`group relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 transition-colors hover:bg-[#232323] sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
+                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.id ?? "—"}</div>
                                                 <button type="button" onClick={() => openSelectedItem(item)}
                                                     className="flex min-w-0 items-center gap-3 text-left">
