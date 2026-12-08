@@ -6,6 +6,12 @@ export function storedDuration(description) {
     const seconds = Number(match[2])*3600 + Number(match[3])*60 + Number(match[4]);
     return Number.isSafeInteger(seconds) && seconds > 0 ? {seconds, estimated: Boolean(match[1])} : null;
 }
+export function storedLineCount(description) {
+    const match = /^([\\d,]+)\\s+lines?$/i.exec(String(description ?? "").trim());
+    if (!match) return 0;
+    const count = Number(match[1].replaceAll(",", ""));
+    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
 export function storedPageCount(description) {
     const match = /^(\d+|\d{1,3}(?:,\d{3})+) pages?$/i.exec(String(description ?? "").trim());
     if (!match) return 0;
