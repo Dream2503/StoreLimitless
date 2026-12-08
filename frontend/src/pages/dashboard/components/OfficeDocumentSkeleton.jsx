@@ -56,10 +56,6 @@ export function OfficeDocumentSkeleton({kind="docx",slideCount=3,slideWidth=16,s
     if(kind==="pptx") {
         const ratio=slideWidth>0&&slideHeight>0?slideWidth/slideHeight:16/9;
         return <div className="flex h-full min-h-0 w-full flex-col bg-[#111713]" role="status" aria-label="Loading PowerPoint preview" aria-busy="true">
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#344239] p-2">
-                <div className="h-3 w-36 rounded bg-[#344239] animate-pulse"/>
-                <div className="flex items-center gap-2"><div className="h-7 w-20 rounded border border-[#344239] bg-[#1a241e]"/><div className="h-7 w-16 rounded border border-[#344239] bg-[#1a241e]"/></div>
-            </div>
             <div className="min-h-0 flex-1 overflow-hidden px-3 py-4 sm:px-6">
                 <div className="mx-auto flex w-full max-w-[1100px] flex-col items-center gap-6">
                     {Array.from({length:Math.max(1,Math.min(5,slideCount))},(_,i)=><div key={i} className="w-full" style={{aspectRatio:ratio}}><SlideSkeleton index={i}/></div>)}
@@ -68,10 +64,6 @@ export function OfficeDocumentSkeleton({kind="docx",slideCount=3,slideWidth=16,s
         </div>;
     }
     return <div className="flex h-full min-h-0 w-full flex-col bg-[#111713]" role="status" aria-label="Loading Word document preview" aria-busy="true">
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#344239] p-2">
-            <div className="h-3 w-36 rounded bg-[#344239] animate-pulse"/>
-            <div className="h-7 w-24 rounded border border-[#344239] bg-[#1a241e]"/>
-        </div>
         <div className="min-h-0 flex-1 overflow-auto px-3 py-4 sm:px-6">
             <div className="mx-auto flex w-full max-w-[816px] flex-col items-center gap-6">
                 {Array.from({length:compact?1:2},(_,i)=><DocumentPage key={i} index={i}/>)}
