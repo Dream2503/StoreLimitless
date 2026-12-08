@@ -165,12 +165,12 @@ class Discord(Storage, metaclass=ConfigMeta):
     MAX_PARALLEL_DOWNLOADS: int = 4
     # Total concurrent chunk sends, independent of the number of dump channels.
     MAX_PARALLEL_UPLOADS: int = 48
-    CDN_CONNECTION_LIMIT: ClassVar[int] = 16
-    CDN_CONNECTIONS_PER_HOST: ClassVar[int] = 8
-    CDN_DNS_CACHE_TTL: ClassVar[int] = 300
-    CDN_KEEPALIVE_TIMEOUT: ClassVar[int] = 45
-    _cdn_session: ClassVar[ClientSession | None] = None
-    _cdn_session_loop: ClassVar[AbstractEventLoop | None] = None
+    DOWNLOAD_CONNECTION_LIMIT: ClassVar[int] = 16
+    DOWNLOAD_CONNECTIONS_PER_HOST: ClassVar[int] = 8
+    DOWNLOAD_DNS_CACHE_TTL: ClassVar[int] = 300
+    DOWNLOAD_KEEPALIVE_TIMEOUT: ClassVar[int] = 45
+    _download_session: ClassVar[ClientSession | None] = None
+    _download_session_loop: ClassVar[AbstractEventLoop | None] = None
     TOKEN: str = DISCORD_TOKEN
     FILE_DUMP_IDS: tuple[int, ...] = tuple(DISCORD_FILE_DUMP_IDS)
     FILE_DUMPS: ClassVar[dict[int, TextChannel]] = {}
@@ -190,40 +190,40 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @classmethod
     async def initialize_download_session(cls) -> None:
-        """Create the reusable Discord CDN HTTP connection pool on the API event loop."""
+        """Create the reusable Discord attachment delivery HTTP connection pool on the API event loop."""
 
         loop = get_running_loop()
-        current = cls._cdn_session
+        current = cls._download_session
 
         if current is not None and not current.closed:
-            if cls._cdn_session_loop is not loop:
-                raise RuntimeError("Discord CDN session is already bound to a different event loop")
+            if cls._download_session_loop is not loop:
+                raise RuntimeError("Discord attachment HTTP session is already bound to a different event loop")
             return
 
         connector = TCPConnector(
-            limit=cls.CDN_CONNECTION_LIMIT,
-            limit_per_host=cls.CDN_CONNECTIONS_PER_HOST,
-            ttl_dns_cache=cls.CDN_DNS_CACHE_TTL,
-            keepalive_timeout=cls.CDN_KEEPALIVE_TIMEOUT,
+            limit=cls.DOWNLOAD_CONNECTION_LIMIT,
+            limit_per_host=cls.DOWNLOAD_CONNECTIONS_PER_HOST,
+            ttl_dns_cache=cls.DOWNLOAD_DNS_CACHE_TTL,
+            keepalive_timeout=cls.DOWNLOAD_KEEPALIVE_TIMEOUT,
             enable_cleanup_closed=True,
         )
-        cls._cdn_session = ClientSession(
+        cls._download_session = ClientSession(
             connector=connector,
             timeout=ClientTimeout(total=None, sock_connect=30, sock_read=120),
             trust_env=False,
             trace_configs=[_rate_limit_trace()],
         )
-        cls._cdn_session_loop = loop
+        cls._download_session_loop = loop
         write_log(
             "INFO",
             Discord,
-            "CDN",
+            "ATTACHMENT HTTP",
             "server",
             (
-                "Initialized reusable CDN HTTP pool "
-                f"connections={cls.CDN_CONNECTION_LIMIT} "
-                f"per_host={cls.CDN_CONNECTIONS_PER_HOST} "
-                f"dns_ttl={cls.CDN_DNS_CACHE_TTL}s"
+                "Initialized reusable attachment HTTP pool "
+                f"connections={cls.DOWNLOAD_CONNECTION_LIMIT} "
+                f"per_host={cls.DOWNLOAD_CONNECTIONS_PER_HOST} "
+                f"dns_ttl={cls.DOWNLOAD_DNS_CACHE_TTL}s"
             ),
         )
 
@@ -232,16 +232,16 @@ class Discord(Storage, metaclass=ConfigMeta):
         """Return the shared session, lazily initializing it for test/utility callers."""
 
         loop = get_running_loop()
-        session = cls._cdn_session
+        session = cls._download_session
 
         if session is None or session.closed:
             await cls.initialize_download_session()
-            session = cls._cdn_session
+            session = cls._download_session
 
         if session is None:
-            raise RuntimeError("Discord CDN HTTP session could not be initialized")
-        if cls._cdn_session_loop is not loop:
-            raise RuntimeError("Discord CDN HTTP session cannot be shared across event loops")
+            raise RuntimeError("Discord attachment HTTP session could not be initialized")
+        if cls._download_session_loop is not loop:
+            raise RuntimeError("Discord attachment HTTP session cannot be shared across event loops")
 
         return session
 
@@ -249,14 +249,14 @@ class Discord(Storage, metaclass=ConfigMeta):
     async def close_download_session(cls) -> None:
         """Close the shared CDN connection pool during application shutdown."""
 
-        session = cls._cdn_session
-        session_loop = cls._cdn_session_loop
-        cls._cdn_session = None
-        cls._cdn_session_loop = None
+        session = cls._download_session
+        session_loop = cls._download_session_loop
+        cls._download_session = None
+        cls._download_session_loop = None
 
         if session is not None and not session.closed:
             if session_loop is not get_running_loop():
-                raise RuntimeError("Discord CDN HTTP session must be closed on its owning event loop")
+                raise RuntimeError("Discord attachment HTTP session must be closed on its owning event loop")
             await session.close()
 
     @classmethod
@@ -276,7 +276,7 @@ class Discord(Storage, metaclass=ConfigMeta):
         return cls.FILE_DUMPS[channel_id]
 
     @classmethod
-    async def upload(cls, chunk: bytes, filename: str, progress: Progress) -> tuple[str, str]:
+    async def upload(cls, chunk: bytes, filename: str, progress: Progress) -> str:
         """Reserve one total upload slot and keep its channel across retries."""
 
         loop = get_running_loop()
@@ -319,8 +319,8 @@ class Discord(Storage, metaclass=ConfigMeta):
     @staticmethod
     async def _upload_to_channel(
             channel: TextChannel, chunk: bytes, filename: str, progress: Progress,
-    ) -> tuple[str, str]:
-        """Upload an opaque attachment and return its channel/message and CDN URL."""
+    ) -> str:
+        """Upload an opaque attachment and return its durable channel/message reference."""
 
         # Each part gets an independent 192-bit random name. Do not expose the
         # original filename, extension, or part index in the Discord channel.
@@ -343,10 +343,9 @@ class Discord(Storage, metaclass=ConfigMeta):
                 if not message.attachments:
                     raise RuntimeError(f"Discord upload returned message {message.id} without an attachment")
 
-                # Capture the URL from this exact successful send response. The
-                # message ID remains the durable refresh key if Discord expires
-                # this CDN URL later.
-                return f"{channel.id}/{message.id}", str(message.attachments[0].url)
+                # Store only the durable channel/message reference. The backend
+                # resolves the current attachment URL from this message when reading.
+                return f"{channel.id}/{message.id}"
 
             except (ClientPayloadError, ClientConnectionError, TimeoutError) as error:
                 if attempt >= max_attempts:
@@ -377,14 +376,14 @@ class Discord(Storage, metaclass=ConfigMeta):
         raise RuntimeError(f"Discord upload loop ended without a result for {filename}")
 
     @staticmethod
-    async def _download_cdn_attachment(
+    async def _download_attachment(
             url: str,
             timeout: ClientTimeout,
             expected_size: int | None = None,
             *,
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
-    ) -> tuple[bytes, str]:
+    ) -> bytes:
         """Read a complete attachment, optionally reporting network byte offsets."""
 
         session = await Discord._get_download_session()
@@ -392,7 +391,7 @@ class Discord(Storage, metaclass=ConfigMeta):
             on_request_started()
         async with session.get(url, timeout=timeout) as response:
                 if response.status != 200:
-                    raise OSError(f"Discord CDN returned HTTP {response.status}")
+                    raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
 
                 chunks: list[bytes] = []
                 remote_offset = 0
@@ -405,27 +404,25 @@ class Discord(Storage, metaclass=ConfigMeta):
 
                 data = b"".join(chunks)
                 if not data:
-                    raise OSError("Discord CDN returned an empty attachment")
+                    raise OSError("Discord attachment delivery returned an empty attachment")
                 if expected_size is not None and len(data) != expected_size:
                     raise OSError(
-                        f"Discord CDN returned {len(data)} bytes; expected {expected_size}"
+                        f"Discord attachment delivery returned {len(data)} bytes; expected {expected_size}"
                     )
 
-                return data, str(response.url)
+                return data
 
     @staticmethod
-    async def stream_download_with_cdn(
+    async def stream_download(
             message_reference: str,
-            cdn_url: str | None,
             expected_size: int,
             range_start: int = 0,
             range_end: int | None = None,
             *,
-            refreshed_url: list[str] | None = None,
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
     ) -> AsyncGenerator[bytes]:
-        """Yield a requested attachment range as CDN response bytes arrive.
+        """Yield a requested attachment range as response bytes arrive.
 
         A 206 response is validated against Content-Range. If the CDN ignores
         Range and sends 200, only requested bytes are yielded but all network
@@ -446,7 +443,7 @@ class Discord(Storage, metaclass=ConfigMeta):
             await sleep(0.1)
         session = await Discord._get_download_session()
         timeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
-        candidate_url = cdn_url
+        candidate_url = None
         last_error: Exception | None = None
 
         for attempt in range(5):
@@ -475,7 +472,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                     on_request_started()
                 async with session.get(candidate_url, timeout=timeout, headers=headers) as response:
                     if response.status not in {200, 206}:
-                        raise OSError(f"Discord CDN returned HTTP {response.status}")
+                        raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
                     response_is_partial = response.status == 206
                     if response_is_partial:
                         match = re.fullmatch(
@@ -488,17 +485,14 @@ class Discord(Storage, metaclass=ConfigMeta):
                             or int(match.group(2)) != end
                             or (match.group(3) != "*" and int(match.group(3)) != expected_size)
                         ):
-                            raise OSError("Discord CDN returned an unexpected byte range")
+                            raise OSError("Discord attachment delivery returned an unexpected byte range")
                         remote_offset = start
                     else:
                         if response.content_length is not None and response.content_length != expected_size:
-                            raise OSError("Discord CDN returned an unexpected attachment length")
+                            raise OSError("Discord attachment delivery returned an unexpected attachment length")
                         remote_offset = 0
 
-                    if refreshed_url is not None:
-                        refreshed_url[:] = [str(response.url)]
-
-                    async for remote_chunk in response.content.iter_chunked(256 * 1024):
+                     async for remote_chunk in response.content.iter_chunked(256 * 1024):
                         if not remote_chunk:
                             continue
                         current_offset = remote_offset
@@ -523,12 +517,12 @@ class Discord(Storage, metaclass=ConfigMeta):
 
                     if yielded != requested_length:
                         raise OSError(
-                            f"Discord CDN streamed {yielded} requested bytes; expected {requested_length}"
+                            f"Discord attachment delivery streamed {yielded} requested bytes; expected {requested_length}"
                         )
                     return
             except Exception as error:
                 if yielded:
-                    raise OSError("Discord CDN stream failed after response bytes were emitted") from error
+                    raise OSError("Discord attachment delivery stream failed after response bytes were emitted") from error
                 last_error = error
                 if attempt == 4:
                     break
@@ -538,42 +532,19 @@ class Discord(Storage, metaclass=ConfigMeta):
         raise OSError("Could not stream the Discord attachment after 5 attempts") from last_error
 
     @staticmethod
-    async def download_with_cdn(
+    async def download(
             message_reference: str,
-            cdn_url: str | None,
             expected_size: int | None = None,
             *,
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
-    ) -> tuple[bytes, str | None]:
-        """Try a cached CDN URL first, then refresh it through the Discord message API."""
+    ) -> bytes:
+        """Resolve the current Discord attachment URL for this request only."""
 
         while not Discord.ready:
             await sleep(0.1)
 
         timeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
-
-        # A previously cached CDN URL is the fast path. It avoids Discord API calls
-        # entirely while the attachment URL remains valid.
-        if cdn_url:
-            try:
-                return await Discord._download_cdn_attachment(
-                    cdn_url,
-                    timeout,
-                    expected_size,
-                    on_request_started=on_request_started,
-                    on_bytes_received=on_bytes_received,
-                )
-            except (ClientPayloadError, ClientConnectionError, TimeoutError, OSError) as error:
-                write_log(
-                    "WARNING",
-                    Discord,
-                    "CDN CACHE",
-                    "",
-                    f"Cached CDN URL failed for message {message_reference}; refreshing from Discord: "
-                    f"{sanitize_sensitive_urls(str(error))[:250]}",
-                )
-
         last_error: Exception | None = None
         for attempt in range(1, 6):
             try:
@@ -586,9 +557,9 @@ class Discord(Storage, metaclass=ConfigMeta):
                 if not message.attachments:
                     raise OSError(f"No attachment found in Discord message {message_reference}")
 
-                refreshed_url = message.attachments[0].url
-                return await Discord._download_cdn_attachment(
-                    refreshed_url,
+                attachment_url = str(message.attachments[0].url)
+                return await Discord._download_attachment(
+                    attachment_url,
                     timeout,
                     expected_size,
                     on_request_started=on_request_started,
@@ -603,9 +574,9 @@ class Discord(Storage, metaclass=ConfigMeta):
                 write_log(
                     "WARNING",
                     Discord,
-                    "STREAM",
+                    "DOWNLOAD",
                     "",
-                    f"Discord message/CDN read failed for message {message_reference} "
+                    f"Discord message/attachment read failed for {message_reference} "
                     f"(attempt {attempt}/5): {sanitize_sensitive_urls(str(error))[:250]}",
                 )
                 await sleep(min(2 ** (attempt - 1), 8))
@@ -613,13 +584,6 @@ class Discord(Storage, metaclass=ConfigMeta):
         raise OSError(
             f"Could not retrieve Discord attachment for message {message_reference} after 5 attempts"
         ) from last_error
-
-    @staticmethod
-    async def download(flink: str) -> bytes:
-        """Compatibility wrapper for callers that only need the attachment bytes."""
-
-        data, _ = await Discord.download_with_cdn(flink, None)
-        return data
 
     @staticmethod
     @app.event
