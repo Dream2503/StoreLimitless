@@ -2,7 +2,7 @@
 
 > **Purpose:** Give every coding agent a reliable starting point for understanding, changing, testing, and documenting StoreLimitless.
 >
-> **Last reviewed:** 2026-12-07 against the repository's `main` branch.
+> **Last reviewed:** 2026-12-08 against the repository's `main` branch.
 >
 > These instructions apply to the whole repository. Read this file before making changes. Then inspect the current source code and the relevant parts of `README.md`; this file is a map and a set of rules, not a substitute for investigating the implementation.
 
@@ -18,7 +18,7 @@
 8. **Report validation honestly.** State exactly which checks were run and their results. Never say a build or test passed if it was not run. Explain environmental blockers such as missing local credentials or unavailable external services.
 9. **Do not deploy or publish accidentally.** Some build modes deploy to Vercel and publish GitHub release assets. Do not run deployment or release-publishing workflows unless the user requested that outcome.
 10. **Do not expose secrets.** Never print credentials, tokens, signed URLs, private configuration, or secret-bearing generated files in logs, responses, tests, commits, or documentation.
-11. **Branch and write authorization.** When the user explicitly authorizes repository edits, use only the `main` branch. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. Do not commit or push unless the user explicitly requests a commit/push or clearly directs that the requested implementation be applied on `main`. Before editing and again before committing/pushing, verify that the target is `main`. Never force-push. If direct writes to `main` are blocked by repository permissions or branch protection, stop and report the blocker; do not work around it with another branch or a pull request.
+11. **Branch and write authorization.** This user has explicitly requested that repository changes be committed and pushed directly to `main` by default. Treat a request to implement or fix code as authorization to commit and push the requested changes to `main` without asking again. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. If the user explicitly says not to commit or push for a particular task, leave the changes uncommitted. Before editing and again before committing/pushing, verify that the target is `main`. Never force-push. If direct writes to `main` are blocked by repository permissions or branch protection, stop and report the blocker; do not work around it with another branch or a pull request.
 
 ## 1A. Strict implementation constraints
 
@@ -42,7 +42,7 @@ These constraints are mandatory for all implementation work. They supplement the
 16. Never weaken authentication, session validation, authorization, ownership checks, or private-link protections.
 17. Scope every user-specific cache read, write, invalidation, and migration to the authenticated account. Never expose one account's cached data to another.
 18. Do not deploy, publish releases, or apply destructive/production database migrations without explicit authorization. Local/disposable validation must be isolated from production.
-19. Do not commit or push changes unless the user explicitly authorizes it. A request to use `main` authorizes that branch only when it clearly asks for the implementation to be applied there; otherwise ask before committing.
+19. This user has authorized direct commits and pushes to `main` by default for repository implementation requests. Do not ask for separate commit permission; honor an explicit request to leave changes uncommitted if one is given.
 20. Remove actual dead Redis-related code, dependencies, configuration, scripts, and references. Distinguish incidental words such as “rediscover” or “redistribute” and Cloudflare migration metadata from Redis implementation; do not damage unrelated code or licenses.
 
 When an existing implementation appears to conflict with one of these constraints, inspect the complete feature path and relevant persisted-data/API contracts first. Choose the smallest safe change that preserves the confirmed architecture and functionality. Do not guess, perform broad rewrites, or silently migrate production data.
@@ -75,7 +75,7 @@ For every non-trivial task, use this workflow:
 2. Run the most relevant tests, lint checks, type checks, syntax checks, and/or builds that are practical.
 3. Check that no secrets, generated files, caches, local configuration, build outputs, or unrelated edits were included.
 4. Update this `AGENTS.md` in the same task as required by **Section 10**.
-5. Verify the branch is still `main`, commit the intended changes on `main`, and push directly to `origin main` when the user has requested a push. Never create another branch or force-push. If pushing is blocked, stop and report it rather than changing the workflow.
+5. Verify the branch is still `main`, commit the intended changes on `main`, and push directly to `origin main` by default for this user. Do not ask for separate commit/push permission. Never create another branch or force-push. If pushing is blocked, stop and report it rather than changing the workflow.
 6. Summarize the implementation, relevant files, validation performed, and anything not verified.
 
 ## 3. Product and architecture overview
@@ -323,6 +323,7 @@ Required maintenance procedure:
 - **2026-12-07:** Dashboard bootstrap now returns Home plus its immediate active children instead of serializing every active descendant. Nested listings hydrate lazily by path while retaining the existing directory IDs, file `directory_id` foreign keys, and `/home/...` routes. IndexedDB records track whether each directory's own listing is loaded; parent-provided child counts remain available for skeletons, and deep links fetch only their required ancestor chain. Global search uses `/auth/search`; storage analysis loads the complete tree only when opened. A normal browser reload automatically performs the soft refresh and rebuilds the complete tree from PostgreSQL; no manual refresh buttons are exposed.
 
 
+- **2026-12-08:** Added PostgreSQL-maintained account-wide favorite file/folder counters to `users`. Login seeds an account-scoped sessionStorage snapshot for the Favorites skeleton; `/auth/tree` returns current counters and all active favorite records separately from its intentionally shallow Home listing. PostgreSQL triggers maintain counts across favorite-tag changes, trash/restore, inserts, and permanent deletion. This user expects code changes to be committed and pushed directly to `main` by default without another confirmation.
 - **2026-12-08:** Removed the manual soft-refresh and hard-refresh controls from the dashboard menu and compact Android header. A normal browser page load/reload now hydrates the account-scoped IndexedDB snapshot, then automatically runs the soft-refresh path against `/auth/tree?refresh=true`. The previous listing remains available until PostgreSQL returns successfully; sessionStorage counts continue to supply the loading skeleton. Android's existing pull-to-refresh continues to use the same soft-refresh behavior.
 
 
