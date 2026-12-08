@@ -32,7 +32,7 @@ function DocumentPage({index=0}) {
 function SlideSkeleton({index=0}) {
     return <div
         className="relative mx-auto w-full overflow-hidden rounded-[2px] border border-[#d8dedb] bg-[#f8faf9] shadow-[0_8px_28px_rgba(0,0,0,0.25)]"
-        style={{aspectRatio:"16 / 9"}}
+        style={{width:"100%",height:"100%"}}
         aria-hidden="true"
     >
         <div className="absolute inset-[8%] flex flex-col">
