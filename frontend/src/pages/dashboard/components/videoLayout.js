@@ -1,3 +1,10 @@
+export function getVideoAspectRatio(description) {
+    const match = /(?:^|[^\d])(\d{2,5})\s*[×x]\s*(\d{2,5})\s*px\b/i.exec(String(description ?? ""));
+    if (!match) return null;
+    const width = Number(match[1]), height = Number(match[2]);
+    return width > 0 && height > 0 ? width / height : null;
+}
+
 /** Fit the video to the available area; controls overlay the fitted picture. */
 export const DEFAULT_VIDEO_ASPECT = 16 / 9;
 export function validVideoAspect(value) {
