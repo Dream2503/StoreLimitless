@@ -505,7 +505,6 @@ class RemoteMetadataReader(io.RawIOBase):
         self.file, self.loop, self.budget = file, loop, budget
         self.position = self.received = 0
         self.cache = OrderedDict()
-        self.urls = {}
         self.stopped = False
         self.last_read_error = None
 
@@ -526,19 +525,17 @@ class RemoteMetadataReader(io.RawIOBase):
             part, offset = divmod(start, Discord.MAX_SIZE)
             length = min(Discord.MAX_SIZE,self.file.size-part*Discord.MAX_SIZE)
             count = min(end-start,length-offset)
-            reference, url = self.file.links[part]
-            refreshed = []
+            reference = self.file.links[part]
             def account(_offset, size):
                 self.received += size
                 if self.received > self.budget:
                     raise OSError("Metadata network budget exceeded")
             from contextlib import aclosing
-            async with aclosing(Discord.stream_download_with_cdn(reference,self.urls.get(part,url),length,
-                    offset,offset+count-1,refreshed_url=refreshed,on_bytes_received=account)) as iterator:
+            async with aclosing(Discord.stream_download(
+                    reference, length, offset, offset + count - 1,
+                    on_bytes_received=account)) as iterator:
                 async for chunk in iterator:
                     result.extend(chunk)
-            if refreshed:
-                self.urls[part] = refreshed[0]
             start += count
         return bytes(result)
 
