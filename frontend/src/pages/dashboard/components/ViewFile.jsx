@@ -243,10 +243,15 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             .then(data => {
                 if (cancelled || !data || token !== getToken()) return;
                 setLibraryActivity(data);
+                let savedResumeState = data.resume_state;
+                if (typeof savedResumeState === "string") {
+                    try { savedResumeState = JSON.parse(savedResumeState); } catch { savedResumeState = null; }
+                }
+                if (!savedResumeState || typeof savedResumeState !== "object" || Array.isArray(savedResumeState)) savedResumeState = null;
                 setResumeLookup({
                     fileId,
-                    position: Number(data.position_seconds) || 0,
-                    resumeState: data.resume_state && typeof data.resume_state === "object" ? data.resume_state : null,
+                    position: Number(data.position_seconds ?? savedResumeState?.position_seconds) || 0,
+                    resumeState: savedResumeState,
                     available: true,
                 });
             })
@@ -918,7 +923,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                                 file={{name, description}}
                                 streamUrl={source.streamUrl}
                                 heightClass="h-full"
-                                active={active}
+                                active={active && (Boolean(publicToken) || resumeLookup?.fileId === fileId)}
                                 onFullscreenChange={handleVideoFullscreenChange}
                                 activityFileId={!publicToken && resumeLookup?.available ? fileId : null}
                                 resumeAt={publicToken ? 0 : resumeLookup?.position || 0}
