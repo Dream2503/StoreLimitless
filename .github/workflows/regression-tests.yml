@@ -21,9 +21,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile backend and core Python sources
-        run: python -m compileall -q backend core
+        run: python -m compileall -q backend core scripts/tools
       - name: Run process-memory tests
-        run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression tests.test_database_retry
+        run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression tests.test_database_retry tests.test_video_dimensions
 
   frontend-lint:
     name: Frontend lint
