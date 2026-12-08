@@ -89,14 +89,15 @@ def _resume_number(state: dict[str, Any], key: str, minimum: float, maximum: flo
 
 
 def _normalize_resume_state(raw: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Validate the small, type-specific position saved by a file preview."""
-
+    """Validate compact, type-specific resume data without accepting arbitrary client storage."""
     if raw is None:
         return None
-    if not isinstance(raw, dict) or len(raw) > 10:
+    if not isinstance(raw, dict) or len(raw) > 12:
         raise HTTPException(422, "Invalid file resume state")
     kind = raw.get("kind")
     allowed = {
+        "video": {"kind", "position_seconds", "duration_seconds", "audio_index", "subtitle_index", "subtitle_enabled"},
+        "audio": {"kind", "position_seconds", "duration_seconds"},
         "pdf": {"kind", "page", "page_count", "offset", "zoom", "fit_width"},
         "office": {"kind", "unit", "slide", "slide_count", "offset", "zoom", "scroll_ratio"},
         "text": {"kind", "line", "line_count", "scroll_left_ratio"},
@@ -106,8 +107,24 @@ def _normalize_resume_state(raw: dict[str, Any] | None) -> dict[str, Any] | None
     if not isinstance(kind, str) or kind not in allowed or set(raw) - allowed[kind]:
         raise HTTPException(422, "Unsupported file resume state")
     state: dict[str, Any] = {"kind": kind}
-
-    if kind == "pdf":
+    if kind in {"video", "audio"}:
+        if "position_seconds" in raw:
+            state["position_seconds"] = _resume_number(raw, "position_seconds", 0, 315360000)
+        if "duration_seconds" in raw:
+            state["duration_seconds"] = _resume_number(raw, "duration_seconds", 0, 315360000)
+        if ("position_seconds" in state) != ("duration_seconds" in state):
+            raise HTTPException(422, "Position and duration must be provided together")
+        if "position_seconds" in state and state["duration_seconds"] <= 0:
+            raise HTTPException(422, "Invalid playback duration")
+        if kind == "video":
+            for key in ("audio_index", "subtitle_index"):
+                if key in raw:
+                    state[key] = _resume_number(raw, key, 0, 10000, integer=True)
+            if "subtitle_enabled" in raw:
+                if not isinstance(raw["subtitle_enabled"], bool):
+                    raise HTTPException(422, "Invalid subtitle enabled state")
+                state["subtitle_enabled"] = raw["subtitle_enabled"]
+    elif kind == "pdf":
         state["page"] = _resume_number(raw, "page", 1, 100000, integer=True)
         state["offset"] = _resume_number(raw, "offset", 0, 1) if "offset" in raw else 0.0
         state["zoom"] = _resume_number(raw, "zoom", 0.25, 3) if "zoom" in raw else 1.0
@@ -140,9 +157,6 @@ def _normalize_resume_state(raw: dict[str, Any] | None) -> dict[str, Any] | None
         state["zoom"] = _resume_number(raw, "zoom", 0.25, 5)
         state["scroll_x"] = _resume_number(raw, "scroll_x", 0, 1) if "scroll_x" in raw else 0.0
         state["scroll_y"] = _resume_number(raw, "scroll_y", 0, 1) if "scroll_y" in raw else 0.0
-
-    # The database field is intentionally a tiny progress marker, not arbitrary
-    # client storage. Keep the serialized payload strictly bounded.
     if len(json.dumps(state, separators=(",", ":"), allow_nan=False)) > 1024:
         raise HTTPException(422, "File resume state is too large")
     return state
@@ -191,11 +205,11 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             duration = 0
     with POOL.connection() as connection:
         owned = connection.execute(
-            """SELECT f.id, COALESCE(f.tags, '[]'::jsonb) AS tags
+            """SELECT f.id, COALESCE(f.tags, '[]'::jsonb) AS tags, COALESCE(f.resume_state, '{}'::jsonb) AS resume_state
                FROM public.files f JOIN public.directories d ON d.id = f.directory_id
                WHERE f.id = %s AND f.username = %s AND d.username = f.username
                  AND f.deleted_at IS NULL AND d.deleted_at IS NULL
-                 AND f.name NOT IN ('.clipboard.json', '.__folder__') FOR SHARE OF f""",
+                 AND f.name NOT IN ('.clipboard.json', '.__folder__') FOR UPDATE OF f""",
             (fid, username),
         ).fetchone()
         if owned is None:
@@ -240,19 +254,38 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
                     (username, fid),
                 )
             else:
-                playback_state = {
-                    "kind": payload.media_kind or "video",
+                existing_state = owned["resume_state"] or {}
+                if isinstance(existing_state, str):
+                    try:
+                        existing_state = json.loads(existing_state)
+                    except (TypeError, ValueError):
+                        existing_state = {}
+                playback_state = dict(existing_state) if isinstance(existing_state, dict) else {}
+                playback_state.update({
+                    "kind": payload.media_kind or playback_state.get("kind") or "video",
                     "position_seconds": position,
                     "duration_seconds": duration,
-                }
+                })
+                normalized = _normalize_resume_state(playback_state)
                 connection.execute(
                     "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
-                    (json.dumps(playback_state, separators=(",", ":"), allow_nan=False), username, fid),
+                    (json.dumps(normalized, separators=(",", ":"), allow_nan=False), username, fid),
                 )
         if resume_state is not None:
+            existing_state = owned["resume_state"] or {}
+            if isinstance(existing_state, str):
+                try:
+                    existing_state = json.loads(existing_state)
+                except (TypeError, ValueError):
+                    existing_state = {}
+            if isinstance(existing_state, dict) and existing_state.get("kind") == resume_state.get("kind"):
+                merged_state = {**existing_state, **resume_state}
+            else:
+                merged_state = resume_state
+            normalized = _normalize_resume_state(merged_state)
             connection.execute(
                 "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
-                (json.dumps(resume_state, separators=(",", ":"), allow_nan=False), username, fid),
+                (json.dumps(normalized, separators=(",", ":"), allow_nan=False), username, fid),
             )
         result = connection.execute("SELECT " + _COLUMNS + _FROM + " AND f.id = %s", (username, fid)).fetchone()
         connection.commit()
