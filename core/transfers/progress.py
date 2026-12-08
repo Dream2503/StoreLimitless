@@ -170,8 +170,8 @@ async def upload_growing_file(
     if chunk_size <= 0:
         raise ValueError(f"{storage.__name__}.MAX_SIZE must be greater than zero")
 
-    upload_tasks: set[Task[tuple[int, int, str, str | None]]] = set()
-    results: dict[int, tuple[str, str | None]] = {}
+    upload_tasks: set[Task[tuple[int, int, str]]] = set()
+    results: dict[int, str] = {}
     download_rate = TransferRateTracker()
     upload_rate = TransferRateTracker()
     part: int = start_part
@@ -198,8 +198,8 @@ async def upload_growing_file(
 
         progress.download_transfer = min(received, progress.download_total) if progress.download_total > 0 else received
 
-    async def upload_part(index: int, size: int) -> tuple[int, int, str, str | None]:
-        """Read one chunk and retain its Discord message reference and CDN URL."""
+    async def upload_part(index: int, size: int) -> tuple[int, int, str]:
+        """Read one chunk and retain only its durable Discord message reference."""
 
         while True:
             async with chunk_payload_slot(storage):
@@ -212,18 +212,12 @@ async def upload_growing_file(
 
                 try:
                     upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
-                    if not isinstance(upload_result, tuple) or len(upload_result) != 2:
+                    if not isinstance(upload_result, str) or not upload_result:
                         raise RuntimeError(
-                            f"{storage.NAME} must return both a message reference and CDN URL for uploaded parts"
-                        )
-                    message_id, cdn_url = upload_result
-                    if not message_id or not cdn_url:
-                        raise RuntimeError(
-                            f"{storage.NAME} returned an incomplete message/CDN pair "
+                            f"{storage.NAME} must return a non-empty Discord message reference "
                             f"for {file.name}.part{index:03d}"
                         )
-                    message_id = str(message_id)
-                    cdn_url = str(cdn_url)
+                    message_reference = upload_result
 
                     if total_size:
                         total_parts: int = (total_size + chunk_size - 1) // chunk_size
@@ -232,7 +226,7 @@ async def upload_growing_file(
                     else:
                         write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
 
-                    return index, size, message_id, cdn_url
+                    return index, size, message_reference
 
                 except OSError as error:
                     # A cancelled child job raises from pause_check(), ending this retry
@@ -258,10 +252,10 @@ async def upload_growing_file(
         failure: BaseException | None = None
         for task in done:
             try:
-                index, size, message_id, cdn_url = task.result()
+                index, size, message_reference = task.result()
                 if index in results:
                     raise RuntimeError(f"Duplicate acknowledged upload part {index}")
-                results[index] = (message_id, cdn_url)
+                results[index] = message_reference
                 # Only the owner event loop counts each successful response once.
                 # Discord.py may rewind and re-read the same HTTP body on retries.
                 progress.transfer += size
@@ -418,9 +412,8 @@ async def upload_growing_file(
         progress.message = "Finalizing upload"
         yield progress
         file.size = size
-        # Keep each Discord message reference beside the CDN URL returned by
-        # that same upload response. Sort by original chunk index, not completion
-        # order, so parallel uploads still reconstruct the file correctly.
+        # Sort durable Discord message references by original chunk index,
+        # not completion order, so parallel uploads reconstruct the file correctly.
         file.links = [results[index] for index in sorted(results)]
         # Inspect the completed local source before callers delete their staging file.
         from core.file_metadata import describe_local
@@ -428,7 +421,7 @@ async def upload_growing_file(
         file.metadata_checked = True
 
     finally:
-        pending_tasks: list[Task[tuple[int, int, str, str | None]]] = list(upload_tasks)
+        pending_tasks: list[Task[tuple[int, int, str]]] = list(upload_tasks)
 
         for task in pending_tasks:
             task.cancel()
