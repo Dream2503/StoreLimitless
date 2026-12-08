@@ -388,7 +388,7 @@ class File(StoreLimitlessModel):
                             VALUES (%s, %s)
                             ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                             """,
-                            (self.id, Jsonb(self.links)),
+                            (self.id, self.links),
                         )
                         total_parts = len(self.links)
                     else:
