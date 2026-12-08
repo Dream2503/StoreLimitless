@@ -69,7 +69,12 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
     const resumeRestoringRef = useRef(false);
     // Textarea selection offsets use LF-normalized text, including Windows
     // files. Normalization here is display-only; saving still uses the draft.
-    const text = useMemo(() => value.replace(/\r\n?/g, "\n"), [value]);
+    const text = useMemo(() => {
+        const normalized = value.replace(/\r\n?/g, "\n");
+        // A final newline terminates the last content line; it is not an
+        // additional empty line in the read-only preview gutter.
+        return readOnly && normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+    }, [readOnly, value]);
     const starts = useMemo(() => sourceLineStarts(text), [text]);
     const [viewport, setViewport] = useState({top: 0, left: 0, height: 0, width: 0});
     const [caret, setCaret] = useState(0);
