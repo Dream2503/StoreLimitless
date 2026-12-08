@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from threading import Thread
 from time import monotonic
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 
@@ -57,6 +57,7 @@ def fetch_video_rows(pool, limit: int) -> list[dict[str, Any]]:
         JOIN public.file_links AS fl ON fl.file_id = f.id
         WHERE (
             lower(COALESCE(f.type, '')) LIKE 'video/%%'
+            OR right(lower(f.name), 3) = ANY(%s)
             OR right(lower(f.name), 4) = ANY(%s)
             OR right(lower(f.name), 5) = ANY(%s)
             OR right(lower(f.name), 6) = ANY(%s)
@@ -64,11 +65,11 @@ def fetch_video_rows(pool, limit: int) -> list[dict[str, Any]]:
         AND jsonb_array_length(fl.links) > 0
         ORDER BY f.id;
     """
+    three = [suffix for suffix in suffixes if len(suffix) == 3]
     four = [suffix for suffix in suffixes if len(suffix) == 4]
     five = [suffix for suffix in suffixes if len(suffix) == 5]
-    six = [suffix for suffix in suffixes if len(suffix) == 6]
     with pool.connection() as connection:
-        rows = connection.execute(query, (four, five, six)).fetchall()
+        rows = connection.execute(query, (three, four, five)).fetchall()
     return list(rows[:limit] if limit > 0 else rows)
 
 
