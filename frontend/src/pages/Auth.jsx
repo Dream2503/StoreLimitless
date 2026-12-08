@@ -2,7 +2,7 @@ import {useEffect, useState} from "react";
 import {Link, useNavigate} from "react-router-dom";
 import {API_URL} from "../api.js";
 import {AUTH_SESSION_START_EVENT, setAuthToken} from "./dashboard/utils.js";
-import {saveHomeDirectoryCounts} from "./dashboard/directoryCache.js";
+import {saveFavoriteCounts, saveHomeDirectoryCounts} from "./dashboard/directoryCache.js";
 import {ThemeToggle} from "../ThemeContext.jsx";
 
 /**
@@ -76,6 +76,7 @@ export default function Auth({initialMode = "login"}) {
                 // Seed Home's first skeleton from the counters already returned
                 // by login, before the dashboard's first directory fetch finishes.
                 saveHomeDirectoryCounts(loginData.access_token, profileData);
+                saveFavoriteCounts(loginData.access_token, profileData);
                 window.dispatchEvent(new Event(AUTH_SESSION_START_EVENT));
                 navigate("/home");
             } else {
