@@ -152,11 +152,10 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     } = useDashboardData(currentFolder, navigate);
 
     const handleStorageClick = useCallback(() => {
+        // The complete account tree is already loaded at login. Opening the
+        // analyzer must reuse that data rather than trigger another database read.
         setShowStorageAnalyzer(true);
-        // Storage analysis needs account-wide data, so load it on demand rather
-        // than recursively prefetching every directory during dashboard login.
-        void fetchFiles(true);
-    }, [fetchFiles]);
+    }, []);
 
     // Small dashboard-only mutations are optimistic. The current tree stays on
     // screen while the API write runs; only a failed write restores the old value.
