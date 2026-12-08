@@ -864,7 +864,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         <main onClick={isAndroidNonVideo ? (event) => {
             if (event.target.closest("button,a,input,select,textarea,[role=\"button\"],[data-no-header-toggle]")) return;
             setAndroidHeaderVisible((visible) => !visible);
-        } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
+        } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : kind === "video" ? "flex min-h-0 flex-1 items-center justify-center overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
             {fileId && !publicToken && privateFilePending ? (
                 kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
