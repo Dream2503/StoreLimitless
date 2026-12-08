@@ -2,21 +2,17 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 import {
-    deleteDirectoryTreeCache,
-    readDirectoryTreeCache,
     readSessionDirectoryCounts,
     readSessionDirectoryId,
-    writeDirectoryTreeCache,
     writeSessionDirectoryCounts,
     writeSessionDirectoryCountsFromRecords,
 } from "../directoryCache.js";
 
 const HOME_PATH = "/home";
 
-// The durable directory snapshot lives in IndexedDB; React state remains the
-// active in-memory view for fast client-side navigation.
-export function clearDashboardTreeCache(token) {
-    return token ? deleteDirectoryTreeCache(token) : Promise.resolve(false);
+// File and folder listings are never cached locally. PostgreSQL is authoritative.
+export function clearDashboardTreeCache() {
+    return Promise.resolve(false);
 }
 
 function normalizeDirectoryPath(value) {
@@ -91,7 +87,6 @@ export default function useDashboardData(currentFolder, navigate) {
     const navigateRef = useRef(navigate);
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
-    const cacheAccountRef = useRef(null);
     const loadedDirectoryPathsRef = useRef(new Set());
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
@@ -120,8 +115,7 @@ export default function useDashboardData(currentFolder, navigate) {
     /** Load exactly one directory's direct children for lazy navigation. */
     const fetchDirectory = useCallback(async (directoryPath, token, {refreshFromPostgres = false} = {}) => {
         const path = normalizeDirectoryPath(directoryPath);
-        const refreshQuery = refreshFromPostgres ? "&refresh=true" : "";
-        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}${refreshQuery}`, token,);
+        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}&refresh=true`, token);
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
         return {path, directoryRecords, fileRecords};
     }, []);
@@ -161,10 +155,7 @@ export default function useDashboardData(currentFolder, navigate) {
                 // A soft refresh rebuilds metadata from PostgreSQL while retaining
                 // the last React listing and IndexedDB snapshot until the replacement
                 // succeeds, so a failed refresh cannot destroy the usable local copy.
-                const treeUrl = refreshFromPostgres
-                    ? `${API_URL}/auth/tree?refresh=true`
-                    : `${API_URL}/auth/tree`;
-                const treeData = await getJSON(treeUrl, token);
+                const treeData = await getJSON(`${API_URL}/auth/tree?refresh=true`, token);
                 if (getToken() !== token) return;
                 const directoryData = treeData?.directories ?? treeData?.folders;
                 const fileData = treeData?.files;
@@ -215,19 +206,13 @@ export default function useDashboardData(currentFolder, navigate) {
                     .filter((folder) => folder && typeof folder.path === "string")
                     .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path)}));
 
-                // Ordinary bootstrap returns Home and its immediate children only.
-                // Preserve previously cached nested listings, but replace Home and
-                // all trash records with the latest server response. Explicit
-                // refresh returns the complete PostgreSQL tree and replaces it all.
-                let nextFiles = allFiles;
-                let nextFolders = allDirectories;
-                let nextMetadata = normalizedMetadata;
-                let nextLoadedPaths;
-                if (refreshFromPostgres) {
-                    nextLoadedPaths = new Set(normalizedMetadata.map((directory) => normalizeDirectoryPath(directory.path)));
-                } else {
-                    const cachedSnapshot = await readDirectoryTreeCache(token);
-                    if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
+                // Replace the complete React listing with the latest PostgreSQL result.
+                const nextFiles = allFiles;
+                const nextFolders = allDirectories;
+                const nextMetadata = normalizedMetadata;
+                const nextLoadedPaths = new Set(normalizedMetadata.map((directory) => normalizeDirectoryPath(directory.path)));
+
+                if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                     const cachedFiles = Array.isArray(cachedSnapshot?.files) ? cachedSnapshot.files : [];
                     const cachedFolders = Array.isArray(cachedSnapshot?.folders) ? cachedSnapshot.folders : [];
                     const cachedMetadata = Array.isArray(cachedSnapshot?.directoryMetadata) ? cachedSnapshot.directoryMetadata : [];
@@ -274,7 +259,6 @@ export default function useDashboardData(currentFolder, navigate) {
                     fetchedAt,
                 });
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
-                cacheAccountRef.current = token;
                 loadedDirectoryPathsRef.current = nextLoadedPaths;
                 setLoadedDirectoryPaths(nextLoadedPaths);
                 setLastSuccessfulFetchAt(fetchedAt);
@@ -413,12 +397,6 @@ export default function useDashboardData(currentFolder, navigate) {
 
         (async () => {
             try {
-                if (loadedDirectoryPathsRef.current.has(path)) {
-                    setLoadedFolder(currentFolder || "");
-                    setLoadingFiles(false);
-                    return;
-                }
-
                 setLoadingFiles(true);
                 const ancestors = [];
                 let ancestor = parentDirectoryPath(path);
@@ -454,13 +432,10 @@ export default function useDashboardData(currentFolder, navigate) {
         return () => { cancelled = true; };
     }, [currentFolder, treeLoaded, refreshDirectory]);
 
-    // Hydrate the account-scoped IndexedDB snapshot before making a network
-    // request. Cached content is available immediately; the dashboard then runs
-    // the same PostgreSQL-backed soft refresh used by a normal browser reload.
+    // Every dashboard mount starts with an empty listing and fetches the complete
+    // current tree from PostgreSQL. IndexedDB is deliberately not consulted.
     useEffect(() => {
-        let cancelled = false;
         const token = activeToken;
-        cacheAccountRef.current = null;
         setFiles([]);
         setFolderRecords([]);
         setDirectoryMetadata([]);
@@ -471,58 +446,15 @@ export default function useDashboardData(currentFolder, navigate) {
         setTreeLoaded(false);
         setLoadingFiles(Boolean(token));
         setLoadedFolder(null);
-
-        if (!token) {
-            void fetchFiles();
-            return () => { cancelled = true; };
-        }
-
-        readDirectoryTreeCache(token).then((snapshot) => {
-            if (cancelled || getToken() !== token) return;
-            if (snapshot && Array.isArray(snapshot.files) && Array.isArray(snapshot.folders)) {
-                cacheAccountRef.current = token;
-                setFiles(snapshot.files);
-                setFolderRecords(snapshot.folders);
-                setDirectoryMetadata(Array.isArray(snapshot.directoryMetadata) ? snapshot.directoryMetadata : []);
-                const cachedLoadedPaths = new Set(snapshot.loadedDirectoryPaths || []);
-                loadedDirectoryPathsRef.current = cachedLoadedPaths;
-                setLoadedDirectoryPaths(cachedLoadedPaths);
-                setStorageUsed(snapshot.storageUsed ?? null);
-                setLastSuccessfulFetchAt(snapshot.fetchedAt ?? null);
-                setTreeLoaded(true);
-                if (cachedLoadedPaths.has(normalizeDirectoryPath(currentFolderRef.current || HOME_PATH))) {
-                    setLoadedFolder(currentFolderRef.current || "");
-                }
-                setLoadingFiles(false);
-            }
-            // Every dashboard page load, including a normal browser reload, performs
-            // the soft-refresh path after cache hydration. Cached content remains
-            // available while PostgreSQL supplies the fresh directory tree.
-            void fetchFiles(true, {background: Boolean(snapshot)});
-        }).catch((error) => {
-            if (cancelled || getToken() !== token) return;
-            console.warn("Could not hydrate the local directory cache:", error);
-            void fetchFiles(true);
-        });
-
-        return () => { cancelled = true; };
+        void fetchFiles(true);
     }, [fetchFiles, activeToken]);
 
-    // Persist the latest successful tree and all known immediate-child counts.
-    // This effect also captures optimistic React updates after local mutations.
+    // Keep only lightweight skeleton counts in sessionStorage. File/folder
+    // records themselves are never persisted as a local cache.
     useEffect(() => {
         const token = getToken();
-        if (!treeLoaded || !token || cacheAccountRef.current !== token) return;
-        writeSessionDirectoryCountsFromRecords(token, directoryMetadata);
-        void writeDirectoryTreeCache(token, {
-            files,
-            folders: folderRecords,
-            directoryMetadata,
-            loadedDirectoryPaths: [...loadedDirectoryPaths],
-            storageUsed,
-            fetchedAt: lastSuccessfulFetchAt,
-        });
-    }, [files, folderRecords, directoryMetadata, loadedDirectoryPaths, storageUsed, lastSuccessfulFetchAt, treeLoaded]);
+        if (treeLoaded && token) writeSessionDirectoryCountsFromRecords(token, directoryMetadata);
+    }, [directoryMetadata, treeLoaded]);
 
     // Derive each folder's apparent size from unique file records in that
     // subtree. The same file can be present in overlapping cached directory
