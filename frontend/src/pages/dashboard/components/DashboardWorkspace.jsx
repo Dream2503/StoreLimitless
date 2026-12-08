@@ -311,7 +311,7 @@ export default function DashboardWorkspace(props) {
                         {isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems && <section className="mt-10 border-t border-[#343434] pt-6">
                             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
                                 <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
-                                Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteSkeletonCounts.folder_count + favoriteSkeletonCounts.file_count}</span>
+                                Favorites
                             </h3>
                             {favoriteFolderSkeletons.length > 0 && <div className="mb-6">
                                 <h4 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h4>
@@ -731,7 +731,7 @@ export default function DashboardWorkspace(props) {
                         return <section className="mt-10 border-t border-[#343434] pt-6">
                             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
                                 <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
-                                Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteFolders.length + favoriteFiles.length}</span>
+                                Favorites
                             </h3>
                             {favoriteFolders.length > 0 && <div className="mb-6">
                                 <h4 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
