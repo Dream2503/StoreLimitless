@@ -90,7 +90,10 @@ async def backfill(args: argparse.Namespace) -> int:
     from backend.database.connection import POOL
     from core.discord_storage import Discord
     from core.file_metadata import DEFAULT_REMOTE_BUDGET, RemoteMetadataReader, duration_label, video_description
-    from core.metadata_probe import probe_remote_metadata
+    from core.metadata_probe import ffprobe_executable, probe_remote_metadata
+
+    if ffprobe_executable() is None:
+        raise RuntimeError("FFprobe is required for the video-dimension backfill but was not found.")
 
     bot_thread = Thread(target=Discord.main, name="storelimitless-discord-maintenance", daemon=True)
     bot_thread.start()
