@@ -172,50 +172,54 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     </div>;
 }
 
-export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true}) {
-    const displayedPageCount = storedPageCount(description);
-    const skeletonPageCount = Math.min(Math.max(displayedPageCount || 2, 2), 3);
+export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true, containerWidth = 0}) {
+    const displayedPageCount = Math.max(1, storedPageCount(description) || 2);
+    const skeletonPageCount = Math.min(displayedPageCount, 3);
     const firstPage = Math.max(1, Math.min(
         Math.max(1, displayedPageCount - skeletonPageCount + 1),
         Math.trunc(Number(pageNumber) || 1) - Math.floor(skeletonPageCount / 2),
     ));
+    const availableWidth = Math.max(0, Math.floor(containerWidth));
+    const pageWidth = availableWidth ? Math.max(availableWidth, Math.ceil(availableWidth * (fitToWidth ? 1 : zoom))) : 816;
+    const pageHeight = pageWidth * 11 / 8.5;
+    const pageGap = 24;
+    const documentHeight = displayedPageCount * (pageHeight + pageGap) - pageGap + 32;
     return (
-                <div className="mx-auto flex w-full max-w-[860px] flex-col items-center gap-6" aria-label={`Loading PDF preview at page ${pageNumber}`} aria-busy="true">
-                    {Array.from({length: skeletonPageCount}, (_, pageIndex) => (
-                        <div
-                            key={firstPage + pageIndex}
-                            data-pdf-skeleton-page={firstPage + pageIndex}
-                            className="relative w-full max-w-none shrink-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                            style={{aspectRatio: "8.5 / 11", width: fitToWidth ? "100%" : `${Math.round(816 * zoom)}px`}}
-                        >
-                            <div className="absolute inset-0 animate-pulse p-[8%]">
-                                <div className="mb-[7%] flex items-center justify-between">
-                                    <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
-                                    <div className="h-2 w-[12%] rounded-sm bg-[#e5e5e5]"/>
-                                </div>
-                                <div className="mb-[6%] h-5 w-[62%] rounded-sm bg-[#d8d8d8]"/>
-                                <div className="mb-[8%] space-y-2">
-                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[96%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[91%] rounded-sm bg-[#e2e2e2]"/>
-                                </div>
-                                <div className="mb-[7%] h-[18%] w-full rounded-sm border border-[#e6e6e6] bg-[#eeeeee]"/>
-                                <div className="space-y-2">
-                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[94%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[98%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[86%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[92%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[72%] rounded-sm bg-[#e2e2e2]"/>
-                                </div>
-                                <div className="absolute bottom-[5%] left-[8%] right-[8%] flex justify-between">
-                                    <div className="h-2 w-[18%] rounded-sm bg-[#e8e8e8]"/>
-                                    <div className="h-2 w-[8%] rounded-sm bg-[#e8e8e8]"/>
-                                </div>
-                            </div>
+        <div className="relative mx-auto" style={{width: pageWidth, height: documentHeight}}
+            aria-label={`Loading PDF preview at page ${pageNumber}`} aria-busy="true">
+            {Array.from({length: skeletonPageCount}, (_, pageIndex) => {
+                const number = firstPage + pageIndex;
+                return <div key={number} data-pdf-skeleton-page={number}
+                    className="absolute left-1/2 top-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+                    style={{width: pageWidth, height: pageHeight, transform: "translateX(-50%)", top: (number - 1) * (pageHeight + pageGap)}}>
+                    <div className="absolute inset-0 p-[8%]">
+                        <div className="mb-[7%] flex items-center justify-between">
+                            <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
+                            <div className="h-2 w-[12%] rounded-sm bg-[#e5e5e5]"/>
                         </div>
-                    ))}
-                </div>
+                        <div className="mb-[6%] h-5 w-[62%] rounded-sm bg-[#d8d8d8]"/>
+                        <div className="mb-[8%] space-y-2">
+                            <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[96%] rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[91%] rounded-sm bg-[#e2e2e2]"/>
+                        </div>
+                        <div className="mb-[7%] h-[18%] w-full rounded-sm border border-[#e6e6e6] bg-[#eeeeee]"/>
+                        <div className="space-y-2">
+                            <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[94%] rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[98%] rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[86%] rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[92%] rounded-sm bg-[#e2e2e2]"/>
+                            <div className="h-2 w-[72%] rounded-sm bg-[#e2e2e2]"/>
+                        </div>
+                        <div className="absolute bottom-[5%] left-[8%] right-[8%] flex justify-between">
+                            <div className="h-2 w-[18%] rounded-sm bg-[#e8e8e8]"/>
+                            <div className="h-2 w-[8%] rounded-sm bg-[#e8e8e8]"/>
+                        </div>
+                    </div>
+                </div>;
+            })}
+        </div>
     );
 }
 
@@ -275,9 +279,14 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         setLoadError("");
         setPageError("");
         setPageSizes([]);
-        setPageNumber(1);
-        setVisibleRange({first: 0, last: 5});
-        setPageInput("1");
+        const initialResume = resumeState?.kind === "pdf" ? resumeState : null;
+        const initialPage = Math.max(1, Math.trunc(Number(initialResume?.page) || 1));
+        setPageNumber(initialPage);
+        setVisibleRange({first: Math.max(0, initialPage - 3), last: initialPage + 3});
+        setPageInput(String(initialPage));
+        const initialFit = typeof initialResume?.fit_width === "boolean" ? initialResume.fit_width : true;
+        setFitToWidth(initialFit);
+        setZoom(initialFit ? 1 : Math.max(0.25, Math.min(3, Number(initialResume?.zoom) || 1)));
 
         if (!streamUrl) return () => controller.abort();
 
@@ -345,18 +354,9 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 console.debug("PDF cleanup:", error);
             });
         };
-    }, [streamUrl, recordPageSize]);
+    }, [streamUrl, recordPageSize, resumeState?.kind, resumeState?.page, resumeState?.zoom, resumeState?.fit_width]);
 
-    useEffect(() => {
-        if (!loading || resumeState?.kind !== "pdf") return;
-        const restoredPage = Math.max(1, Math.trunc(Number(resumeState.page) || 1));
-        const restoredFit = typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true;
-        const restoredZoom = restoredFit ? 1 : Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1));
-        setPageNumber(restoredPage);
-        setPageInput(String(restoredPage));
-        setFitToWidth(restoredFit);
-        setZoom(restoredZoom);
-    }, [loading, resumeState]);
+
 
     useEffect(() => {
         prefetch?.setPriority(pageNumber);
@@ -436,6 +436,19 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             updateCurrentPage();
         });
     }, [updateCurrentPage]);
+
+    useLayoutEffect(() => {
+        const container = containerRef.current;
+        if (!container || !loading || documentProxy || !containerWidth) return;
+        const count = Math.max(1, storedPageCount(description) || 2);
+        const pageWidth = Math.max(containerWidth, Math.ceil(containerWidth * (fitToWidth ? 1 : zoom)));
+        const pageHeight = pageWidth * 11 / 8.5;
+        const page = Math.max(1, Math.min(count, pageNumber));
+        const offset = Math.max(0, Math.min(1, Number(resumeState?.offset) || 0));
+        const paddingTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+        const markerOffset = Math.min(180, container.clientHeight * 0.35);
+        container.scrollTop = Math.max(0, paddingTop + (page - 1) * (pageHeight + 24) + offset * pageHeight - markerOffset);
+    }, [loading, documentProxy, containerWidth, fitToWidth, zoom, pageNumber, resumeState?.offset, description]);
 
     useLayoutEffect(() => {
         const container = containerRef.current;
@@ -716,7 +729,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth}/>}
+            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth}/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!loading && !loadError && documentProxy && layout && (
                 <div
