@@ -251,29 +251,48 @@ function deterministicNormalSample(index) {
 export function TextPreviewSkeleton({description}) {
     const describedLineCount = storedLineCount(description);
     const averageChars = storedAverageCharsPerLine(description);
-    const lineCount = Math.min(5000, Math.max(24, describedLineCount || 32));
+    // Match the real editor's logical line count. Do not pad short files to
+    // 24 placeholder rows: the loading view must represent the actual file.
+    const lineCount = Math.min(5000, describedLineCount || 32);
     const digits = Math.max(2, String(lineCount).length);
     const averageWidth = averageChars || 72;
     const deviation = Math.max(3, averageWidth * 0.2);
 
     return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]" aria-label="Loading text file preview" role="status">
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-auto" style={{fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace', fontSize: "14px", lineHeight: "24px"}}>
-            <div aria-hidden="true" className="sticky left-0 shrink-0 select-none border-r border-[#2e2e2e] bg-[#171717] px-3 py-4 text-right text-[#555]" style={{minWidth: (digits + 3) + "ch"}}>
-                {Array.from({length: lineCount}, (_, index) => <div key={index} className="h-6">{index + 1}</div>)}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#2e2e2e] bg-[#171717] px-4 py-2.5">
+            <div className="min-w-0 text-xs text-[#898989]">
+                <span>Plain text preview</span>
+                <span className="ml-3">Loading content…</span>
             </div>
-            <div className="min-w-0 flex-1 px-4 py-4">
+        </header>
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-auto bg-[#111111]" style={SOURCE_TYPOGRAPHY}>
+            <div aria-hidden="true"
+                 className="relative sticky left-0 shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] text-[#555]"
+                 style={{...SOURCE_TYPOGRAPHY, width: (digits + 3) + "ch"}}>
+                <div className="relative">
+                    {Array.from({length: lineCount}, (_, index) => (
+                        <div key={index}
+                             className="absolute inset-x-0 pr-3 text-right"
+                             style={{...SOURCE_TYPOGRAPHY, top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT, height: SOURCE_LINE_HEIGHT}}>
+                            {index + 1}
+                        </div>
+                    ))}
+                    <div style={{height: SOURCE_PADDING * 2 + lineCount * SOURCE_LINE_HEIGHT}}/>
+                </div>
+            </div>
+            <div className="relative min-w-0 flex-1" style={{padding: SOURCE_PADDING}}>
                 {Array.from({length: lineCount}, (_, index) => {
                     const width = Math.max(3, Math.round(averageWidth + deterministicNormalSample(index) * deviation));
-                    return <div key={index} className="flex h-6 items-center">
+                    return <div key={index} className="flex items-center" style={{height: SOURCE_LINE_HEIGHT}}>
                         <span className="sl-skeleton-shimmer block h-2.5 max-w-full rounded-sm" style={{width: width + "ch"}}/>
                     </div>;
                 })}
             </div>
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">
-            <span>{describedLineCount ? describedLineCount.toLocaleString() : "—"} {describedLineCount === 1 ? "line" : "lines"}{averageChars ? ` · ~${averageChars} chars/line` : ""}</span>
+            <span>{describedLineCount ? describedLineCount.toLocaleString() : "—"} {describedLineCount === 1 ? "line" : "lines"}</span>
             <span className="min-w-0 truncate">Plain text</span>
-            <span className="shrink-0">Loading…</span>
+            <span className="shrink-0">Ln 1, Col 1</span>
         </footer>
     </div>;
 }
