@@ -4,6 +4,8 @@ import {endAuthSession, getToken} from "../utils.js";
 import {
     readSessionDirectoryCounts,
     readSessionDirectoryId,
+    readSessionFavoriteCounts,
+    writeSessionFavoriteCounts,
     writeSessionDirectoryCounts,
     writeSessionDirectoryCountsFromRecords,
 } from "../directoryCache.js";
@@ -75,6 +77,11 @@ async function getJSON(url, token) {
 export default function useDashboardData(currentFolder, navigate) {
     const [files, setFiles] = useState([]);
     const [folderRecords, setFolderRecords] = useState([]);
+    const [favoriteFiles, setFavoriteFiles] = useState([]);
+    const [favoriteFolders, setFavoriteFolders] = useState([]);
+    const [favoriteSkeletonCounts, setFavoriteSkeletonCounts] = useState(() =>
+        readSessionFavoriteCounts(getToken()) ?? {file_count: 0, folder_count: 0, known: false}
+    );
     const [directoryMetadata, setDirectoryMetadata] = useState([]);
     const [loadedDirectoryPaths, setLoadedDirectoryPaths] = useState(() => new Set());
     const [storageUsed, setStorageUsed] = useState(null);
@@ -201,6 +208,38 @@ export default function useDashboardData(currentFolder, navigate) {
                         };
                     });
 
+                const favoriteDirectoryData = Array.isArray(treeData?.favorite_directories)
+                    ? treeData.favorite_directories
+                    : allDirectories.filter(folder => Boolean(folder.favorite) && !folder.is_deleted);
+                const nextFavoriteFolders = favoriteDirectoryData
+                    .filter(folder => folder && typeof folder.path === "string" && folder.favorite && !folder.is_deleted)
+                    .map(folder => ({...folder, path: normalizeDirectoryPath(folder.path), is_deleted: false}));
+
+                const favoriteFileData = Array.isArray(treeData?.favorite_files)
+                    ? treeData.favorite_files
+                    : allFiles.filter(file => Boolean(file.favorite) && !file.is_deleted);
+                const nextFavoriteFiles = favoriteFileData
+                    .filter(file => file && file.favorite && !file.is_deleted
+                        && ![".clipboard.json", ".__folder__"].includes(file.name))
+                    .map(file => {
+                        const storedPath = directoryPathById.get(String(file.directory_id));
+                        return {
+                            ...file,
+                            directory: displayDirectoryPath(storedPath ?? file.directory ?? ""),
+                            is_deleted: false,
+                        };
+                    });
+
+                const rawFavoriteFileCount = Number(treeData?.favorite_file_count);
+                const rawFavoriteFolderCount = Number(treeData?.favorite_folder_count);
+                const nextFavoriteCounts = {
+                    file_count: Number.isSafeInteger(rawFavoriteFileCount) && rawFavoriteFileCount >= 0
+                        ? rawFavoriteFileCount : nextFavoriteFiles.length,
+                    folder_count: Number.isSafeInteger(rawFavoriteFolderCount) && rawFavoriteFolderCount >= 0
+                        ? rawFavoriteFolderCount : nextFavoriteFolders.length,
+                    known: true,
+                };
+
                 const storageTotal = Number(treeData?.storage_used_bytes);
                 const fetchedAt = Date.now();
                 if (requestVersion !== treeVersionRef.current) return;
@@ -226,6 +265,10 @@ export default function useDashboardData(currentFolder, navigate) {
                 writeSessionDirectoryCountsFromRecords(token, nextMetadata);
                 setFiles(nextFiles);
                 setFolderRecords(nextFolders);
+                setFavoriteFiles(nextFavoriteFiles);
+                setFavoriteFolders(nextFavoriteFolders);
+                setFavoriteSkeletonCounts(nextFavoriteCounts);
+                writeSessionFavoriteCounts(token, nextFavoriteCounts);
                 setDirectoryMetadata(nextMetadata);
                 if (Number.isFinite(storageTotal) && storageTotal >= 0) {
                     setStorageUsed(storageTotal);
@@ -349,6 +392,8 @@ export default function useDashboardData(currentFolder, navigate) {
         const token = activeToken;
         setFiles([]);
         setFolderRecords([]);
+        setFavoriteFiles([]);
+        setFavoriteFolders([]);
         setDirectoryMetadata([]);
         loadedDirectoryPathsRef.current = new Set();
         setLoadedDirectoryPaths(new Set());
@@ -423,6 +468,12 @@ export default function useDashboardData(currentFolder, navigate) {
     return {
         files,
         setFiles,
+        favoriteFiles,
+        setFavoriteFiles,
+        favoriteFolders,
+        setFavoriteFolders,
+        favoriteSkeletonCounts,
+        setFavoriteSkeletonCounts,
         folders,
         setFolders: setFolderRecords,
         storageUsed,
