@@ -118,7 +118,7 @@ def parse_duration(data):
 def parse_video_dimensions(data):
     """Return the first valid video stream's encoded pixel dimensions."""
     for item in data.get("streams", []):
-        if item.get("codec_type") != "video":
+        if item.get("codec_type") != "video" or item.get("disposition", {}).get("attached_pic"):
             continue
         try:
             width, height = int(item.get("width", 0)), int(item.get("height", 0))
