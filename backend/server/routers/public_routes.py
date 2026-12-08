@@ -541,7 +541,7 @@ async def public_stream_metrics(token: str, request: Request) -> JSONResponse:
         f"android_requests_before_first_frame={android_requests} "
         f"backend_remote_bytes_at_report={backend.get('remote_bytes', 0)} "
         f"backend_remote_unique_bytes_at_report={backend.get('remote_unique_bytes', 0)} "
-        f"backend_cdn_requests_at_report={backend.get('cdn_requests', 0)} "
+        f"backend_attachment_requests_at_report={backend.get('attachment_requests', 0)} "
         f"backend_cache_hits={backend.get('cache_hits', 0)} "
         f"backend_cache_misses={backend.get('cache_misses', 0)} "
         f"backend_delivered_bytes_at_report={backend.get('delivered_bytes', 0)}",
@@ -994,7 +994,7 @@ def _public_folder_zip_records_sync(
             """
             SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
                    f.deleted_at, f.username, f.public_slug,
-                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts
+                   COALESCE(cardinality(fl.links), 0) AS total_parts
             FROM public.files AS f
             LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
             WHERE f.username = %s
