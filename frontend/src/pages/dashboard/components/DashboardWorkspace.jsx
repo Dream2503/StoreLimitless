@@ -385,12 +385,18 @@ export default function DashboardWorkspace(props) {
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                     <div className="min-w-0 sm:min-w-[1100px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
-                                                <div key={`favorite-skeleton-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]" aria-hidden="true">
-                                                    {label || <span className="sr-only">Progress</span>}
-                                                    {index === 1 && <span className="material-symbols-outlined ml-1 align-middle text-[14px] text-[#3ecf8e]">arrow_upward</span>}
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                                <div key={`favorite-skeleton-heading-${index}`} aria-hidden="true">
+                                                    {label ? (
+                                                        <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
+                                                            {label}
+                                                            <span className={`material-symbols-outlined text-[14px] ${index === 1 ? "opacity-100 text-[#3ecf8e]" : "opacity-0"}`}>
+                                                                {index === 1 ? "arrow_upward" : "unfold_more"}
+                                                            </span>
+                                                        </span>
+                                                    ) : null}
                                                 </div>
-                                            )}
+                                            ))}
                                         </div>
                                         <div className="divide-y divide-[#2e2e2e]">
                                         {favoriteFileSkeletons.map(index => <div
