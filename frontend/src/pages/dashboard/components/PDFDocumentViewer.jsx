@@ -122,6 +122,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
 
     useEffect(() => {
         const canvas = canvasRef.current;
+        if (!nearViewport) setHasRendered(false);
         return () => {
             if (canvas) {
                 canvas.width = 0;
@@ -354,9 +355,20 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 console.debug("PDF cleanup:", error);
             });
         };
-    }, [streamUrl, recordPageSize, resumeState?.kind, resumeState?.page, resumeState?.zoom, resumeState?.fit_width]);
+    }, [streamUrl, recordPageSize]);
 
 
+
+    useEffect(() => {
+        if (!loading || resumeState?.kind !== "pdf") return;
+        const restoredPage = Math.max(1, Math.trunc(Number(resumeState.page) || 1));
+        const restoredFit = typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true;
+        const restoredZoom = restoredFit ? 1 : Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1));
+        setPageNumber(restoredPage);
+        setPageInput(String(restoredPage));
+        setFitToWidth(restoredFit);
+        setZoom(restoredZoom);
+    }, [loading, resumeState?.kind, resumeState?.page, resumeState?.zoom, resumeState?.fit_width]);
 
     useEffect(() => {
         prefetch?.setPriority(pageNumber);
