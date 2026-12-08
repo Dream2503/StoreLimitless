@@ -243,9 +243,12 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     const [visibleRange, setVisibleRange] = useState({first: 0, last: 5});
     const displayedPageNumber = resumeState?.kind === "pdf" && (loading || !resumeReady) ? Math.max(1, Math.trunc(Number(resumeState.page) || 1)) : pageNumber;
     const [pageInput, setPageInput] = useState(String(Math.max(1, Math.trunc(Number(resumeState?.kind === "pdf" ? resumeState.page : 1) || 1))));
-    const [zoom, setZoom] = useState(() => resumeState?.kind === "pdf" && resumeState.fit_width === false
-        ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1)) : 1);
-    const [fitToWidth, setFitToWidth] = useState(() => resumeState?.kind === "pdf" ? resumeState.fit_width !== false : true);
+    const [zoom, setZoom] = useState(() => resumeState?.kind === "pdf" && resumeState.fit_width === true
+        ? 1
+        : Math.max(0.25, Math.min(3, Number(resumeState?.zoom) || 0.55)));
+    const [fitToWidth, setFitToWidth] = useState(() => resumeState?.kind === "pdf" && typeof resumeState.fit_width === "boolean"
+        ? resumeState.fit_width
+        : false);
     const [containerWidth, setContainerWidth] = useState(0);
     const [containerHeight, setContainerHeight] = useState(0);
     const showSkeleton = loading || (!resumeReady && !loadError);
@@ -297,9 +300,9 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
         setPageNumber(initialPage);
         setVisibleRange({first: Math.max(0, initialPage - 3), last: initialPage + 3});
         setPageInput(String(initialPage));
-        const initialFit = typeof initialResume?.fit_width === "boolean" ? initialResume.fit_width : true;
+        const initialFit = typeof initialResume?.fit_width === "boolean" ? initialResume.fit_width : false;
         setFitToWidth(initialFit);
-        setZoom(initialFit ? 1 : Math.max(0.25, Math.min(3, Number(initialResume?.zoom) || 1)));
+        setZoom(initialFit ? 1 : Math.max(0.25, Math.min(3, Number(initialResume?.zoom) || 0.55)));
 
         if (!streamUrl) return () => controller.abort();
 
@@ -483,8 +486,8 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
         const container = containerRef.current;
         if (!container || !documentProxy || !layout || !pageCount || !resumeReady || resumeAppliedRef.current) return;
         const state = resumeState?.kind === "pdf" ? resumeState : null;
-        const desiredFit = typeof state?.fit_width === "boolean" ? state.fit_width : true;
-        const desiredZoom = desiredFit ? 1 : Math.max(0.25, Math.min(3, Number(state?.zoom) || 1));
+        const desiredFit = typeof state?.fit_width === "boolean" ? state.fit_width : false;
+        const desiredZoom = desiredFit ? 1 : Math.max(0.25, Math.min(3, Number(state?.zoom) || 0.55));
         if (fitToWidth !== desiredFit || Math.abs(zoom - desiredZoom) > 0.001) {
             setFitToWidth(desiredFit);
             setZoom(desiredZoom);
