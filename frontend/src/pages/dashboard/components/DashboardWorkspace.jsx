@@ -308,7 +308,7 @@ export default function DashboardWorkspace(props) {
                                 </div>
                             </div>
                         </section>}
-                        {isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems && <section>
+                        {isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems && <section className="mt-10 border-t border-[#343434] pt-6">
                             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
                                 <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
                                 Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteSkeletonCounts.folder_count + favoriteSkeletonCounts.file_count}</span>
@@ -324,9 +324,21 @@ export default function DashboardWorkspace(props) {
                                 </div>
                             </div>}
                             {favoriteFileSkeletons.length > 0 && <div>
-                                <h4 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h4>
-                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
-                                    <div className="min-w-0 divide-y divide-[#2e2e2e] sm:min-w-[1100px]">
+                                <h4 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                                    <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
+                                    Files
+                                </h4>
+                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                                    <div className="min-w-0 sm:min-w-[1100px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
+                                                <div key={`favorite-file-skeleton-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]">
+                                                    {label || <span className="sr-only">Progress</span>}
+                                                    {index === 1 && <span className="material-symbols-outlined ml-1 align-middle text-[14px] text-[#3ecf8e]">arrow_upward</span>}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="divide-y divide-[#2e2e2e]">
                                         {favoriteFileSkeletons.map(index => <div key={`favorite-file-skeleton-${index}`}
                                             className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
@@ -341,6 +353,7 @@ export default function DashboardWorkspace(props) {
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-7 w-7 rounded-md sl-skeleton-block sm:block"/>
                                         </div>)}
+                                        </div>
                                     </div>
                                 </div>
                             </div>}
@@ -751,6 +764,14 @@ export default function DashboardWorkspace(props) {
                                 </h4>
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                     <div className="min-w-0 sm:min-w-[1100px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
+                                                <div key={`favorite-file-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]">
+                                                    {label || <span className="sr-only">Progress</span>}
+                                                    {index === 1 && <span className="material-symbols-outlined ml-1 align-middle text-[14px] text-[#3ecf8e]">arrow_upward</span>}
+                                                </div>
+                                            )}
+                                        </div>
                                         {favoriteFiles.map((file, index) => {
                                             const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
                                                 directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file};
@@ -770,11 +791,16 @@ export default function DashboardWorkspace(props) {
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
                                                 <div className="flex min-w-0 items-center justify-end gap-1" data-selection-ignore>
-                                                    <button type="button" onClick={() => void onToggleFileFavorite?.(file)}
-                                                        aria-label={`Remove ${file.name} from favorites`} title="Remove from favorites"
-                                                        className="flex h-8 w-8 items-center justify-center rounded-md text-[#eec666] transition-colors hover:bg-white/10">
-                                                        <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
-                                                    </button>
+                                                    <button type="button" onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
+                                                            aria-label={`Remove ${file.name} from favorites`} title="Remove from favorites"
+                                                            className="flex h-8 w-8 items-center justify-center rounded-md text-[#eec666] transition-colors hover:bg-white/10">
+                                                            <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
+                                                        </button>
+                                                        <button type="button" onClick={(event) => handleItemMenuButton(event, item)}
+                                                            onContextMenu={(event) => {event.preventDefault(); event.stopPropagation();}}
+                                                            title="File options" aria-label={`Options for file ${file.name}`} className={iconBtn}>
+                                                            <span className="material-symbols-outlined text-[18px]">more_vert</span>
+                                                        </button>
                                                 </div>
                                             </div>;
                                         })}
