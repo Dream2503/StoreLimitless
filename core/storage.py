@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from asyncio import to_thread
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -189,35 +190,22 @@ class Storage:
             chunk: bytes,
             filename: str,
             progress: Progress,
-    ) -> tuple[str, str]:
-        """Upload a chunk and return its Discord message reference and CDN URL."""
+    ) -> str:
+        """Upload a chunk and return its durable Discord channel/message reference."""
 
         raise NotImplementedError("Storage implementations must implement upload().")
 
     @staticmethod
-    async def download(flink: str) -> bytes:
-        """Download one chunk by its Discord message reference."""
+    async def download(
+            message_reference: str,
+            expected_size: int | None = None,
+            *,
+            on_request_started: Callable[[], None] | None = None,
+            on_bytes_received: Callable[[int, int], None] | None = None,
+    ) -> bytes:
+        """Download one chunk by its durable Discord message reference."""
 
         raise NotImplementedError("Storage implementations must implement download().")
-
-    @classmethod
-    async def download_with_cdn(
-            cls,
-            message_reference: str,
-            cdn_url: str | None,
-            expected_size: int | None = None,
-    ) -> tuple[bytes, str | None]:
-        """Download from the Discord message and refresh its CDN URL when necessary.
-
-        The Discord client overrides this method to use the CDN first and refresh stale links from the source message.
-        """
-
-        data = await cls.download(message_reference)
-        if expected_size is not None and len(data) != expected_size:
-            raise OSError(
-                f"{cls.NAME} returned {len(data)} bytes; expected {expected_size}"
-            )
-        return data, None
 
 
 class ConfigMeta(type):
