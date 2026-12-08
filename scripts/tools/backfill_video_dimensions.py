@@ -23,7 +23,7 @@ from typing import Any
 
 VIDEO_SUFFIXES = (
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg",
-    ".ts", ".m2ts", ".flv", ".wmv", ".3gp",
+    ".ts", ".m2ts", ".flv", ".wmv", ".3gp", ".3g2",
 )
 DIMENSION_PATTERN = re.compile(r"\b\d{2,5}\s*[×x]\s*\d{2,5}\s*px\b", re.IGNORECASE)
 
