@@ -672,39 +672,67 @@ export default function DashboardWorkspace(props) {
                                 <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
                                 Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteFolders.length + favoriteFiles.length}</span>
                             </h3>
-                            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                                {favoriteFolders.map(folder => <div key={"favorite-folder:" + folder.id}
-                                    className="flex min-w-0 items-center gap-2 rounded-lg border border-[#343434] bg-[#202720] px-3 py-2.5">
-                                    <button type="button" onClick={() => openFolder(folder.path)}
-                                        className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-[#e8f0eb] hover:text-[#3ecf8e]">
-                                        <span className="material-symbols-outlined text-[19px] text-[#a0afa5]" aria-hidden="true">folder</span>
-                                        <span className="truncate">{String(folder.path || "").split("/").pop()}</span>
-                                    </button>
-                                    <button type="button" data-selection-ignore onClick={() => void onToggleFolderFavorite?.(folder)}
-                                        aria-label={`Remove ${String(folder.path || "").split("/").pop()} from favorites`}
-                                        title="Remove from favorites" className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#eec666] hover:bg-white/10">
-                                        <span className="material-symbols-outlined text-[17px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
-                                    </button>
-                                </div>)}
-                                {favoriteFiles.map(file => {
-                                    const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
-                                        directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file};
-                                    const icon = getFileIcon(file.name);
-                                    return <div key={"favorite-file:" + file.id}
-                                        className="flex min-w-0 items-center gap-2 rounded-lg border border-[#343434] bg-[#202720] px-3 py-2.5">
-                                        <button type="button" onClick={() => openSelectedItem(item)}
-                                            className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-[#e8f0eb] hover:text-[#3ecf8e]">
-                                            <span className={`material-symbols-outlined text-[19px] ${icon.color}`} aria-hidden="true">{icon.icon}</span>
-                                            <span className="truncate">{file.name}</span>
-                                        </button>
-                                        <button type="button" data-selection-ignore onClick={() => void onToggleFileFavorite?.(file)}
-                                            aria-label={`Remove ${file.name} from favorites`} title="Remove from favorites"
-                                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#eec666] hover:bg-white/10">
-                                            <span className="material-symbols-outlined text-[17px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
-                                        </button>
-                                    </div>;
-                                })}
-                            </div>
+                            {favoriteFolders.length > 0 && <div className="mb-6">
+                                <h4 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                                    <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">folder</span>
+                                    Folders
+                                </h4>
+                                <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                                    {favoriteFolders.map(folder => {
+                                        const displayName = String(folder.path || "").split("/").pop();
+                                        return <div key={"favorite-folder:" + folder.id}
+                                            className="group relative min-h-[112px] min-w-0 select-none rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4 text-left transition-colors hover:border-[#4d4d4d] hover:bg-[#232323]">
+                                            <button type="button" onClick={() => openFolder(folder.path)}
+                                                className="block w-full min-w-0 select-none text-left">
+                                                <span className="material-symbols-outlined text-[36px] text-[#898989] transition-colors group-hover:text-[#3ecf8e]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">folder</span>
+                                                <p className="mt-3 truncate text-sm text-[#fafafa]" title={displayName}>{displayName}</p>
+                                            </button>
+                                            <button type="button" data-selection-ignore onClick={() => void onToggleFolderFavorite?.(folder)}
+                                                aria-label={`Remove ${displayName} from favorites`} title="Remove from favorites"
+                                                className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-md text-[#eec666] transition-colors hover:bg-white/10">
+                                                <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
+                                            </button>
+                                        </div>;
+                                    })}
+                                </div>
+                            </div>}
+                            {favoriteFiles.length > 0 && <div>
+                                <h4 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                                    <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
+                                    Files
+                                </h4>
+                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                                    <div className="min-w-0 sm:min-w-[1100px]">
+                                        {favoriteFiles.map((file, index) => {
+                                            const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
+                                                directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file};
+                                            const icon = getFileIcon(file.name);
+                                            const isLast = index === favoriteFiles.length - 1;
+                                            return <div key={"favorite-file:" + file.id}
+                                                className={`group relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 transition-colors hover:bg-[#232323] sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
+                                                <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.id ?? "—"}</div>
+                                                <button type="button" onClick={() => openSelectedItem(item)}
+                                                    className="flex min-w-0 items-center gap-3 text-left">
+                                                    <span className={`material-symbols-outlined shrink-0 text-[18px] ${icon.color}`} aria-hidden="true">{icon.icon}</span>
+                                                    <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
+                                                </button>
+                                                <div className="hidden sm:block"/>
+                                                <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
+                                                <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
+                                                <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
+                                                <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
+                                                <div className="flex min-w-0 items-center justify-end gap-1" data-selection-ignore>
+                                                    <button type="button" onClick={() => void onToggleFileFavorite?.(file)}
+                                                        aria-label={`Remove ${file.name} from favorites`} title="Remove from favorites"
+                                                        className="flex h-8 w-8 items-center justify-center rounded-md text-[#eec666] transition-colors hover:bg-white/10">
+                                                        <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
+                                                    </button>
+                                                </div>
+                                            </div>;
+                                        })}
+                                    </div>
+                                </div>
+                            </div>}
                         </section>;
                     })()}
                 </>)}
