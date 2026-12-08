@@ -816,7 +816,7 @@ export default function DashboardWorkspace(props) {
                                                     <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
                                                 </button>
                                                 <div className="hidden sm:block"/>
-                                                <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={displayFileDescription(file.description) || "Metadata unavailable"}>{displayFileDescription(file.description) || "—"}</div>
+                                                <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={displayFileDescription(file) || "Metadata unavailable"}>{displayFileDescription(file) || "—"}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
