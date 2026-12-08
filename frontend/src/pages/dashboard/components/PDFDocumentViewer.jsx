@@ -479,11 +479,11 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             return;
         }
         const count = Math.max(1, storedPageCount(description) || 2);
-        const pageWidth = Math.max(containerWidth, Math.ceil(containerWidth * (fitToWidth ? 1 : zoom)));
+        const pageWidth = containerWidth * layoutZoom;
         const pageHeight = pageWidth * 11 / 8.5;
         const page = Math.min(count, targetPage);
         container.scrollTop = Math.max(0, paddingTop + (page - 1) * (pageHeight + 24) + offset * pageHeight - markerOffset);
-    }, [showSkeleton, containerWidth, fitToWidth, zoom, pageNumber, resumeState?.kind, resumeState?.page, resumeState?.offset, description, layout, pageCount, pageGeometry]);
+    }, [showSkeleton, containerWidth, layoutZoom, pageNumber, resumeState?.kind, resumeState?.page, resumeState?.offset, description, layout, pageCount, pageGeometry]);
 
     useLayoutEffect(() => {
         const container = containerRef.current;
