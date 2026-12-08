@@ -19,7 +19,10 @@ class VideoDimensionMetadataTests(unittest.TestCase):
 
     def test_missing_or_invalid_dimensions_return_none(self) -> None:
         self.assertEqual(parse_video_dimensions({"streams": [{"codec_type": "audio"}]}), (None, None))
-        self.assertEqual(parse_video_dimensions({"streams": [{"codec_type": "video", "width": 0, "height": 720}]}), (None, None))
+        self.assertEqual(
+            parse_video_dimensions({"streams": [{"codec_type": "video", "width": 0, "height": 720}]}),
+            (None, None),
+        )
 
     def test_video_description_preserves_duration(self) -> None:
         self.assertEqual(video_description(1920, 1080, "02:10:30"), "1920 × 1080 px · 02:10:30")
