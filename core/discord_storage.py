@@ -161,7 +161,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     """Send and retrieve storage chunks through configured Discord text channels."""
 
     NAME: str = "Discord"
-    # Start moderately high; tune further only after measuring real CDN throughput.
+    # Start moderately high; tune further only after measuring attachment-download throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
     # Total concurrent chunk sends, independent of the number of dump channels.
     MAX_PARALLEL_UPLOADS: int = 48
@@ -247,7 +247,7 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @classmethod
     async def close_download_session(cls) -> None:
-        """Close the shared CDN connection pool during application shutdown."""
+        """Close the shared attachment HTTP connection pool during application shutdown."""
 
         session = cls._download_session
         session_loop = cls._download_session_loop
