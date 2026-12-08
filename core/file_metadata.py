@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import math
 import os
 import shutil
@@ -455,7 +456,7 @@ def probe_local_video_metadata(path):
              "format=duration:stream=codec_type,width,height", "-of", "json", str(path.resolve())],
             capture_output=True, text=True, timeout=20, check=True,
         )
-        data = __import__("json").loads(output.stdout)
+        data = json.loads(output.stdout)
         width, height = parse_video_dimensions(data)
         if width and height:
             return video_description(width, height, duration_label(parse_duration(data)))
