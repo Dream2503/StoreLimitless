@@ -414,9 +414,9 @@ export default function useDashboardData(currentFolder, navigate) {
                     if (cancelled || getToken() !== token) return;
                 }
 
-                if (!loadedDirectoryPathsRef.current.has(path)) {
-                    await refreshDirectory(path, {refreshFromPostgres: !refreshedFromPostgres});
-                }
+                // Always re-read the opened directory from PostgreSQL, even if
+                // this directory was visited earlier in the current session.
+                await refreshDirectory(path, {refreshFromPostgres: true});
                 if (!cancelled && getToken() === token) setLoadedFolder(currentFolder || "");
             } catch (error) {
                 if (!cancelled && getToken() === token) {
