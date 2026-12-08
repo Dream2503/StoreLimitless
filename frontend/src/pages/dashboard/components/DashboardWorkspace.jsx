@@ -297,15 +297,18 @@ export default function DashboardWorkspace(props) {
                             <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h3>
                             <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
                                 <div className="min-w-0 sm:min-w-[1100px]">
-                                    <div className="hidden h-[37px] min-h-[37px] sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-0">
-                                        {["ID", "Name", "", "Description", "Size", "Modified", "Parts", ""].map((label, index) =>
-                                            <div key={`file-skeleton-heading-${index}`} className="h-4 rounded sl-skeleton-block" style={{width: label ? (index === 1 ? "34%" : "54%") : "18%"}}/>
+                                    <div className="hidden h-[37px] min-h-[37px] sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                        {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
+                                            <div key={`file-skeleton-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]">
+                                                {label || <span className="sr-only">Progress</span>}
+                                                {index === 1 && <span className="material-symbols-outlined ml-1 align-middle text-[14px] text-[#3ecf8e]">arrow_upward</span>}
+                                            </div>
                                         )}
                                     </div>
                                     <div className="divide-y divide-[#2e2e2e]">
                                         {fileSkeletons.map(index => <div
                                             key={`file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[38px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
                                         >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
