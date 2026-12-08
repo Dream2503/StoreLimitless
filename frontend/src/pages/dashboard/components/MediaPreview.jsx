@@ -619,7 +619,7 @@ function AudioFilePlayer({src, fileName, description, onError, resumeAt = 0, act
  * Image formats are displayed as contained media so the full photo remains visible.
  * @param {{fileId: string, navigate: Function, type: "image" | "pdf" | "audio", fileName?: string}} props
  */
-export function MediaPreview({fileId, navigate, type, publicToken, fileName, description, active = true, resumeState, onResumeStateChange, resumeAt = 0, activityFileId = null}) {
+export function MediaPreview({fileId, navigate, type, publicToken, fileName, description, active = true, resumeState, onResumeStateChange, resumeReady = true, resumeAt = 0, activityFileId = null}) {
     const [streamUrl, setStreamUrl] = useState("");
     const [error, setError] = useState("");
 
@@ -652,7 +652,7 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, des
 
     if (!active) return null;
     if (error) return <PreviewMessage message={error}/>;
-    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange}/>;
+    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange} resumeReady={resumeReady}/>;
     if (!streamUrl) return <PreviewMessage message={type === "audio" && storedDuration(description) ? "Preparing audio… 0:00 / " + description : "Preparing preview…"}/>;
 
     if (type === "image") return <ImageFilePreview
