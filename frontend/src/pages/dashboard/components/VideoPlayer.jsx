@@ -229,7 +229,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             if (track) patch.audio_index = index;
         } else {
             patch.subtitle_enabled = Boolean(track);
-            if (track) patch.subtitle_index = index;
+            if (track) {
+                patch.subtitle_index = index;
+                // Matroska source-track IDs are derived from the track number
+                // and source order, so they survive Shaka's track-list rebuild.
+                if (typeof track.id === "string" && track.id) patch.subtitle_track_id = track.id;
+            } else {
+                patch.subtitle_track_id = null;
+            }
         }
         resumeTrackStateRef.current = {...resumeTrackStateRef.current, ...patch};
         onResumeStateChange?.(patch, true);
@@ -1655,16 +1662,20 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 return;
             }
             if (!tracks.length) return;
-            const match = tracks.find((track, index) =>
-                (Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex))
-                || index === Number(savedIndex)
-            );
+            const savedTrackId = kind === "text" ? resumeTrackStateRef.current.subtitle_track_id : null;
+            const match = (savedTrackId ? tracks.find((track) => track.id === savedTrackId) : null)
+                || tracks.find((track, index) =>
+                    (Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex))
+                    || index === Number(savedIndex)
+                );
             if (!match) return;
             // Keep retrying when the engine is not ready or selection fails.
             // In particular, Movi selection is asynchronous and must be
             // confirmed before the resume entry is considered restored.
             if (!match.supported) {
-                restoredTrackKindsRef.current[kind] = true;
+                // Shaka's first Matroska inventory can be incomplete while its
+                // source-track scan is still running. Do not permanently consume
+                // the saved preference until a playable matching track appears.
                 return;
             }
             restoredTrackKindsRef.current[kind] = "pending";
