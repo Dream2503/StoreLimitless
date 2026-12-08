@@ -781,7 +781,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 </button>
             </div>}
 
-            {fileId && !publicToken && privateFile && <button type="button" aria-label={libraryActivity?.favorite ? "Remove favorite" : "Add favorite"} aria-pressed={Boolean(libraryActivity?.favorite)} title={favoriteError || (libraryActivity?.favorite ? "Remove favorite" : "Add favorite")} disabled={!libraryActivity || favoriteSaving}
+            {fileId && !publicToken && <button type="button" aria-label={libraryActivity?.favorite ? "Remove favorite" : "Add favorite"} aria-pressed={Boolean(libraryActivity?.favorite)} title={favoriteError || (libraryActivity?.favorite ? "Remove favorite" : "Add favorite")} disabled={!privateFile || !libraryActivity || favoriteSaving}
                 onClick={() => void toggleFavorite()} className={"flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-white/10 disabled:opacity-40 " + (libraryActivity?.favorite ? "text-[#eec666]" : "text-[#aaa]")}>
                 <span className="material-symbols-outlined text-[20px]" style={{fontVariationSettings: "'FILL' " + (libraryActivity?.favorite ? 1 : 0)}}>star</span>
             </button>}
@@ -789,7 +789,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 {previewActions?.saveError && <span role="alert" className="max-w-56 truncate text-xs text-[#ff7278]" title={previewActions.saveError}>{previewActions.saveError}</span>}
                 <button type="button" onClick={startBrowserDownload} disabled={downloadPending || !downloadUrl}
                         title={downloadError || (downloadPending ? "Preparing download" : "Download this file")}
-                        className={`flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e] ${downloadUrl && !downloadPending ? "border-[#2e8058] bg-[#17643d] text-white hover:bg-[#1d794a]" : "cursor-not-allowed border-[#3a3a3a] bg-[#252525] text-[#808080]"}`}>
+                        className={`flex min-w-[112px] shrink-0 items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e] ${downloadUrl && !downloadPending ? "border-[#2e8058] bg-[#17643d] text-white hover:bg-[#1d794a]" : "cursor-not-allowed border-[#3a3a3a] bg-[#252525] text-[#808080]"}`}>
                     <span className={`material-symbols-outlined text-[17px]${downloadPending ? " animate-spin" : ""}`} aria-hidden="true">{downloadPending ? "progress_activity" : "download"}</span>
                     {downloadPending ? "Preparing…" : "Download"}
                 </button>
@@ -797,7 +797,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     type="button" onClick={copyShareLink}
                     disabled={sharePending || (Boolean(fileId && !publicToken) && (privateFilePending || !privateFile))}
                     title={shareError || (kind === "video" ? "Copy public link for browsers and VLC" : "Copy a short public view link")} aria-live="polite"
-                    className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#2e8058] bg-[#17643d] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
+                    className="flex min-w-[82px] shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#2e8058] bg-[#17643d] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
                     <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{sharePending ? "progress_activity" : shareStatus === "Copied!" ? "check" : "share"}</span>
                     {sharePending ? "Sharing…" : shareStatus || "Share"}
                 </button>}
