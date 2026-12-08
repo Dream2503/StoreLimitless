@@ -700,40 +700,36 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
         setPageError(message);
     }, []);
 
-    // PDF keyboard controls: arrows navigate/scroll, Ctrl+wheel and Ctrl +/- zoom.
-    useEffect(() => {
-        const handlePdfKeys = (event) => {
-            const target = event.target;
-            const isTextEntry = target instanceof HTMLElement && (
-                target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']")
-            );
-            if (isTextEntry || event.altKey || event.metaKey || event.shiftKey) return;
+    // Keyboard shortcuts are scoped to the focusable PDF surface. Header focus
+    // is left to ViewFile's previous/next-file navigation handler.
+    const handlePdfKeys = useCallback((event) => {
+        const target = event.target;
+        const isTextEntry = target instanceof HTMLElement && (
+            target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']")
+        );
+        if (isTextEntry || event.altKey || event.metaKey || event.shiftKey) return;
 
-            if (event.ctrlKey) {
-                const key = event.key;
-                if (key === "+" || key === "=" || key === "Add") {
-                    event.preventDefault();
-                    if (!showSkeleton && !loadError) changeZoom(0.05);
-                } else if (key === "-" || key === "_" || key === "Subtract") {
-                    event.preventDefault();
-                    if (!showSkeleton && !loadError) changeZoom(-0.05);
-                }
-                return;
-            }
-
-            if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                const container = containerRef.current;
-                if (!container) return;
+        if (event.ctrlKey) {
+            const key = event.key;
+            if (key === "+" || key === "=" || key === "Add") {
                 event.preventDefault();
-                container.scrollBy({top: (event.key === "ArrowDown" ? 1 : -1) * Math.max(80, container.clientHeight * 0.8), behavior: "auto"});
-            } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                if (!showSkeleton && !loadError) changeZoom(0.05);
+            } else if (key === "-" || key === "_" || key === "Subtract") {
                 event.preventDefault();
-                if (!showSkeleton && !loadError) goToPage(pageNumber + (event.key === "ArrowRight" ? 1 : -1));
+                if (!showSkeleton && !loadError) changeZoom(-0.05);
             }
-        };
+            return;
+        }
 
-        window.addEventListener("keydown", handlePdfKeys, true);
-        return () => window.removeEventListener("keydown", handlePdfKeys, true);
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            const container = containerRef.current;
+            if (!container) return;
+            event.preventDefault();
+            container.scrollBy({top: (event.key === "ArrowDown" ? 1 : -1) * Math.max(80, container.clientHeight * 0.8), behavior: "auto"});
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            if (!showSkeleton && !loadError) goToPage(pageNumber + (event.key === "ArrowRight" ? 1 : -1));
+        }
     }, [changeZoom, goToPage, loadError, pageNumber, showSkeleton]);
 
     const handleViewerWheel = useCallback((event) => {
@@ -810,6 +806,9 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
 
         <div
             ref={containerRef}
+            tabIndex={0}
+            onKeyDown={handlePdfKeys}
+            data-pdf-keyboard-surface="true"
             data-no-pull-refresh="true"
             style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto", overflowX: fitToWidth || zoom <= 1 ? "hidden" : "auto"}}
             onScroll={handleViewerScroll}
