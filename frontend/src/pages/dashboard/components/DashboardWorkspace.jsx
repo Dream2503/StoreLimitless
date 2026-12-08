@@ -1,4 +1,4 @@
-import {useLayoutEffect, useRef, useState} from "react";
+import {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
@@ -82,9 +82,12 @@ function fileProgressPercent(file) {
 export default function DashboardWorkspace(props) {
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     const fileListScrollRef = useRef(null);
+    const resetFavoriteFileListScroll = useCallback(node => {
+        // Favorites content is rendered after its data arrives. Reset the
+        // scroll position when that conditional table is attached.
+        if (node) node.scrollLeft = 0;
+    }, []);
     useLayoutEffect(() => {
-        // A newly opened directory should always expose the leftmost columns
-        // (ID and Name), rather than inheriting a stale horizontal offset.
         if (fileListScrollRef.current) fileListScrollRef.current.scrollLeft = 0;
     }, []);
     const {
@@ -789,7 +792,7 @@ export default function DashboardWorkspace(props) {
                                     <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
                                     Files
                                 </h4>
-                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                                <div ref={resetFavoriteFileListScroll} className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]" style={{overflowAnchor: "none"}}>
                                     <div className="min-w-0 sm:min-w-[1100px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
