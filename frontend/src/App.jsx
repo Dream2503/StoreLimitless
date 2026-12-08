@@ -115,7 +115,7 @@ function PersistentRoutePages() {
         // by Back or revisiting private routes after logout.
         if (session.pending && (
             hasStoredSession
-                ? location.pathname === "/home"
+                ? (location.pathname === "/home" || location.pathname.startsWith("/home/"))
                 : ["/", "/login", "/signup"].includes(location.pathname)
         )) {
             session.floor = historyIndex(window.history.state);
@@ -224,7 +224,7 @@ function PersistentRoutePages() {
             <Route path="/clipboard" element={hasStoredSession ? <ClipboardPage/> : <Navigate to="/login" replace/>}/>
             <Route path="/dashboard" element={<LegacyDashboardRedirect/>}/>
             <Route path="/upload" element={hasStoredSession ? <UploadPage/> : <Navigate to="/" replace/>}/>
-            <Route path="/home/*" element={hasStoredSession ? null : <Navigate to="/" replace/>}/>
+            <Route path="/home/*" element={hasStoredSession ? null : <Navigate to="/login" replace state={{from: {pathname: location.pathname, search: location.search, hash: location.hash}}}/>}/>
             <Route path="/view/:fileId" element={!hasStoredSession && !isPublicViewRoute ? <Navigate to="/" replace/> : null}/>
             <Route path="/f/:shareId" element={<PublicFolder/>}/>
             <Route path="/s/:shareId" element={null}/>
