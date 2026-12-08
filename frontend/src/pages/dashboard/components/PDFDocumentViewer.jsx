@@ -247,6 +247,19 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, fitToWidth ? 1 : zoom), [pageSizes, containerWidth, fitToWidth, zoom]);
     const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const showSkeleton = loading || (!resumeReady && !loadError);
+    // Do not show the default Fit Width skeleton while the saved checkpoint
+    // is still being fetched. Derive the displayed configuration directly from
+    // the checkpoint as soon as it becomes available.
+    const hasSavedPdfState = resumeReady && resumeState?.kind === "pdf";
+    const displayFitToWidth = hasSavedPdfState
+        ? (typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true)
+        : fitToWidth;
+    const displayZoom = hasSavedPdfState && !displayFitToWidth
+        ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1))
+        : zoom;
+    const displayPageNumber = hasSavedPdfState
+        ? Math.max(1, Math.trunc(Number(resumeState.page) || 1))
+        : pageNumber;
     const containerRef = useRef(null);
     const pageLayerRef = useRef(null);
     const pinchRef = useRef(null);
@@ -700,7 +713,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
                     type="number"
                     min={1}
                     max={displayedPageCount || 1}
-                    value={pageInput}
+                    value={resumeReady ? pageInput : ""}
                     onChange={(event) => setPageInput(event.target.value)}
                     onBlur={() => goToPage(pageInput)}
                     onKeyDown={(event) => {
@@ -726,7 +739,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                 </button>
                 <span className="min-w-12 text-center text-xs tabular-nums text-[#c5d0c8]">
-                    {fitToWidth ? "Fit width" : Math.round(zoom * 100) + "%"}
+                    {resumeReady ? (displayFitToWidth ? "Fit width" : Math.round(displayZoom * 100) + "%") : "Restoring…"}
                 </span>
                 <button type="button" className={iconButtonClass} onClick={() => changeZoom(0.15)}
                         disabled={showSkeleton || Boolean(loadError) || (!fitToWidth && zoom >= 3)} aria-label="Zoom in" title="Zoom in">
@@ -747,7 +760,14 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {showSkeleton && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>}
+            {showSkeleton && (resumeReady
+                ? <PDFLoadingSkeleton description={description} pageNumber={displayPageNumber} zoom={displayZoom} fitToWidth={displayFitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>
+                : <div className="flex min-h-full items-center justify-center" role="status" aria-live="polite">
+                    <div className="flex items-center gap-2 rounded-lg border border-[#303a33] bg-[#171d19] px-3 py-2 text-xs text-[#9aa79e]">
+                        <span className="material-symbols-outlined animate-spin text-[16px] text-[#3ecf8e]" aria-hidden="true">progress_activity</span>
+                        Restoring saved PDF view…
+                    </div>
+                </div>)}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!showSkeleton && !loadError && documentProxy && layout && (
                 <div
