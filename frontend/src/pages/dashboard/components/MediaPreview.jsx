@@ -652,7 +652,7 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, des
 
     if (!active) return null;
     if (error) return <PreviewMessage message={error}/>;
-    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} fileName={fileName} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange} resumeReady={resumeReady}/>;
+    if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange} resumeReady={resumeReady}/>;
     if (!streamUrl) return <PreviewMessage message={type === "audio" && storedDuration(description) ? "Preparing audio… 0:00 / " + description : "Preparing preview…"}/>;
 
     if (type === "image") return <ImageFilePreview
