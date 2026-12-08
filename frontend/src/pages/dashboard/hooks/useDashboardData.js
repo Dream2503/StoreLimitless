@@ -334,59 +334,14 @@ export default function useDashboardData(currentFolder, navigate) {
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
-    // Each directory is fetched lazily. Its parent listing carries the child's
-    // PostgreSQL-maintained counts, so skeletons can render before the child's
-    // own contents arrive. Deep links hydrate only the ancestor chain required
-    // to reach the requested path, never the rest of the storage hierarchy.
+    // The complete tree is loaded once at login (and again on an explicit
+    // browser refresh). Navigation only changes which already-loaded records
+    // are visible; opening a folder or returning to its parent never calls SQL.
     useEffect(() => {
-        let cancelled = false;
-        const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
-        if (!treeLoaded) return () => { cancelled = true; };
-        if (path === HOME_PATH) {
-            setLoadedFolder("");
-            setLoadingFiles(false);
-            return () => { cancelled = true; };
-        }
-
-        const token = getToken();
-        if (!token) return () => { cancelled = true; };
-
-        (async () => {
-            try {
-                setLoadingFiles(true);
-                const ancestors = [];
-                let ancestor = parentDirectoryPath(path);
-                while (ancestor !== HOME_PATH) {
-                    ancestors.unshift(ancestor);
-                    ancestor = parentDirectoryPath(ancestor);
-                }
-                ancestors.unshift(HOME_PATH);
-
-                let refreshedFromPostgres = false;
-                for (const ancestorPath of ancestors) {
-                    if (loadedDirectoryPathsRef.current.has(ancestorPath)) continue;
-                    await refreshDirectory(ancestorPath, {refreshFromPostgres: !refreshedFromPostgres});
-                    refreshedFromPostgres = true;
-                    if (cancelled || getToken() !== token) return;
-                }
-
-                // Always re-read the opened directory from PostgreSQL, even if
-                // this directory was visited earlier in the current session.
-                await refreshDirectory(path, {refreshFromPostgres: true});
-                if (!cancelled && getToken() === token) setLoadedFolder(currentFolder || "");
-            } catch (error) {
-                if (!cancelled && getToken() === token) {
-                    console.warn("Could not load this directory:", error);
-                    setPageError(error?.message || "Could not load this directory.");
-                    setLoadedFolder(currentFolder || "");
-                }
-            } finally {
-                if (!cancelled && getToken() === token) setLoadingFiles(false);
-            }
-        })();
-
-        return () => { cancelled = true; };
-    }, [currentFolder, treeLoaded, refreshDirectory]);
+        if (!treeLoaded) return;
+        setLoadedFolder(currentFolder || "");
+        setLoadingFiles(false);
+    }, [currentFolder, treeLoaded]);
 
     // Every dashboard mount starts with an empty listing and fetches the complete
     // current tree from PostgreSQL. IndexedDB is deliberately not consulted.
