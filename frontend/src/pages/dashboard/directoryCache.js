@@ -8,6 +8,8 @@ import {
 const SESSION_COUNTS_PREFIX = "storelimitless:counts:";
 const LEGACY_SESSION_COUNTS_PREFIX = "storelimitless:directory-counts:";
 
+const SESSION_FAVORITE_COUNTS_PREFIX = "storelimitless:favorite-counts:";
+
 function accountKey(token) {
     const userId = getAccountId(token);
     return userId?.startsWith("session:") ? userId : `user:${userId}`;
@@ -56,6 +58,43 @@ function sessionCountKey(token, directoryId) {
 }
 
 function sessionDirectoryIndexKey(token) {
+function sessionFavoriteCountsKey(token) {
+    return SESSION_FAVORITE_COUNTS_PREFIX + encodeURIComponent(accountKey(token));
+}
+
+export function readSessionFavoriteCounts(token) {
+    if (!token || typeof sessionStorage === "undefined") return null;
+    try {
+        const raw = sessionStorage.getItem(sessionFavoriteCountsKey(token));
+        if (!raw) return null;
+        const value = JSON.parse(raw);
+        const fileCount = Number(value?.file_count);
+        const folderCount = Number(value?.folder_count);
+        if (!Number.isSafeInteger(fileCount) || fileCount < 0
+            || !Number.isSafeInteger(folderCount) || folderCount < 0) return null;
+        return {file_count: fileCount, folder_count: folderCount, known: true};
+    } catch {
+        return null;
+    }
+}
+
+export function writeSessionFavoriteCounts(token, counts) {
+    if (!token || typeof sessionStorage === "undefined" || !counts) return false;
+    const fileCount = Number(counts.favorite_file_count ?? counts.file_count);
+    const folderCount = Number(counts.favorite_folder_count ?? counts.folder_count);
+    if (!Number.isSafeInteger(fileCount) || fileCount < 0
+        || !Number.isSafeInteger(folderCount) || folderCount < 0) return false;
+    try {
+        sessionStorage.setItem(sessionFavoriteCountsKey(token), JSON.stringify({
+            file_count: fileCount,
+            folder_count: folderCount,
+        }));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
     return "storelimitless:directory-index:" + encodeURIComponent(accountKey(token));
 }
 
@@ -146,14 +185,19 @@ export function clearSessionDirectoryCounts(token) {
     const prefix = SESSION_COUNTS_PREFIX + accountPrefix + ":";
     const legacyPrefix = LEGACY_SESSION_COUNTS_PREFIX + accountPrefix + ":";
     const indexKey = sessionDirectoryIndexKey(token);
+    const favoriteCountsKey = sessionFavoriteCountsKey(token);
     try {
         for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
             const key = sessionStorage.key(index);
-            if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey) sessionStorage.removeItem(key);
+            if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey || key === favoriteCountsKey) sessionStorage.removeItem(key);
         }
     } catch {
         // Session storage is optional; cache cleanup must never block logout.
     }
+}
+
+export function saveFavoriteCounts(token, profile) {
+    return writeSessionFavoriteCounts(token, profile);
 }
 
 export function saveHomeDirectoryCounts(token, profile) {
