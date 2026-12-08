@@ -258,7 +258,7 @@ export function TextPreviewSkeleton({description}) {
 
     return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]" aria-label="Loading text file preview" role="status">
         <div className="flex min-h-0 min-w-0 flex-1 overflow-auto" style={{fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace', fontSize: "14px", lineHeight: "24px"}}>
-            <div aria-hidden="true" className="sticky left-0 shrink-0 select-none border-r border-[#2e2e2e] bg-[#171717] px-3 text-right text-[#555]" style={{minWidth: (digits + 3) + "ch"}}>
+            <div aria-hidden="true" className="sticky left-0 shrink-0 select-none border-r border-[#2e2e2e] bg-[#171717] px-3 py-4 text-right text-[#555]" style={{minWidth: (digits + 3) + "ch"}}>
                 {Array.from({length: lineCount}, (_, index) => <div key={index} className="h-6">{index + 1}</div>)}
             </div>
             <div className="min-w-0 flex-1 px-4 py-4">
