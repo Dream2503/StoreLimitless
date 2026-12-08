@@ -75,6 +75,7 @@ internal class NativeMedia3Controller(
     private var subtitleView: SubtitleView? = null
     private var videoAspectRatio = 0f
     private var activeUrl: String? = null
+    private var firstFrameRendered = false
     private var savedSystemUiVisibility: Int? = null
     private var savedRootPadding: IntArray? = null
     private var savedOrientation: Int? = null
@@ -117,6 +118,7 @@ internal class NativeMedia3Controller(
             }
 
             releasePlayer(keepSurface = true)
+            firstFrameRendered = false
             videoAspectRatio = 0f
             ensureSurface()
             updateVideoSurfaceLayout()
@@ -328,6 +330,8 @@ internal class NativeMedia3Controller(
                                 androidBytes,
                                 androidRequestCount,
                             )
+                            firstFrameRendered = true
+                            dispatchEvent(EVENT_STATE, buildState(exo))
                         }
                     }
 
@@ -876,6 +880,7 @@ internal class NativeMedia3Controller(
             .put("bufferedPosition", current.bufferedPosition.coerceAtLeast(0L) / 1_000.0)
             .put("playWhenReady", current.playWhenReady)
             .put("ready", current.playbackState == Player.STATE_READY)
+            .put("firstFrameRendered", firstFrameRendered)
             .put("playing", current.isPlaying)
             .put("buffering", current.playbackState == Player.STATE_BUFFERING)
             .put("ended", current.playbackState == Player.STATE_ENDED)
