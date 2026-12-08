@@ -196,7 +196,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const isNativeMedia3 = typeof nativeBridge?.openNativeVideo === "function";
     const isAndroidWebView = Boolean(nativeBridge && typeof nativeBridge.downloadFile === "function");
     const matroskaSource = isMatroskaVideo(file?.name);
-    const useMovi = Boolean(!isNativeMedia3 && !isAndroidWebView && streamUrl && moviFailedFor !== streamUrl);
+    // Matroska files must enter the dedicated Shaka/MSE pipeline first. Movi is
+    // the preferred desktop renderer for other formats, not a gate in front of MKV.
+    const useMovi = Boolean(!isNativeMedia3 && !isAndroidWebView && !matroskaSource && streamUrl && moviFailedFor !== streamUrl);
     const bridgePlayback = isNativeMedia3 || useMovi;
     const playbackBridge = useMemo(() => {
         if (!useMovi) return nativeBridge;
