@@ -1979,7 +1979,7 @@ python -m scripts.tools.backfill_video_dimensions ~/env.py --dry-run
 python -m scripts.tools.backfill_video_dimensions ~/env.py
 ```
 
-The utility loads the supplied local configuration file without copying it into the repository, connects to the configured PostgreSQL database and Discord bot, and probes candidate video records through bounded byte ranges. It does not download complete video files. Use `--limit N` to test a small batch or `--force` to re-probe records that already contain dimensions. The database update is conditional on the description remaining unchanged during inspection.
+Stop the normal StoreLimitless backend before running the utility so the same Discord bot token is not connected by two processes. The utility loads the supplied local configuration file without copying it into the repository, connects to the configured PostgreSQL database and Discord bot, and probes candidate video records through bounded byte ranges. It does not download complete video files. Use `--limit N` to test a small batch or `--force` to re-probe records that already contain dimensions. The database update is conditional on the description remaining unchanged during inspection.
 
 ### Where to make changes
 
