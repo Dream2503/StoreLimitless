@@ -56,7 +56,7 @@ def fetch_video_rows(pool: Any, limit: int) -> list[dict[str, Any]]:
         FROM public.files AS f
         JOIN public.file_links AS fl ON fl.file_id = f.id
         WHERE (
-            lower(COALESCE(f.type, '')) LIKE 'video/%%'
+            left(lower(COALESCE(f.type, '')), 6) = 'video/'
             OR right(lower(f.name), 3) = ANY(%s)
             OR right(lower(f.name), 4) = ANY(%s)
             OR right(lower(f.name), 5) = ANY(%s)
