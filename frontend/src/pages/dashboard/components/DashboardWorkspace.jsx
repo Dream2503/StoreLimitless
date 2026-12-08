@@ -288,9 +288,9 @@ export default function DashboardWorkspace(props) {
                             <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h3>
                             <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
                                 <div className="min-w-0 sm:min-w-[1100px]">
-                                    <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] px-4 py-2.5">
+                                    <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                         {["ID", "Name", "", "Description", "Size", "Modified", "Parts", ""].map((label, index) =>
-                                            <div key={`file-skeleton-heading-${index}`} className="h-3 rounded sl-skeleton-block" style={{width: label ? (index === 1 ? "34%" : "54%") : "18%"}}/>
+                                            <div key={`file-skeleton-heading-${index}`} className="h-4 rounded sl-skeleton-block" style={{width: label ? (index === 1 ? "34%" : "54%") : "18%"}}/>
                                         )}
                                     </div>
                                     <div className="divide-y divide-[#2e2e2e]">
