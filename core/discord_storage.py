@@ -424,7 +424,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     ) -> AsyncGenerator[bytes]:
         """Yield a requested attachment range as response bytes arrive.
 
-        A 206 response is validated against Content-Range. If the CDN ignores
+        A 206 response is validated against Content-Range. If the attachment endpoint ignores
         Range and sends 200, only requested bytes are yielded but all network
         bytes actually received are counted for diagnostics.
         """
@@ -492,7 +492,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                             raise OSError("Discord attachment delivery returned an unexpected attachment length")
                         remote_offset = 0
 
-                     async for remote_chunk in response.content.iter_chunked(256 * 1024):
+                    async for remote_chunk in response.content.iter_chunked(256 * 1024):
                         if not remote_chunk:
                             continue
                         current_offset = remote_offset
