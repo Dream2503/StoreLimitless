@@ -249,19 +249,13 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     const [containerWidth, setContainerWidth] = useState(0);
     const [containerHeight, setContainerHeight] = useState(0);
     const showSkeleton = loading || (!resumeReady && !loadError);
-    // Derive the preview geometry from the saved checkpoint in the same render
-    // that receives it. Do not wait for state effects to update the viewer zoom.
-    const hasSavedPdfState = resumeReady && resumeState?.kind === "pdf";
-    const displayFitToWidth = hasSavedPdfState
-        ? (typeof resumeState.fit_width === "boolean" ? resumeState.fit_width : true)
-        : fitToWidth;
-    const displayZoom = hasSavedPdfState && !displayFitToWidth
-        ? Math.max(0.25, Math.min(3, Number(resumeState.zoom) || 1))
-        : zoom;
-    const displayPageNumber = hasSavedPdfState
+    // The restored zoom is copied into component state before the viewer becomes
+    // interactive. From then on, component state is authoritative so toolbar and
+    // pinch zoom changes always update the actual PDF layout.
+    const displayPageNumber = resumeState?.kind === "pdf" && (loading || !resumeReady)
         ? Math.max(1, Math.trunc(Number(resumeState.page) || 1))
         : pageNumber;
-    const layoutZoom = displayFitToWidth ? 1 : displayZoom;
+    const layoutZoom = fitToWidth ? 1 : zoom;
     const layout = useMemo(() => pdfLayout(pageSizes, containerWidth, layoutZoom), [pageSizes, containerWidth, layoutZoom]);
     const pageGeometry = useMemo(() => layout ? pdfPageOffsets(layout.pages) : {offsets: [], height: 0}, [layout]);
     const containerRef = useRef(null);
