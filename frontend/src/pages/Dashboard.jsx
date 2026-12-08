@@ -148,7 +148,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const [fileSort, setFileSort] = useState(null);
 
     const {
-        files, setFiles, folders, setFolders, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
+        files, setFiles, folders, setFolders, favoriteFiles, setFavoriteFiles, favoriteFolders, setFavoriteFolders, favoriteSkeletonCounts, setFavoriteSkeletonCounts, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
     } = useDashboardData(currentFolder, navigate);
 
     const handleStorageClick = useCallback(() => {
@@ -252,13 +252,25 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         queueBackgroundFavoriteMutation(
             `file:favorite:${id}`,
             Boolean(file.favorite),
-            nextFavorite => setFiles(current => current.map(item =>
-                String(item.id) === id ? {...item, favorite: nextFavorite} : item
-            )),
+            nextFavorite => {
+                setFiles(current => current.map(item =>
+                    String(item.id) === id ? {...item, favorite: nextFavorite} : item
+                ));
+                setFavoriteFiles(current => {
+                    const existing = current.some(item => String(item.id) === id);
+                    if (!nextFavorite) return current.filter(item => String(item.id) !== id);
+                    return existing
+                        ? current.map(item => String(item.id) === id ? {...item, favorite: true} : item)
+                        : [...current, {...file, favorite: true, is_deleted: false}];
+                });
+                setFavoriteSkeletonCounts(current => ({
+                    ...current, file_count: Math.max(0, current.file_count + (nextFavorite ? 1 : -1)), known: true,
+                }));
+            },
             nextFavorite => updateFileActivity(file.id, {favorite: nextFavorite}),
             "Could not update file favorite."
         );
-    }, [queueBackgroundFavoriteMutation, setFiles]);
+    }, [queueBackgroundFavoriteMutation, setFiles, setFavoriteFiles, setFavoriteSkeletonCounts]);
 
     const handleToggleFolderFavorite = useCallback((folder) => {
         const id = String(folder.id);
@@ -270,9 +282,21 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         queueBackgroundFavoriteMutation(
             `folder:favorite:${id}`,
             Boolean(folder.favorite),
-            nextFavorite => setFolders(current => current.map(item =>
-                String(item.id) === id ? {...item, favorite: nextFavorite} : item
-            )),
+            nextFavorite => {
+                setFolders(current => current.map(item =>
+                    String(item.id) === id ? {...item, favorite: nextFavorite} : item
+                ));
+                setFavoriteFolders(current => {
+                    const existing = current.some(item => String(item.id) === id);
+                    if (!nextFavorite) return current.filter(item => String(item.id) !== id);
+                    return existing
+                        ? current.map(item => String(item.id) === id ? {...item, favorite: true} : item)
+                        : [...current, {...folder, favorite: true, is_deleted: false}];
+                });
+                setFavoriteSkeletonCounts(current => ({
+                    ...current, folder_count: Math.max(0, current.folder_count + (nextFavorite ? 1 : -1)), known: true,
+                }));
+            },
             async nextFavorite => {
                 if (token !== getToken()) throw new Error("Sign in again to update folder favorites.");
                 const response = await fetch(API_URL + "/auth/directory/" + encodeURIComponent(folder.id) + "/activity", {
@@ -288,7 +312,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             },
             "Could not update folder favorite."
         );
-    }, [queueBackgroundFavoriteMutation, setFolders, setPageError]);
+    }, [queueBackgroundFavoriteMutation, setFolders, setFavoriteFolders, setFavoriteSkeletonCounts, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
     const handleClearTransferCache = useCallback(async () => {
@@ -2965,8 +2989,9 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             setSearchQuery={setSearchQuery}
             isTrash={isTrash}
             isHomeFolder={currentFolder === ""}
-            favoriteFolders={folders.filter(folder => Boolean(folder.favorite) && !folder.is_deleted)}
-            favoriteFiles={files.filter(file => Boolean(file.favorite) && !file.is_deleted && ![".clipboard.json", ".__folder__"].includes(file.name))}
+            favoriteFolders={favoriteFolders}
+            favoriteFiles={favoriteFiles}
+            favoriteSkeletonCounts={favoriteSkeletonCounts}
             selectionSurfaceRef={selectionSurfaceRef}
             handleSelectionMouseDown={handleSelectionMouseDown}
             handleTouchBackgroundStart={handleTouchBackgroundStart}
