@@ -700,6 +700,49 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
         setPageError(message);
     }, []);
 
+    // PDF keyboard controls: arrows navigate/scroll, Ctrl+wheel and Ctrl +/- zoom.
+    useEffect(() => {
+        const handlePdfKeys = (event) => {
+            const target = event.target;
+            const isTextEntry = target instanceof HTMLElement && (
+                target.isContentEditable || target.closest("input, textarea, select, [contenteditable='true']")
+            );
+            if (isTextEntry || event.altKey || event.metaKey || event.shiftKey) return;
+
+            if (event.ctrlKey) {
+                const key = event.key;
+                if (key === "+" || key === "=" || key === "Add") {
+                    event.preventDefault();
+                    if (!showSkeleton && !loadError) changeZoom(0.05);
+                } else if (key === "-" || key === "_" || key === "Subtract") {
+                    event.preventDefault();
+                    if (!showSkeleton && !loadError) changeZoom(-0.05);
+                }
+                return;
+            }
+
+            if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                const container = containerRef.current;
+                if (!container) return;
+                event.preventDefault();
+                container.scrollBy({top: (event.key === "ArrowDown" ? 1 : -1) * Math.max(80, container.clientHeight * 0.8), behavior: "auto"});
+            } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                event.preventDefault();
+                if (!showSkeleton && !loadError) goToPage(pageNumber + (event.key === "ArrowRight" ? 1 : -1));
+            }
+        };
+
+        window.addEventListener("keydown", handlePdfKeys, true);
+        return () => window.removeEventListener("keydown", handlePdfKeys, true);
+    }, [changeZoom, goToPage, loadError, pageNumber, showSkeleton]);
+
+    const handleViewerWheel = useCallback((event) => {
+        if (!event.ctrlKey) return;
+        event.preventDefault();
+        if (showSkeleton || loadError || event.deltaY === 0) return;
+        changeZoom(event.deltaY < 0 ? 0.05 : -0.05);
+    }, [changeZoom, loadError, showSkeleton]);
+
     const buttonClass = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-md border border-[#3a493f] px-2 text-xs text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
     const iconButtonClass = "inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#3a493f] text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
 
@@ -759,6 +802,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             data-no-pull-refresh="true"
             style={{touchAction: "pan-x pan-y", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto", overflowX: fitToWidth || zoom <= 1 ? "hidden" : "auto"}}
             onScroll={handleViewerScroll}
+            onWheel={handleViewerWheel}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
             {showSkeleton && <PDFLoadingSkeleton
