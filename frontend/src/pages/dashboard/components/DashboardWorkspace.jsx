@@ -1,6 +1,6 @@
 import {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
-import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
+import {displayFileDescription, formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
 
 /**
@@ -16,7 +16,7 @@ const FILE_SORT_OPTIONS = [
 ];
 
 function displayFileDescription(file) {
-    const description = String(file?.description ?? "").trim();
+    const description = displayFileDescription(file?.description);
     if (!description) return "—";
     // Keep encoded dimensions in metadata for video aspect-ratio layout, but
     // show only the duration in the dashboard's Description column.
@@ -675,7 +675,7 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatFileSize(file.size)}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
-                                                {file.description && <span className="text-[#b1c2b7]">{file.description}</span>}
+                                                {displayFileDescription(file.description) && <span className="text-[#b1c2b7]">{displayFileDescription(file.description)}</span>}
                                             </p>
                                         </div>
                                     </div>
@@ -816,7 +816,7 @@ export default function DashboardWorkspace(props) {
                                                     <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
                                                 </button>
                                                 <div className="hidden sm:block"/>
-                                                <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
+                                                <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={displayFileDescription(file.description) || "Metadata unavailable"}>{displayFileDescription(file.description) || "—"}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
