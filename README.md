@@ -66,10 +66,10 @@ See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/relea
 StoreLimitless is a metadata-driven storage system. It does not treat the application machine's filesystem as the permanent home of users' cloud
 files. Instead, PostgreSQL records each user's folders and file metadata, while file bytes are divided into parts and stored as Discord attachments.
 
-Discord is the sole storage backend. It stores file parts as attachments in a configured dump channel. PostgreSQL records the byte size, MIME type,
-logical directory, modification time, and an ordered JSONB list of two-element chunk-link pairs: `[message reference, nullable direct CDN URL]`.
-The message reference is the durable fallback; CDN URLs are refreshed when they expire. The original file is reconstructed by downloading those parts
-in order.
+Discord is the sole storage backend. It stores file parts as attachments in configured dump channels. PostgreSQL records the byte size, MIME type,
+logical directory, modification time, and an ordered `TEXT[]` containing only each part's `channel_id/message_id` reference. The original file is
+reconstructed by resolving those message references and downloading the attachments in order. Temporary attachment URLs are obtained from Discord at
+read time and are never written to PostgreSQL or cached by the backend.
 
 The application provides these user-facing capabilities:
 
@@ -323,8 +323,7 @@ only when its database metadata and all expected remote parts agree.
 This separation means:
 
 - Renaming or moving a file normally changes metadata; it does not need to re-upload its bytes.
-- A file's `links` order is significant. Each JSONB entry is `[channel_id/message_id, cdn_url_or_null]`, and its position represents the part order used
-  during reconstruction. The message reference is durable; a Discord CDN URL is an optional fast path that is refreshed from the message when expired.
+- A file's `links` order is significant. It is a PostgreSQL `TEXT[]` of `channel_id/message_id` references, and each array position represents the part order used during reconstruction. No attachment URL is persisted.
 - Losing the metadata database can make remote attachments difficult to associate with users and filenames, even if the remote messages still exist.
 - Backing up the database is therefore as important as keeping the storage backend content.
 
@@ -340,8 +339,8 @@ Registration creates a default logical directory at `/home`. The dashboard uses 
 
 The application uses one storage implementation: `core.discord_storage.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
 parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently forty-eight per active file, subject to the process-wide forty-eight-slot storage cap), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
-`links` JSONB array stores one two-element pair for every part: the Discord message reference and a nullable CDN URL. Existing Discord message
-references are retained by the database migration, and CDN URLs can be refreshed from the message when they expire.
+`public.file_links.links` column is a PostgreSQL `TEXT[]` containing one `channel_id/message_id` reference per part. The migration preserves every
+first-element message reference in its original order and discards all saved temporary attachment URLs.
 
 ### 4. Cache and transfer files are disposable
 
@@ -444,19 +443,17 @@ temporary files and reports a restart-required failure rather than silently trea
 Temporary browser upload files are stored beneath `TRANSFER_PATH` in a per-user/job layout. In source mode this is under `data/transfer/`, the runtime
 scratch space whose staging folders are isolated and cleaned asynchronously when the application shuts down.
 
-### Discord message and CDN references
+### Discord message references and attachment downloads
 
-Each stored chunk is represented in the application model by an ordered `File.links` pair: the Discord message reference plus an optional CDN attachment URL.
-PostgreSQL stores those pairs separately in `public.file_links`, keyed one-to-one by `file_id`. The `public.files` table contains display and ownership
+Each stored chunk is represented in the application model by one ordered `File.links` string: its durable `channel_id/message_id` reference.
+PostgreSQL stores those references separately in `public.file_links`, keyed one-to-one by `file_id`. The `public.files` table contains display and ownership
 metadata only; it has no `links` column. Normal file listings and account-cache rebuilds fetch only the small part count from `file_links`, not the
-large JSONB arrays. The backend hydrates the pairs only when a file is opened for content access.
+reference arrays. The backend hydrates references only when a file is opened for content access.
 
-- **Discord:** each successful upload returns the Discord message ID and the attachment's current `url` from the same message response. The upload pipeline
-  keeps the pair together by chunk index and writes the complete ordered list to `file_links` in the same database transaction as the file metadata.
-  Downloads try the saved CDN URL first; when it has expired, StoreLimitless fetches the Discord message by ID, downloads from the newly returned
-  attachment URL, and updates only that part's URL in `file_links`, preserving the original message reference.
-This means a newly uploaded Discord file already has both references before its first download. Refreshing an expired CDN URL remains a later recovery path,
-not the way the first CDN URL is populated.
+- **Discord:** each successful upload returns the channel/message reference. The upload pipeline keeps references ordered by their original chunk index
+  and writes the complete `TEXT[]` to `file_links` in the same database transaction as the file metadata. Downloads fetch the source Discord message,
+  obtain the attachment URL returned by that message, and use it only for the active download. Temporary attachment URLs are never stored in PostgreSQL,
+  copied into the process-local file-link cache, or refreshed back into `file_links`.
 
 ### Remote-link imports
 
@@ -737,11 +734,11 @@ Directory paths are unique per username. Directory moves/renames must update des
 | `type`         | MIME type.                                             |
 | `size`         | Total file size in bytes.                              |
 | `modified_at`  | Last metadata modification time.                       |
-| `links`        | Ordered PostgreSQL `JSONB` array of `[message_reference, cdn_url_or_null]` chunk pairs. |
+| `links`        | Ordered PostgreSQL `TEXT[]` of `channel_id/message_id` references, one per part. |
 | `deleted_at`   | Nullable trash marker.                                 |
 | `username`     | Owning account.                                        |
 
-The file record points to remote bytes; it is not the full file content itself. Keep the link-pair array ordered and consistent with the part size and
+The file record points to remote bytes; it is not the full file content itself. Keep the text-array references ordered and consistent with the part size and
 recorded file size.
 
 
