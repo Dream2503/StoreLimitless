@@ -103,7 +103,7 @@ class MemoryManager:
     ValueTypes = Literal["Progress", "Directory", "File", "User"]
     _state: Any
     _metadata_flights = SingleFlight[None]()
-    _link_flights = SingleFlight[list[tuple[str, str | None]]]()
+    _link_flights = SingleFlight[list[str]]()
     FILE_LINK_TTL_SECONDS = 3600
     _dirty_accounts: set[str] = set()
     _account_cache_locks: dict[str, Lock] = {}
@@ -137,7 +137,7 @@ class MemoryManager:
         cls._dirty_accounts.clear()
         cls._account_cache_locks.clear()
         cls._metadata_flights = SingleFlight[None]()
-        cls._link_flights = SingleFlight[list[tuple[str, str | None]]]()
+        cls._link_flights = SingleFlight[list[str]]()
         cls._state = ProcessMemory()
         try:
             await cls._state.initialize()
