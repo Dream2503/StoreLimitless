@@ -86,6 +86,14 @@ def safe_probe_error(stderr):
     return "unclassified decoder error"
 
 
+def parse_positive_number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and number > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
 def parse_duration(data):
     def positive(value):
         try:
@@ -115,7 +123,21 @@ def parse_duration(data):
     return max(values) if values else None
 
 
-async def probe_remote_duration(reader, name, mime, timeout=90):
+def parse_video_dimensions(data):
+    """Return the first valid video stream's encoded pixel dimensions."""
+    for item in data.get("streams", []):
+        if item.get("codec_type") != "video":
+            continue
+        try:
+            width, height = int(item.get("width", 0)), int(item.get("height", 0))
+        except (TypeError, ValueError):
+            continue
+        if width > 0 and height > 0:
+            return width, height
+    return None, None
+
+
+async def probe_remote_metadata(reader, name, mime, timeout=90):
     """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
 
     Only a random loopback URL is exposed. A forced demuxer and restricted
@@ -125,7 +147,7 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
     from aiohttp import web
     executable = ffprobe_executable()
     if executable is None:
-        return None, "ffprobe not installed"
+        return None, None, None, "ffprobe not installed"
     def read_header():
         reader.seek(0)
         return reader.read(4096)
@@ -133,10 +155,10 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
     detected = container_format(header)
     demuxer = detected or media_format(name, mime)
     if demuxer is None:
-        return None, "no safe FFprobe demuxer for format"
+        return None, None, None, "no safe FFprobe demuxer for format"
     length = reader.file.size
     if length <= 0:
-        return None, "empty media file"
+        return None, None, None, "empty media file"
     token = uuid.uuid4().hex
     lock = asyncio.Lock()
     failed = None
@@ -207,19 +229,22 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
         process = await asyncio.create_subprocess_exec(
             executable, "-v", "error", "-protocol_whitelist", "http,tcp",
             "-f", demuxer, "-probesize", "2097152", "-analyzeduration", "3000000",
-            "-show_entries", "format=duration:stream=duration,codec_type:stream_tags=DURATION", "-of", "json",
+            "-show_entries", "format=duration:stream=duration,codec_type,width,height:stream_tags=DURATION", "-of", "json",
             f"http://127.0.0.1:{port}/{token}",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
         )
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
         if process.returncode != 0:
-            return None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
-        duration = parse_duration(json.loads(stdout))
-        return duration, "FFprobe" if duration is not None else "FFprobe found no duration"
+            return None, None, None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
+        data = json.loads(stdout)
+        duration = parse_duration(data)
+        width, height = parse_video_dimensions(data)
+        reason = "FFprobe" if width and height else ("FFprobe found no video dimensions")
+        return duration, width, height, reason
     except asyncio.TimeoutError:
-        return None, "FFprobe timed out"
+        return None, None, None, "FFprobe timed out"
     except Exception as exc:
-        return None, "FFprobe: " + type(exc).__name__
+        return None, None, None, "FFprobe: " + type(exc).__name__
     finally:
         if process is not None and process.returncode is None:
             try:
@@ -228,3 +253,9 @@ async def probe_remote_duration(reader, name, mime, timeout=90):
                 pass
             await process.communicate()
         await runner.cleanup()
+
+
+async def probe_remote_duration(reader, name, mime, timeout=90):
+    """Backward-compatible duration-only wrapper for existing callers."""
+    duration, _width, _height, reason = await probe_remote_metadata(reader, name, mime, timeout)
+    return duration, reason
