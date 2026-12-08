@@ -22,9 +22,12 @@ BEGIN
             SELECT 1
             FROM public.file_links AS fl
             CROSS JOIN LATERAL jsonb_array_elements(fl.links) AS entry(value)
-            WHERE jsonb_typeof(entry.value) <> 'array'
-               OR jsonb_array_length(entry.value) <> 2
-               OR jsonb_typeof(entry.value -> 0) <> 'string'
+            WHERE CASE
+                WHEN jsonb_typeof(entry.value) = 'array' THEN
+                    jsonb_array_length(entry.value) <> 2
+                    OR jsonb_typeof(entry.value -> 0) <> 'string'
+                ELSE TRUE
+            END
         ) THEN
             RAISE EXCEPTION
                 'Cannot migrate public.file_links: found malformed message-reference pairs';
