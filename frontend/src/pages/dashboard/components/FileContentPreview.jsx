@@ -2,6 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
 import {sourceLanguage, tokenizeSource} from "../sourceSyntax.js";
+import {storedLineCount} from "./previewMetadata.js";
 
 import {PreviewMessage, getPreviewUrl, selectAllPreviewContent} from "./previewShared.jsx";
 import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
@@ -228,10 +229,41 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
 }
 
 /**
+ * Editor-shaped loading preview for text files. The metadata description is
+ * display-only and controls the number of placeholder logical lines.
+ */
+export function TextPreviewSkeleton({description}) {
+    const describedLineCount = storedLineCount(description);
+    const lineCount = Math.min(5000, Math.max(24, describedLineCount || 32));
+    const digits = Math.max(2, String(lineCount).length);
+
+    return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]" aria-label="Loading text file preview" role="status">
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-auto" style={{fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace', fontSize: "14px", lineHeight: "24px"}}>
+            <div aria-hidden="true" className="sticky left-0 shrink-0 select-none border-r border-[#2e2e2e] bg-[#171717] px-3 text-right text-[#555]" style={{minWidth: (digits + 3) + "ch"}}>
+                {Array.from({length: lineCount}, (_, index) => <div key={index} className="h-6">{index + 1}</div>)}
+            </div>
+            <div className="min-w-0 flex-1 px-4 py-4">
+                {Array.from({length: lineCount}, (_, index) => {
+                    const width = 18 + ((index * 37 + 23) % 73);
+                    return <div key={index} className="flex h-6 items-center">
+                        <span className="sl-skeleton-shimmer block h-2.5 rounded-sm" style={{width: width + "%"}}/>
+                    </div>;
+                })}
+            </div>
+        </div>
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">
+            <span>{describedLineCount ? describedLineCount.toLocaleString() : "—"} {describedLineCount === 1 ? "line" : "lines"}</span>
+            <span className="min-w-0 truncate">Plain text</span>
+            <span className="shrink-0">Loading…</span>
+        </footer>
+    </div>;
+}
+
+/**
  * Render a plain text file or a small safe Markdown subset.
  * @param {{fileId: string, kind: "text" | "markdown", navigate: Function}} props
  */
-export default function FileContentPreview({fileId, fileName, kind, navigate, publicToken, onRegisterActions, resumeState, onResumeStateChange}) {
+export default function FileContentPreview({fileId, fileName, kind, description, navigate, publicToken, onRegisterActions, resumeState, onResumeStateChange}) {
     const [content, setContent] = useState("");
     const [draft, setDraft] = useState("");
     const [loading, setLoading] = useState(true);
@@ -355,7 +387,7 @@ export default function FileContentPreview({fileId, fileName, kind, navigate, pu
 
     useEffect(() => () => onRegisterActions?.(null), [onRegisterActions]);
 
-    if (loading) return <PreviewMessage message="Loading file…"/>;
+    if (loading) return kind === "text" ? <TextPreviewSkeleton description={description}/> : <PreviewMessage message="Loading file…"/>;
     if (error) return <PreviewMessage message={error}/>;
 
     return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]">
