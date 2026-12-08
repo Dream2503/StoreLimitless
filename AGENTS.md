@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Removed the numeric item count beside the Favorites heading in both the loaded section and its skeleton preview; the favorite file/folder counters remain available for loading behavior.
+
+
 - **2026-12-08:** Favorites on Home now use the standard file-table presentation for both loaded content and skeleton previews, including the column header row, favorite star, per-file options menu, and the divider above the Favorites section.
 
 
