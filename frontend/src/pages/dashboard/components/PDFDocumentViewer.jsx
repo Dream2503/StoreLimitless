@@ -140,6 +140,47 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     </div>;
 }
 
+export function PDFLoadingSkeleton({description}) {
+    const displayedPageCount = storedPageCount(description);
+    return (
+                <div className="mx-auto flex w-full max-w-[860px] flex-col items-center gap-6" aria-label="Loading PDF preview" aria-busy="true">
+                    {Array.from({length: Math.min(Math.max(displayedPageCount || 2, 2), 3)}, (_, pageIndex) => (
+                        <div
+                            key={pageIndex}
+                            className="relative w-full max-w-[816px] overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+                            style={{aspectRatio: "8.5 / 11"}}
+                        >
+                            <div className="absolute inset-0 animate-pulse p-[8%]">
+                                <div className="mb-[7%] flex items-center justify-between">
+                                    <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
+                                    <div className="h-2 w-[12%] rounded-sm bg-[#e5e5e5]"/>
+                                </div>
+                                <div className="mb-[6%] h-5 w-[62%] rounded-sm bg-[#d8d8d8]"/>
+                                <div className="mb-[8%] space-y-2">
+                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[96%] rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[91%] rounded-sm bg-[#e2e2e2]"/>
+                                </div>
+                                <div className="mb-[7%] h-[18%] w-full rounded-sm border border-[#e6e6e6] bg-[#eeeeee]"/>
+                                <div className="space-y-2">
+                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[94%] rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[98%] rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[86%] rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[92%] rounded-sm bg-[#e2e2e2]"/>
+                                    <div className="h-2 w-[72%] rounded-sm bg-[#e2e2e2]"/>
+                                </div>
+                                <div className="absolute bottom-[5%] left-[8%] right-[8%] flex justify-between">
+                                    <div className="h-2 w-[18%] rounded-sm bg-[#e8e8e8]"/>
+                                    <div className="h-2 w-[8%] rounded-sm bg-[#e8e8e8]"/>
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+    );
+}
+
 export function PDFDocumentViewer({streamUrl, fileName, description, resumeState, onResumeStateChange}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [prefetch, setPrefetch] = useState(null);
@@ -625,43 +666,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {loading && (
-                <div className="mx-auto flex w-full max-w-[860px] flex-col items-center gap-6" aria-label="Loading PDF preview" aria-busy="true">
-                    {Array.from({length: Math.min(Math.max(displayedPageCount || 2, 2), 3)}, (_, pageIndex) => (
-                        <div
-                            key={pageIndex}
-                            className="relative w-full max-w-[816px] overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                            style={{aspectRatio: "8.5 / 11"}}
-                        >
-                            <div className="absolute inset-0 animate-pulse p-[8%]">
-                                <div className="mb-[7%] flex items-center justify-between">
-                                    <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
-                                    <div className="h-2 w-[12%] rounded-sm bg-[#e5e5e5]"/>
-                                </div>
-                                <div className="mb-[6%] h-5 w-[62%] rounded-sm bg-[#d8d8d8]"/>
-                                <div className="mb-[8%] space-y-2">
-                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[96%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[91%] rounded-sm bg-[#e2e2e2]"/>
-                                </div>
-                                <div className="mb-[7%] h-[18%] w-full rounded-sm border border-[#e6e6e6] bg-[#eeeeee]"/>
-                                <div className="space-y-2">
-                                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[94%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[98%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[86%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[92%] rounded-sm bg-[#e2e2e2]"/>
-                                    <div className="h-2 w-[72%] rounded-sm bg-[#e2e2e2]"/>
-                                </div>
-                                <div className="absolute bottom-[5%] left-[8%] right-[8%] flex justify-between">
-                                    <div className="h-2 w-[18%] rounded-sm bg-[#e8e8e8]"/>
-                                    <div className="h-2 w-[8%] rounded-sm bg-[#e8e8e8]"/>
-                                </div>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            )}
+            {loading && <PDFLoadingSkeleton description={description}/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!loading && !loadError && documentProxy && layout && (
                 <div
