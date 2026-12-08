@@ -2,7 +2,7 @@
 File model and persistence operations. File metadata is stored in PostgreSQL and mirrored in MemoryManager for lookup, listing, trash, and restore operations.
 """
 
-from asyncio import Lock, to_thread
+from asyncio import to_thread
 from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,7 +10,6 @@ from typing import Any, cast
 
 from pydantic import Field
 from .base import StoreLimitlessModel
-from backend.database.postgres_types import Jsonb
 
 from backend.database.connection import POOL
 from backend.database.state_store import MemoryManager
@@ -19,7 +18,6 @@ from core.utils import write_log
 
 
 SYSTEM_CLIPBOARD_FILE_NAME = ".clipboard.json"
-_FILE_LINK_UPDATE_LOCKS: dict[tuple[str, int], Lock] = {}
 
 
 class File(StoreLimitlessModel):
@@ -37,7 +35,7 @@ class File(StoreLimitlessModel):
     metadata_checked: bool = Field(default=False, exclude=True)
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
-    links: list[tuple[str, str | None]]
+    links: list[str]
     links_loaded: bool = Field(default=True, exclude=True)
     cached_part_count: int = Field(default=0, exclude=True)
     username: str
@@ -153,7 +151,7 @@ class File(StoreLimitlessModel):
                     VALUES (%s, %s)
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     """,
-                    (self.id, Jsonb(self.links)),
+                    (self.id, self.links),
                 )
                 connection.commit()
 
@@ -396,7 +394,7 @@ class File(StoreLimitlessModel):
                     else:
                         part_row = connection.execute(
                             """
-                            SELECT jsonb_array_length(links) AS total_parts
+                            SELECT cardinality(links) AS total_parts
                             FROM public.file_links
                             WHERE file_id = %s;
                             """,
@@ -448,46 +446,45 @@ class File(StoreLimitlessModel):
             staged.metadata_checked = True
         previous_modified = self.modified_at
         modified = datetime.now(timezone.utc)
-        lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
-        async with lock:
-            def commit():
-                with POOL.connection() as connection:
-                    try:
-                        row = connection.execute(
-                            """
-                            UPDATE public.files
-                            SET size = %s, type = %s, modified_at = %s, description = %s
-                            WHERE id = %s AND username = %s AND directory_id = %s
-                              AND name = %s AND modified_at = %s AND deleted_at IS NULL
-                            RETURNING public_slug;
-                            """,
-                            (staged.size, staged.type, modified, staged.description,
-                             self.id, self.username, self.directory_id, self.name, previous_modified),
-                        ).fetchone()
-                        if row is None:
-                            raise OSError("File changed before save; reopen and retry")
-                        connection.execute(
-                            """
-                            INSERT INTO public.file_links (file_id, links)
-                            VALUES (%s, %s)
-                            ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
-                            """,
-                            (self.id, Jsonb(staged.links)),
-                        )
-                        connection.commit()
-                        return str(row["public_slug"])
-                    except Exception:
-                        connection.rollback()
-                        raise
 
-            self.public_slug = await to_thread(commit)
-            self.size = staged.size
-            self.type = staged.type
-            self.description = staged.description
-            self.links = list(staged.links)
-            self.links_loaded = True
-            self.modified_at = modified
-            await MemoryManager.set(f"user:{self.username}:files", self)
+        def commit():
+            with POOL.connection() as connection:
+                try:
+                    row = connection.execute(
+                        """
+                        UPDATE public.files
+                        SET size = %s, type = %s, modified_at = %s, description = %s
+                        WHERE id = %s AND username = %s AND directory_id = %s
+                          AND name = %s AND modified_at = %s AND deleted_at IS NULL
+                        RETURNING public_slug;
+                        """,
+                        (staged.size, staged.type, modified, staged.description,
+                         self.id, self.username, self.directory_id, self.name, previous_modified),
+                    ).fetchone()
+                    if row is None:
+                        raise OSError("File changed before save; reopen and retry")
+                    connection.execute(
+                        """
+                        INSERT INTO public.file_links (file_id, links)
+                        VALUES (%s, %s)
+                        ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
+                        """,
+                        (self.id, staged.links),
+                    )
+                    connection.commit()
+                    return str(row["public_slug"])
+                except Exception:
+                    connection.rollback()
+                    raise
+
+        self.public_slug = await to_thread(commit)
+        self.size = staged.size
+        self.type = staged.type
+        self.description = staged.description
+        self.links = list(staged.links)
+        self.links_loaded = True
+        self.modified_at = modified
+        await MemoryManager.set(f"user:{self.username}:files", self)
 
     async def download_part(
             self,
@@ -497,7 +494,7 @@ class File(StoreLimitlessModel):
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
     ) -> bytes:
-        """Download and validate one Discord-backed chunk, refreshing an expired CDN URL."""
+        """Download and validate one Discord-backed chunk using its durable message reference."""
 
         await self.ensure_links()
         if part_index < 0 or part_index >= len(self.links):
@@ -505,21 +502,12 @@ class File(StoreLimitlessModel):
 
         from core.discord_storage import Discord
 
-        message_reference, cdn_url = self.links[part_index]
-        data, refreshed_cdn_url = await Discord.download_with_cdn(
-            message_reference,
-            cdn_url,
+        return await Discord.download(
+            self.links[part_index],
             expected_size,
             on_request_started=on_request_started,
             on_bytes_received=on_bytes_received,
         )
-        if refreshed_cdn_url != cdn_url:
-            await self.update_cdn_link(part_index, refreshed_cdn_url)
-
-        if expected_size is not None and len(data) != expected_size:
-            raise OSError(f"Downloaded {len(data)} bytes; expected {expected_size}")
-
-        return data
 
     async def stream_part(
             self,
@@ -531,7 +519,7 @@ class File(StoreLimitlessModel):
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
     ) -> AsyncGenerator[bytes]:
-        """Yield a selected storage-part byte range directly from the Discord CDN."""
+        """Yield a selected storage-part byte range using its durable message reference."""
 
         await self.ensure_links()
         if part_index < 0 or part_index >= len(self.links):
@@ -541,15 +529,11 @@ class File(StoreLimitlessModel):
 
         from core.discord_storage import Discord
 
-        message_reference, cdn_url = self.links[part_index]
-        refreshed_urls: list[str] = []
-        iterator = Discord.stream_download_with_cdn(
-            message_reference,
-            cdn_url,
+        iterator = Discord.stream_download(
+            self.links[part_index],
             expected_size,
             range_start,
             range_end,
-            refreshed_url=refreshed_urls,
             on_request_started=on_request_started,
             on_bytes_received=on_bytes_received,
         )
@@ -558,74 +542,6 @@ class File(StoreLimitlessModel):
                 yield data
         finally:
             await iterator.aclose()
-            if refreshed_urls and refreshed_urls[0] != cdn_url:
-                try:
-                    await self.update_cdn_link(part_index, refreshed_urls[0])
-                except Exception as error:
-                    write_log(
-                        "WARNING",
-                        Database,
-                        "STREAM CDN LINK",
-                        self.username,
-                        f"Could not persist refreshed CDN link for file_id={self.id} "
-                        f"part={part_index}: {error.__class__.__name__}",
-                    )
-
-    async def update_cdn_link(self, part_index: int, cdn_url: str | None) -> None:
-        """Atomically refresh one chunk's cached CDN URL in PostgreSQL and MemoryManager."""
-
-        await self.ensure_links()
-        if self.id is None:
-            raise ValueError("File has no ID")
-        if part_index < 0 or part_index >= len(self.links):
-            raise IndexError(f"Chunk index {part_index} is outside file {self.id}'s link list")
-
-        lock = _FILE_LINK_UPDATE_LOCKS.setdefault((self.username, self.id), Lock())
-        async with lock:
-            message_reference, current_cdn_url = self.links[part_index]
-            if current_cdn_url == cdn_url:
-                return
-
-            with POOL.connection() as connection:
-                try:
-                    updated = connection.execute(
-                        """
-                        UPDATE public.file_links AS fl
-                        SET links = jsonb_set(
-                            fl.links,
-                            ARRAY[%s::text, '1'],
-                            COALESCE(to_jsonb(%s::text), 'null'::jsonb),
-                            true
-                        )
-                        FROM public.files AS f
-                        WHERE fl.file_id = f.id
-                          AND f.id = %s
-                          AND f.username = %s
-                          AND f.modified_at = %s
-                          AND fl.links -> %s::int ->> 0 = %s
-                        RETURNING fl.links;
-                        """,
-                        (str(part_index), cdn_url, self.id, self.username,
-                         self.modified_at, part_index, message_reference),
-                    ).fetchone()
-
-                    if updated is None:
-                        # An older open stream may refresh a CDN URL after a
-                        # replacement. Never write its attachment into new content.
-                        connection.rollback()
-                        return
-
-                    connection.commit()
-                except Exception:
-                    connection.rollback()
-                    raise
-
-            raw_links = updated["links"]
-            self.links = [
-                (str(pair[0]), str(pair[1]) if pair[1] is not None else None)
-                for pair in raw_links
-            ]
-            await MemoryManager.set(f"user:{self.username}:files", self)
 
     async def move_to_trash(self) -> None:
         """Mark the file as deleted by setting deleted_at and modified_at to the current UTC time, then persist the change."""
