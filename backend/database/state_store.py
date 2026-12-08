@@ -740,6 +740,8 @@ class MemoryManager:
                     "created_at": value.created_at.isoformat(),
                     "home_directory_count": str(value.home_directory_count),
                     "home_file_count": str(value.home_file_count),
+                    "favorite_file_count": str(value.favorite_file_count),
+                    "favorite_folder_count": str(value.favorite_folder_count),
                 }
                 directory_mapping = {
                     str(directory["id"]): dumps(directory, default=str)
