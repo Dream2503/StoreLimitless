@@ -458,6 +458,24 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 browserShakaRef.current = controller.player;
                 browserShakaDestroyRef.current = destroyController;
                 browserShakaReloadRef.current = controller.reload;
+                // Shaka owns the Matroska MediaSource timeline. Restore through
+                // Shaka's load(startTime) API after its manifest is attached,
+                // instead of racing a currentTime assignment against MSE setup.
+                const savedPosition = Math.max(0, Number(resumeAt) || 0);
+                if (savedPosition > 0) {
+                    await controller.reload(savedPosition);
+                    if (cancelled) {
+                        await controller.destroy().catch(() => {});
+                        return;
+                    }
+                }
+                const restoredVideo = videoRef.current;
+                if (restoredVideo && Number.isFinite(restoredVideo.duration) && restoredVideo.duration > 0) {
+                    const actualPosition = Number(restoredVideo.currentTime) || 0;
+                    playbackSnapshotRef.current = {currentTime:actualPosition, duration:restoredVideo.duration};
+                    setCurrentTime(actualPosition);
+                }
+                resumeAppliedRef.current = true;
                 controller.refreshTracks();
                 setPlaybackError("");
                 clearBufferWatchdog();
@@ -526,7 +544,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 console.warn("Could not release the browser MKV player:", error);
             });
         };
-    }, [active, clearBufferWatchdog, isAndroidWebView, streamUrl, useBrowserShaka]);
+    }, [active, clearBufferWatchdog, isAndroidWebView, resumeAt, streamUrl, useBrowserShaka]);
 
     // When Shaka rejects a Matroska codec (4032), let the browser's native
     // demuxer try the original range-stream URL instead of leaving the video
@@ -1048,7 +1066,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [activityFileId, streamUrl]);
 
     useEffect(() => {
-        if (!active || useMovi || resumeAppliedRef.current || !activityFileId) return undefined;
+        if (!active || useMovi || useBrowserShaka || resumeAppliedRef.current || !activityFileId) return undefined;
         if (!Number.isFinite(resumeAt) || resumeAt <= 0) {
             resumeAppliedRef.current = true;
             return undefined;
