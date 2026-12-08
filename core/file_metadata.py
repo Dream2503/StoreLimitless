@@ -469,19 +469,20 @@ async def describe_local(path, name, mime, size):
     if not kind(name,mime):
         return None
     def run():
+        result = None
         try:
             if path.stat().st_size != size:
                 return None
             with path.open("rb") as stream:
                 result = describe(stream,name,mime,size)
-            if is_video_media(name, mime):
-                video = probe_local_video_metadata(path, result)
-                if video is not None:
-                    return video
-            if result is not None:
-                return result
         except Exception:
             pass
+        if is_video_media(name, mime):
+            video = probe_local_video_metadata(path, result)
+            if video is not None:
+                return video
+        if result is not None:
+            return result
         if kind(name,mime) == "media" and shutil.which("ffprobe"):
             try:
                 output = subprocess.run(
