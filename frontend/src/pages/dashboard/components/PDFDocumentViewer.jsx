@@ -761,8 +761,8 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             {showSkeleton && <PDFLoadingSkeleton
                 description={description}
                 pageNumber={displayPageNumber}
-                zoom={displayZoom}
-                fitToWidth={displayFitToWidth}
+                zoom={zoom}
+                fitToWidth={fitToWidth}
                 containerWidth={containerWidth}
                 layout={layout}
                 pageGeometry={pageGeometry}
