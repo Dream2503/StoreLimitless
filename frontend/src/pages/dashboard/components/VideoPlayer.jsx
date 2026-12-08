@@ -1044,6 +1044,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         lastQueuedPositionRef.current = null;
         playbackWasStartedRef.current = false;
         endedRef.current = false;
+        playbackSnapshotRef.current = null;
     }, [activityFileId, streamUrl]);
 
     useEffect(() => {
@@ -1058,41 +1059,46 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         }
         const video = videoRef.current;
         if (!video) return undefined;
+        let requested = false;
         let applied = false;
-        const apply = () => {
-            if (applied || !video.isConnected || !Number.isFinite(video.duration) || video.duration <= 0) return;
-            const target = Math.min(resumeAt, video.duration);
-            const ranges = video.seekable;
-            if (ranges?.length) {
-                let available = false;
-                for (let i = 0; i < ranges.length; i++) {
-                    if (target >= ranges.start(i) - 0.5 && target <= ranges.end(i) + 0.5) {
-                        available = true;
-                        break;
-                    }
+        let target = resumeAt;
+        const verifySeek = () => {
+            if (applied || !requested || video.seeking) return;
+            if (Math.abs(video.currentTime - target) <= 1.5) {
+                applied = true;
+                resumeAppliedRef.current = true;
+                setCurrentTime(video.currentTime);
+                if (Number.isFinite(video.duration) && video.duration > 0) {
+                    playbackSnapshotRef.current = {currentTime:video.currentTime, duration:video.duration};
                 }
-                if (!available) return;
-            } else if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+                updateBuffered();
+            } else {
+                requested = false;
+            }
+        };
+        const apply = () => {
+            if (applied || requested || !video.isConnected || !Number.isFinite(video.duration) || video.duration <= 0) return;
+            target = Math.min(resumeAt, video.duration);
+            if (Math.abs(video.currentTime - target) <= 1.5 && !video.seeking) {
+                applied = true;
+                resumeAppliedRef.current = true;
+                setCurrentTime(video.currentTime);
+                playbackSnapshotRef.current = {currentTime:video.currentTime, duration:video.duration};
+                updateBuffered();
                 return;
             }
             try {
+                requested = true;
                 video.currentTime = target;
-                if (Math.abs(video.currentTime - target) > 1.5 && video.seeking !== true) return;
-                applied = true;
-                resumeAppliedRef.current = true;
-                setCurrentTime(target);
-                if (Number.isFinite(video.duration) && video.duration > 0) {
-                    playbackSnapshotRef.current = {currentTime:target, duration:video.duration};
-                }
-                updateBuffered();
+                queueMicrotask(verifySeek);
             } catch {
-                // Keep listening: range-backed streams may not expose the target range immediately.
+                requested = false;
             }
         };
         const events = ["loadedmetadata", "durationchange", "progress", "canplay", "loadeddata", "seeked"];
-        events.forEach((name) => video.addEventListener(name, apply));
+        events.forEach((name) => video.addEventListener(name, name === "seeked" ? verifySeek : apply));
         apply();
-        return () => events.forEach((name) => video.removeEventListener(name, apply));
+        return () => events.forEach((name) => video.removeEventListener(name, name === "seeked" ? verifySeek : apply));
     }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, streamUrl, updateBuffered, useMovi]);
 
 
