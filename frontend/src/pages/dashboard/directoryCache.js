@@ -58,6 +58,9 @@ function sessionCountKey(token, directoryId) {
 }
 
 function sessionDirectoryIndexKey(token) {
+    return "storelimitless:directory-index:" + encodeURIComponent(accountKey(token));
+}
+
 function sessionFavoriteCountsKey(token) {
     return SESSION_FAVORITE_COUNTS_PREFIX + encodeURIComponent(accountKey(token));
 }
@@ -93,9 +96,6 @@ export function writeSessionFavoriteCounts(token, counts) {
     } catch {
         return false;
     }
-}
-
-    return "storelimitless:directory-index:" + encodeURIComponent(accountKey(token));
 }
 
 function readDirectoryIdIndex(token) {
