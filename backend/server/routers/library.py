@@ -202,7 +202,6 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
             raise HTTPException(422, "Invalid playback position")
         if position >= duration:
             position = 0
-            duration = 0
     with POOL.connection() as connection:
         owned = connection.execute(
             """SELECT f.id, COALESCE(f.tags, '[]'::jsonb) AS tags, COALESCE(f.resume_state, '{}'::jsonb) AS resume_state
@@ -248,29 +247,23 @@ def _update(username: str, fid: int, payload: ActivityUpdate):
                 (username, fid),
             )
         if position is not None:
-            if duration == 0:
-                connection.execute(
-                    "UPDATE public.files SET resume_state = '{}'::jsonb WHERE username = %s AND id = %s",
-                    (username, fid),
-                )
-            else:
-                existing_state = owned["resume_state"] or {}
-                if isinstance(existing_state, str):
-                    try:
-                        existing_state = json.loads(existing_state)
-                    except (TypeError, ValueError):
-                        existing_state = {}
-                playback_state = dict(existing_state) if isinstance(existing_state, dict) else {}
-                playback_state.update({
-                    "kind": payload.media_kind or playback_state.get("kind") or "video",
-                    "position_seconds": position,
-                    "duration_seconds": duration,
-                })
-                normalized = _normalize_resume_state(playback_state)
-                connection.execute(
-                    "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
-                    (json.dumps(normalized, separators=(",", ":"), allow_nan=False), username, fid),
-                )
+            existing_state = owned["resume_state"] or {}
+            if isinstance(existing_state, str):
+                try:
+                    existing_state = json.loads(existing_state)
+                except (TypeError, ValueError):
+                    existing_state = {}
+            playback_state = dict(existing_state) if isinstance(existing_state, dict) else {}
+            playback_state.update({
+                "kind": payload.media_kind or playback_state.get("kind") or "video",
+                "position_seconds": position,
+                "duration_seconds": duration,
+            })
+            normalized = _normalize_resume_state(playback_state)
+            connection.execute(
+                "UPDATE public.files SET resume_state = %s::jsonb WHERE username = %s AND id = %s",
+                (json.dumps(normalized, separators=(",", ":"), allow_nan=False), username, fid),
+            )
         if resume_state is not None:
             existing_state = owned["resume_state"] or {}
             if isinstance(existing_state, str):
