@@ -104,7 +104,7 @@ The application provides these user-facing capabilities:
   server streams the ZIP while reading source files from remote storage instead of staging a complete archive on disk. The browser manages the transfer.
 - Use dashboard keyboard shortcuts for selection, opening, renaming, trashing, permanent deletion, details, and parent-folder navigation. Mouse and touch
   users can also use context menus, drag selection, long-press selection, and drag-and-drop moves.
-- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player shows a 16:9 loading skeleton until the first video frame is rendered, then provides playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
+- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player shows an aspect-aware loading skeleton until the first video frame is rendered. Video descriptions store encoded dimensions alongside duration (for example, `1920 × 1080 px · 02:10:30`), allowing both the skeleton and player to use the source video's aspect ratio. The player provides playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
 - Use keyboard shortcuts on the upload page to return to the dashboard or trigger the upload/import action.
 - Rename and move files and folders, including bulk move operations. The move dialog supports browsing destinations and toggling an already-selected
   destination off.
@@ -1967,6 +1967,19 @@ This project should be treated as a self-hosted application that requires securi
 ---
 
 ## Developer guide
+
+### Video dimension metadata
+
+New video uploads store the encoded video dimensions and duration in the existing `public.files.description` field. The video skeleton and player use those dimensions to match the source aspect ratio before the first frame is rendered.
+
+To inspect and backfill existing video records, run from the repository root:
+
+```bash
+python -m scripts.tools.backfill_video_dimensions ~/env.py --dry-run
+python -m scripts.tools.backfill_video_dimensions ~/env.py
+```
+
+The utility loads the supplied local configuration file without copying it into the repository, connects to the configured PostgreSQL database and Discord bot, and probes candidate video records through bounded byte ranges. It does not download complete video files. Use `--limit N` to test a small batch or `--force` to re-probe records that already contain dimensions. The database update is conditional on the description remaining unchanged during inspection.
 
 ### Where to make changes
 
