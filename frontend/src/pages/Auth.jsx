@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {Link, useNavigate} from "react-router-dom";
+import {Link, useLocation, useNavigate} from "react-router-dom";
 import {API_URL} from "../api.js";
 import {AUTH_SESSION_START_EVENT, setAuthToken} from "./dashboard/utils.js";
 import {saveFavoriteCounts, saveHomeDirectoryCounts} from "./dashboard/directoryCache.js";
@@ -24,6 +24,7 @@ const inputClass = "w-full h-[38px] rounded-md border border-[#363636] bg-white/
  */
 export default function Auth({initialMode = "login"}) {
     const navigate = useNavigate();
+    const location = useLocation();
     const [isLogin, setIsLogin] = useState(initialMode !== "signup");
     /** @type {[AuthFormData, import("react").Dispatch<import("react").SetStateAction<AuthFormData>>]} */
     const [formData, setFormData] = useState({
@@ -78,7 +79,13 @@ export default function Auth({initialMode = "login"}) {
                 saveHomeDirectoryCounts(loginData.access_token, profileData);
                 saveFavoriteCounts(loginData.access_token, profileData);
                 window.dispatchEvent(new Event(AUTH_SESSION_START_EVENT));
-                navigate("/home");
+                const requestedLocation = location.state?.from;
+                const requestedPath = typeof requestedLocation?.pathname === "string"
+                    && requestedLocation.pathname.startsWith("/")
+                    && !requestedLocation.pathname.startsWith("//")
+                    ? requestedLocation.pathname + (typeof requestedLocation.search === "string" ? requestedLocation.search : "") + (typeof requestedLocation.hash === "string" ? requestedLocation.hash : "")
+                    : "/home";
+                navigate(requestedPath, {replace: true});
             } else {
                 setIsLogin(true);
                 setMessageIsError(false);
@@ -199,7 +206,7 @@ export default function Auth({initialMode = "login"}) {
                             setIsLogin(nextIsLogin);
                             setMessage("");
                             setMessageIsError(true);
-                            navigate(nextIsLogin ? "/login" : "/signup");
+                            navigate(nextIsLogin ? "/login" : "/signup", {state: location.state, replace: true});
                         }}
                         className="ml-1.5 text-[#fafafa] underline underline-offset-4 decoration-[#4d4d4d] hover:decoration-[#fafafa] transition-colors"
                     >
