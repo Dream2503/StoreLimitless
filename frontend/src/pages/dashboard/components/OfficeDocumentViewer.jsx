@@ -328,7 +328,11 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
                 <button aria-label="Zoom out" onClick={()=>setZoom(z=>Math.max(.5,z-.25))} className="rounded border px-2 py-1">−</button><button onClick={()=>setZoom(1)} className="rounded border px-2 py-1">{Math.round(zoom*100)}%</button><button aria-label="Zoom in" onClick={()=>setZoom(z=>Math.min(3,z+.25))} className="rounded border px-2 py-1">+</button>
             </div>
         </div>
-        <div ref={viewport} tabIndex={0} onKeyDown={handleOfficeKeys} data-office-keyboard-surface="true" onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
+        <div ref={viewport} tabIndex={0} onPointerDown={event=>{
+            const target=event.target;
+            if(target instanceof Element&&target.closest("button, a, input, textarea, select, [contenteditable='true'], [role='button']"))return;
+            event.currentTarget.focus({preventScroll:true});
+        }} onKeyDown={handleOfficeKeys} data-office-keyboard-surface="true" onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
             {error?<PreviewMessage message={error}/>:!data?<OfficeDocumentSkeleton kind={kind}/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:width>0?<div className="flex flex-col items-center" style={{width:Math.max(width,slideWidth),gap:SLIDE_GAP}}>
                 {data.slides.map((path,i)=><section key={i+":"+path} aria-label={`Slide ${i+1} of ${count}`} data-pptx-slide={i+1} className="relative shrink-0 overflow-hidden bg-[#1c241f] shadow-md" style={{width:slideWidth,height:slideHeight}}>
                     {i>=visible.first&&i<=visible.last?<LazySlide data={data} path={path} scale={scale}/>:null}
