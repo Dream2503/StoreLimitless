@@ -1613,6 +1613,19 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [active, playerTrackGroups, resumeState, selectPlayerTrack, streamUrl, turnCaptionsOff]);
 
 
+    // Capture the engine's initial selection when no preference exists yet.
+    useEffect(() => {
+        if (!active || !resumeState || resumeState.kind !== "video" || restoredTrackKindsRef.current.source !== streamUrl) return;
+        if (resumeTrackStateRef.current.audio_index == null && playerTrackGroups.audio.length) {
+            const selected = playerTrackGroups.audio.find((track) => track.selected) || playerTrackGroups.audio[0];
+            if (selected?.supported) saveSelectedTrack("audio", selected);
+        }
+        if (resumeTrackStateRef.current.subtitle_enabled == null) {
+            const selected = playerTrackGroups.text.find((track) => track.selected);
+            if (selected?.supported) saveSelectedTrack("text", selected);
+        }
+    }, [active, playerTrackGroups, resumeState, saveSelectedTrack, streamUrl]);
+
     const handleLoadedData = useCallback((event) => {
         if (useMovi) return;
         const video = event.currentTarget;
