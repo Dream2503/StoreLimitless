@@ -77,6 +77,7 @@ export default function DashboardWorkspace(props) {
         isHomeFolder,
         favoriteFolders = [],
         favoriteFiles = [],
+        favoriteSkeletonCounts = {file_count: 0, folder_count: 0, known: false},
         selectionSurfaceRef,
         handleSelectionMouseDown,
         handleTouchBackgroundStart,
@@ -120,7 +121,17 @@ export default function DashboardWorkspace(props) {
         {length: Math.min(30, Math.max(0, Number(skeletonCounts.file_count) || 0))},
         (_, index) => index,
     );
-    const hasSkeletonItems = folderSkeletons.length > 0 || fileSkeletons.length > 0;
+    const favoriteFolderSkeletons = Array.from(
+        {length: Math.min(24, Math.max(0, Number(favoriteSkeletonCounts.folder_count) || 0))},
+        (_, index) => index,
+    );
+    const favoriteFileSkeletons = Array.from(
+        {length: Math.min(30, Math.max(0, Number(favoriteSkeletonCounts.file_count) || 0))},
+        (_, index) => index,
+    );
+    const hasFavoriteSkeletonItems = favoriteFolderSkeletons.length > 0 || favoriteFileSkeletons.length > 0;
+    const hasSkeletonItems = folderSkeletons.length > 0 || fileSkeletons.length > 0
+        || (isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems);
 
     return (<div className="flex h-screen w-full min-w-0 flex-1 flex-col md:ml-60">
         {/* Header */}
@@ -296,6 +307,43 @@ export default function DashboardWorkspace(props) {
                                     </div>
                                 </div>
                             </div>
+                        </section>}
+                        {isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems && <section>
+                            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
+                                <span className="material-symbols-outlined text-[18px] text-[#eec666]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">star</span>
+                                Favorites <span className="text-[11px] font-normal text-[#747f78]">{favoriteSkeletonCounts.folder_count + favoriteSkeletonCounts.file_count}</span>
+                            </h3>
+                            {favoriteFolderSkeletons.length > 0 && <div className="mb-6">
+                                <h4 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h4>
+                                <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                                    {favoriteFolderSkeletons.map(index => <div key={`favorite-folder-skeleton-${index}`}
+                                        className="sl-skeleton-shimmer relative min-h-[112px] min-w-0 rounded-lg border border-[#2e2e2e] p-4">
+                                        <div className="h-9 w-9 rounded-md sl-skeleton-block"/>
+                                        <div className="mt-3 h-3 w-3/4 rounded sl-skeleton-block"/>
+                                    </div>)}
+                                </div>
+                            </div>}
+                            {favoriteFileSkeletons.length > 0 && <div>
+                                <h4 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h4>
+                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
+                                    <div className="min-w-0 divide-y divide-[#2e2e2e] sm:min-w-[1100px]">
+                                        {favoriteFileSkeletons.map(index => <div key={`favorite-file-skeleton-${index}`}
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[45px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                            <div className="flex min-w-0 items-center gap-3">
+                                                <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
+                                                <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
+                                            </div>
+                                            <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-4/5 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-7 w-7 rounded-md sl-skeleton-block sm:block"/>
+                                        </div>)}
+                                    </div>
+                                </div>
+                            </div>}
                         </section>}
                         {(skeletonCounts.directory_count > folderSkeletons.length || skeletonCounts.file_count > fileSkeletons.length) && (
                             <p className="text-xs text-[#707070]" role="status">
