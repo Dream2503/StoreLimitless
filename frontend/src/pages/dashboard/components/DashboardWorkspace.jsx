@@ -826,10 +826,10 @@ export default function DashboardWorkspace(props) {
                                                             className="flex h-8 w-8 items-center justify-center rounded-md text-[#eec666] transition-colors hover:bg-white/10">
                                                             <span className="material-symbols-outlined text-[18px]" style={{fontVariationSettings: "'FILL' 1"}}>star</span>
                                                         </button>
-                                                        <button type="button" onClick={(event) => handleItemMenuButton(event, item)}
-                                                            onContextMenu={(event) => {event.preventDefault(); event.stopPropagation();}}
-                                                            title="File options" aria-label={`Options for file ${file.name}`} className={iconBtn}>
-                                                            <span className="material-symbols-outlined text-[18px]">more_vert</span>
+                                                        <button type="button" onClick={(event) => {event.stopPropagation(); openFolder(file.directory || "");}}
+                                                            title="Show file location" aria-label={`Show location of ${file.name}`}
+                                                            className="flex h-8 w-8 items-center justify-center rounded-md text-[#a8b5ad] transition-colors hover:bg-white/10 hover:text-[#3ecf8e]">
+                                                            <span className="material-symbols-outlined text-[18px]">visibility</span>
                                                         </button>
                                                 </div>
                                             </div>;
