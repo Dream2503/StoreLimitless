@@ -86,14 +86,6 @@ def safe_probe_error(stderr):
     return "unclassified decoder error"
 
 
-def parse_positive_number(value):
-    try:
-        number = float(value)
-        return number if math.isfinite(number) and number > 0 else None
-    except (ValueError, TypeError):
-        return None
-
-
 def parse_duration(data):
     def positive(value):
         try:
