@@ -2,6 +2,7 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
 import {SLIDE_GAP,slideViewport,slideScrollTarget} from "./slideScroll.js";
 import {PreviewMessage,getPreviewUrl} from "./previewShared.jsx";
 import {attr,child,children,descendants,relationshipId,fetchOfficePackage} from "./officePackage.js";
+import {OfficeDocumentSkeleton,OfficeSlideSkeleton} from "./OfficeDocumentSkeleton.jsx";
 
 const hex = value => /^[0-9a-f]{6}$/i.test(value || "") ? "#"+value : undefined;
 const num = (value, fallback=0) => Number.isFinite(Number(value)) && value != null ? Number(value) : fallback;
@@ -152,7 +153,7 @@ function LazySlide({data,path,scale}) {
         return()=>{cancelled=true;};
     },[data,path]);
     if(error)return <PreviewMessage message={error}/>;
-    if(!slide)return <PreviewMessage message="Loading slide…"/>;
+    if(!slide)return <OfficeSlideSkeleton/>;
     return <Slide slide={slide} width={data.width} height={data.height} scale={scale}/>;
 }
 
@@ -293,7 +294,7 @@ export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,r
             </div>
         </div>
         <div ref={viewport} onScroll={handleScroll} data-no-pull-refresh="true" className="min-h-0 min-w-0 flex-1 overflow-auto p-3" style={{overflowAnchor:"none",overscrollBehavior:"contain",overflowX:count&&zoom<=1?"hidden":undefined}}>
-            {error?<PreviewMessage message={error}/>:!data?<PreviewMessage message="Loading Office document…"/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:width>0?<div className="flex flex-col items-center" style={{width:Math.max(width,slideWidth),gap:SLIDE_GAP}}>
+            {error?<PreviewMessage message={error}/>:!data?<OfficeDocumentSkeleton kind={kind}/>:data.blocks?<article className="mx-auto bg-white p-5 text-black shadow-xl sm:p-10" style={{width:Math.max(1,Math.min(width,816)*zoom),fontFamily:"Arial, sans-serif",zoom:undefined}}><div style={{fontSize:14}}><WordBlocks blocks={data.blocks}/></div></article>:width>0?<div className="flex flex-col items-center" style={{width:Math.max(width,slideWidth),gap:SLIDE_GAP}}>
                 {data.slides.map((path,i)=><section key={i+":"+path} aria-label={`Slide ${i+1} of ${count}`} data-pptx-slide={i+1} className="relative shrink-0 overflow-hidden bg-[#1c241f] shadow-md" style={{width:slideWidth,height:slideHeight}}>
                     {i>=visible.first&&i<=visible.last?<LazySlide data={data} path={path} scale={scale}/>:null}
                 </section>)}
