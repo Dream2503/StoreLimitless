@@ -1621,7 +1621,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setTrackMenuType("");
     }, [isNativeMedia3, nativeBridge, saveSelectedTrack, useMovi]);
 
-    const selectPlayerTrack = useCallback((kind, track, {persist = true} = {}) => {
+    const selectPlayerTrack = useCallback(async (kind, track, {persist = true} = {}) => {
         if (!track?.supported) return false;
         if (useMovi) {
             const transport = moviTransportRef.current;
