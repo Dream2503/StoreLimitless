@@ -15,6 +15,19 @@ const FILE_SORT_OPTIONS = [
     ["description:asc", "Description · A–Z"], ["description:desc", "Description · Z–A"],
 ];
 
+function displayFileDescription(file) {
+    const description = String(file?.description ?? "").trim();
+    if (!description) return "—";
+    // Keep encoded dimensions in metadata for video aspect-ratio layout, but
+    // show only the duration in the dashboard's Description column.
+    if (/\.(?:mp4|m4v|mov|mkv|webm|avi|mpeg|mpg|ts|m2ts|flv|wmv|3gp|3g2)$/i.test(String(file?.name ?? ""))) {
+        const duration = /^\d{2,5}\s*[×x]\s*\d{2,5}\s*px\s*[·•]\s*(.+)$/i.exec(description);
+        if (duration) return duration[1].trim() || "—";
+        if (/^\d{2,5}\s*[×x]\s*\d{2,5}\s*px$/i.test(description)) return "—";
+    }
+    return description;
+}
+
 function fileProgressLabel(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state) return "";
@@ -666,7 +679,7 @@ export default function DashboardWorkspace(props) {
                                     </div>
 
                                     {/* Content description */}
-                                    <div className="hidden min-w-0 truncate text-xs tabular-nums text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
+                                    <div className="hidden min-w-0 truncate text-xs tabular-nums text-[#a8b5ad] sm:block" title={displayFileDescription(file)}>{displayFileDescription(file)}</div>
                                     {/* File size */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {formatFileSize(file.size)}
