@@ -312,7 +312,7 @@ export default function DashboardWorkspace(props) {
                             </div>
                             <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                 <div className="min-w-0 sm:min-w-[1100px]">
-                                    <div className="hidden h-[37px] min-h-[37px] sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                    <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                         {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
                                             <div key={`file-skeleton-heading-${index}`} className="text-xs font-medium text-[#a8b5ad]">
                                                 {label || <span className="sr-only">Progress</span>}
