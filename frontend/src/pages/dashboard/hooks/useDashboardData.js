@@ -152,9 +152,8 @@ export default function useDashboardData(currentFolder, navigate) {
             setPageError("");
 
             try {
-                // A soft refresh rebuilds metadata from PostgreSQL while retaining
-                // the last React listing and IndexedDB snapshot until the replacement
-                // succeeds, so a failed refresh cannot destroy the usable local copy.
+                // Always rebuild the complete listing from PostgreSQL. The response
+                // replaces React state only after the fresh database read succeeds.
                 const treeData = await getJSON(`${API_URL}/auth/tree?refresh=true`, token);
                 if (getToken() !== token) return;
                 const directoryData = treeData?.directories ?? treeData?.folders;
@@ -213,7 +212,6 @@ export default function useDashboardData(currentFolder, navigate) {
                 const nextLoadedPaths = new Set(normalizedMetadata.map((directory) => normalizeDirectoryPath(directory.path)));
 
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
-                if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                 loadedDirectoryPathsRef.current = nextLoadedPaths;
                 setLoadedDirectoryPaths(nextLoadedPaths);
                 setLastSuccessfulFetchAt(fetchedAt);
@@ -256,8 +254,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /**
-     * Refresh only one directory after a local write (for example, creating a
-     * folder or completing an upload). This never walks the rest of the tree.
+     * Refresh one directory from PostgreSQL after navigation or a local write.
      */
     const refreshDirectory = useCallback(async (requestedPath, {refreshFromPostgres = false} = {}) => {
         const path = normalizeDirectoryPath(requestedPath);
