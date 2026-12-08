@@ -308,7 +308,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="divide-y divide-[#2e2e2e]">
                                         {fileSkeletons.map(index => <div
                                             key={`file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[38px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
                                         >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
@@ -327,7 +327,7 @@ export default function DashboardWorkspace(props) {
                                             <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-7 w-7 rounded-md sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-8 w-8 rounded-md sl-skeleton-block sm:block"/>
                                         </div>)}
                                     </div>
                                 </div>
