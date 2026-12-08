@@ -151,7 +151,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const durationHint = storedDuration(file?.description);
     const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
     const estimatedDuration = duration <= 0 && durationHint?.estimated;
-    const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 2));
+    const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 10));
     const volumeRef = useRef(volume);
     const volumeWheelAccumulatorRef = useRef(0);
     const centerFeedbackSequenceRef = useRef(0);
@@ -188,7 +188,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     useEffect(() => {
         if (!resumeState || resumeState.kind !== "video") return;
         if (Number.isFinite(Number(resumeState.volume))) {
-            const savedVolume = Math.max(0, Math.min(2, Number(resumeState.volume)));
+            const savedVolume = Math.max(0, Math.min(10, Number(resumeState.volume)));
             volumeRef.current = savedVolume;
             setVolume(savedVolume);
             try { window.localStorage.setItem("storelimitless-player-volume", String(savedVolume)); } catch { /* Storage may be unavailable. */ }
@@ -626,7 +626,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }
             if (typeof state.buffering === "boolean") setBuffering(state.buffering);
             if (Number.isFinite(Number(state.volume))) {
-                const nextVolume = Math.max(0, Math.min(2, Number(state.volume)));
+                const nextVolume = Math.max(0, Math.min(10, Number(state.volume)));
                 volumeRef.current = nextVolume;
                 setVolume(nextVolume);
             }
@@ -1395,7 +1395,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     }, [onResumeStateChange]);
 
     const changeVolume = useCallback((nextVolume, feedback = true) => {
-        const next = Math.max(0, Math.min(2, Math.round(nextVolume * 100) / 100));
+        const next = Math.max(0, Math.min(10, Math.round(nextVolume * 100) / 100));
         volumeRef.current = next;
         setVolume(next);
         const nextMuted = next === 0;
@@ -1448,7 +1448,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
         if (!steps) return;
         const current = volumeRef.current;
-        const next = Math.max(0, Math.min(2, current + steps * 0.05));
+        const next = Math.max(0, Math.min(10, current + steps * 0.05));
         if (next === current) {
             volumeWheelAccumulatorRef.current = 0;
             return;
@@ -2659,7 +2659,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                     <button type="button" className="ytp-button" aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause (K)" : "Play (K)"} onClick={togglePlayback}>{icon(playing ? "pause" : "play")}</button>
                     <div className="ytp-volume">
                         <button type="button" className="ytp-button" aria-label={muted || volume === 0 ? "Unmute" : "Mute"} title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"} onClick={() => { toggleMute(); setVolumeExpanded((value) => !value); }}>{icon(muted || volume === 0 ? "muted" : "volume")}</button>
-                        <input className="ytp-volume-slider" type="range" min={0} max={2} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
+                        <input className="ytp-volume-slider" type="range" min={0} max={10} step={0.01} value={muted ? 0 : volume} aria-label="Volume" title={"Volume " + Math.round(volume * 100) + "%"} onChange={(event) => changeVolume(Number(event.target.value))} />
                     </div>
                     <span className="ytp-time" aria-live="off" title={duration <= 0 && durationHint ? "Stored duration; verifying playback timeline" : undefined}>{formatTime(currentTime)} / {estimatedDuration ? "~" : ""}{formatTime(displayedDuration)}</span>
                     <div className="ytp-spacer" />
