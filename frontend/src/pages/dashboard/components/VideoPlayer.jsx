@@ -805,81 +805,26 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     // MediaElementAudioSourceNode alive, but allow its downstream routing to be
     // rebuilt as soon as Matroska metadata reveals the actual channel layout.
     const configureBrowserAudioRouting = useCallback((sourceChannels = 0) => {
-        const context = audioContextRef.current;
         const source = audioSourceRef.current;
         const compressor = audioCompressorRef.current;
-        if (!context || !source || !compressor) return false;
+        if (!source || !compressor) return false;
 
-        // Do not rely on the asynchronous Matroska header scan to discover the
-        // channel count. That scan can fail or finish late through hosted tunnels.
-        // A ChannelSplitterNode exposes eight discrete outputs; outputs beyond
-        // the media's actual channel count are silent, so stereo remains stereo
-        // while 5.1/7.1 dialogue is available on its own center channel.
-        const ROUTED_CHANNEL_COUNT = 8;
-        const routingKey = Number(sourceChannels) || 0;
-        if (audioRoutingChannelsRef.current === routingKey) return true;
-
+        // Let Web Audio perform its standards-based speaker downmix. The old
+        // hand-built 8-channel matrix could discard or attenuate channels when
+        // Matroska channel order/layout differed from the assumed layout.
         try {
             source.disconnect();
-            audioSplitterRef.current?.disconnect();
-            audioMergerRef.current?.disconnect();
-            audioDownmixRef.current?.disconnect();
-            audioChannelGainsRef.current.forEach((node) => node.disconnect());
-
-            const splitter = context.createChannelSplitter(ROUTED_CHANNEL_COUNT);
-            const merger = context.createChannelMerger(2);
-            merger.channelInterpretation = "discrete";
-            const channelGains = [];
-
-            const route = (channel, output, level) => {
-                const channelGain = context.createGain();
-                channelGain.gain.value = level;
-                splitter.connect(channelGain, channel, 0);
-                channelGain.connect(merger, 0, output);
-                channelGains.push(channelGain);
-            };
-
-            // Matroska's common 5.1/7.1 channel order:
-            // L, R, C, LFE, surround/back L, surround/back R,
-            // additional surround L, additional surround R.
-            // The 8-output splitter also works when metadata is unavailable:
-            // absent source channels simply produce silent splitter outputs.
-            if (Number(sourceChannels) === 1) {
-                route(0, 0, 0.707);
-                route(0, 1, 0.707);
-            } else {
-                route(0, 0, 1);
-                route(1, 1, 1);
-                route(2, 0, 1.4);
-                route(2, 1, 1.4);
-                route(3, 0, 0.25);
-                route(3, 1, 0.25);
-                route(4, 0, 0.65);
-                route(5, 1, 0.65);
-                route(6, 0, 0.5);
-                route(7, 1, 0.5);
-            }
-
-            source.connect(splitter);
-            merger.connect(compressor);
-
-            audioSplitterRef.current = splitter;
-            audioMergerRef.current = merger;
-            audioDownmixRef.current = null;
-            audioChannelGainsRef.current = channelGains;
-            audioRoutingChannelsRef.current = routingKey;
-
-            console.info("StoreLimitless browser audio routing configured", {
+            source.channelInterpretation = "speakers";
+            source.channelCountMode = "max";
+            source.connect(compressor);
+            audioRoutingChannelsRef.current = Number(sourceChannels) || 0;
+            console.info("StoreLimitless MKV audio routing configured", {
                 detectedSourceChannels: Number(sourceChannels) || "unknown",
-                routedChannels: 8,
-                routingKey,
-                downmix: "explicit channel-by-channel surround-to-stereo matrix",
-                dialogueChannelBoost: "channel 2 (center) lifted to 1.4x into both stereo outputs",
-                metadataRequired: false,
+                downmix: "Web Audio speaker-layout downmix",
             });
             return true;
         } catch (error) {
-            console.warn("StoreLimitless could not configure browser audio channel routing:", error);
+            console.warn("StoreLimitless could not configure browser audio routing:", error);
             return false;
         }
     }, []);
@@ -911,9 +856,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             compressor.channelCount = 2;
             compressor.channelCountMode = "explicit";
             compressor.channelInterpretation = "speakers";
-            compressor.threshold.value = -30;
-            compressor.knee.value = 18;
-            compressor.ratio.value = 6;
+            compressor.threshold.value = -12;
+            compressor.knee.value = 12;
+            compressor.ratio.value = 3;
             compressor.attack.value = 0.003;
             compressor.release.value = 0.3;
 
