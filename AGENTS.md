@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Text-file previews now show an editor-shaped skeleton while file metadata, resume state, and the authenticated text stream load. The placeholder uses the stored `N lines` description for its logical row count and varied deterministic line widths; it does not change the underlying full-response text download or editor behavior. Skeleton rows are capped at 5,000 for UI safety.
+
+
 - **2026-12-08:** Removed the numeric item count beside the Favorites heading in both the loaded section and its skeleton preview; the favorite file/folder counters remain available for loading behavior.
 
 
