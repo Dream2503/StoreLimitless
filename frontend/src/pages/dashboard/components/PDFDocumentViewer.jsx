@@ -19,6 +19,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     const wrapperRef = useRef(null);
     const canvasRef = useRef(null);
     const [nearViewport, setNearViewport] = useState(false);
+    const [hasRendered, setHasRendered] = useState(false);
     // Unknown page heights use the first page aspect ratio until inspected.
     const {width: pageWidth, height: pageHeight} = size;
 
@@ -54,47 +55,55 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
         const canvas = canvasRef.current;
 
         const timer = window.setTimeout(async () => {
+            let stagingCanvas = null;
             try {
                 const page = await documentProxy.getPage(pageNumber);
-                if (cancelled) return;
+                if (cancelled || !canvas) return;
 
                 const actual = pageSize(page);
-                onPageSize(pageNumber, actual);
                 const viewport = page.getViewport({scale: pageWidth / actual.width});
-                const context = canvas?.getContext("2d", {alpha: false});
-
-                if (!canvas || !context) {
-                    throw new Error("Your browser could not create a PDF rendering surface.");
-                }
-
-                // Keep touch-device PDF zoom responsive: pinch gestures use the
-                // compositor-only preview, then repaint at a bounded bitmap size.
+                // Render off-screen: resizing the visible canvas clears its bitmap
+                // and caused white flashes whenever zoom or page geometry changed.
+                stagingCanvas = document.createElement("canvas");
                 const isTouchDisplay = window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth < 768;
                 const pixelBudget = isTouchDisplay ? 2000000 : 3000000;
                 const outputScale = Math.min(window.devicePixelRatio || 1, isTouchDisplay ? 1.25 : 2,
                     Math.sqrt(pixelBudget / Math.max(1, viewport.width * viewport.height)),
                     4096 / Math.max(1, viewport.width, viewport.height));
-                canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-                canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-
+                stagingCanvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+                stagingCanvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+                const context = stagingCanvas.getContext("2d", {alpha: false});
+                if (!context) throw new Error("Your browser could not create a PDF rendering surface.");
 
                 renderTask = page.render({
                     canvasContext: context,
                     viewport,
-                    transform: outputScale !== 1
-                        ? [outputScale, 0, 0, outputScale, 0, 0]
-                        : null,
+                    transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null,
                 });
                 await renderTask.promise;
-                if (!cancelled) finishForeground(true);
+                if (cancelled) return;
+
+                // Replace the bitmap in one paint; never expose a cleared canvas.
+                canvas.width = stagingCanvas.width;
+                canvas.height = stagingCanvas.height;
+                const visibleContext = canvas.getContext("2d", {alpha: false});
+                if (!visibleContext) throw new Error("Your browser could not create a PDF rendering surface.");
+                visibleContext.drawImage(stagingCanvas, 0, 0);
+                onPageSize(pageNumber, actual);
+                setHasRendered(true);
+                finishForeground(true);
             } catch (error) {
                 if (!cancelled) finishForeground(false);
                 if (!cancelled && (!error || error.name !== "RenderingCancelledException")) {
                     onError((error && error.message) || "Could not render this PDF page.");
                 }
+            } finally {
+                if (stagingCanvas) {
+                    stagingCanvas.width = 0;
+                    stagingCanvas.height = 0;
+                }
             }
         }, 0);
-
         return () => {
             cancelled = true;
             window.clearTimeout(timer);
@@ -124,18 +133,41 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
     return <div
         ref={wrapperRef}
         data-pdf-page={pageNumber}
-        className="absolute left-0 right-0 mx-auto flex shrink-0 justify-center bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+        className="absolute left-0 right-0 mx-auto flex shrink-0 justify-center overflow-hidden bg-white shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
         style={{
             top: `${top}px`,
             width: `${pageWidth}px`,
             height: `${pageHeight}px`,
         }}
     >
+        {!hasRendered && <div className="absolute inset-0 bg-[#f8f8f8]" aria-hidden="true">
+            <div className="absolute inset-0 p-[8%]">
+                <div className="mb-[7%] flex items-center justify-between">
+                    <div className="h-3 w-[24%] rounded-sm bg-[#dedede]"/>
+                    <div className="h-2 w-[12%] rounded-sm bg-[#e5e5e5]"/>
+                </div>
+                <div className="mb-[6%] h-5 w-[62%] rounded-sm bg-[#d8d8d8]"/>
+                <div className="mb-[8%] space-y-2">
+                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[96%] rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[91%] rounded-sm bg-[#e2e2e2]"/>
+                </div>
+                <div className="mb-[7%] h-[18%] w-full rounded-sm border border-[#e6e6e6] bg-[#eeeeee]"/>
+                <div className="space-y-2">
+                    <div className="h-2 w-full rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[94%] rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[98%] rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[86%] rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[92%] rounded-sm bg-[#e2e2e2]"/>
+                    <div className="h-2 w-[72%] rounded-sm bg-[#e2e2e2]"/>
+                </div>
+            </div>
+        </div>}
         <canvas
             ref={canvasRef}
             role="img"
             aria-label={`PDF page ${pageNumber}`}
-            className="block h-full w-full bg-white"
+            className={`relative block h-full w-full bg-transparent ${hasRendered ? "opacity-100" : "opacity-0"}`}
         />
     </div>;
 }
