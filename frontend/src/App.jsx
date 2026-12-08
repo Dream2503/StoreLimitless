@@ -218,7 +218,7 @@ function PersistentRoutePages() {
             <Route path="/" element={hasStoredSession ? <Navigate to="/home" replace/> : <Landing/>}/>
             <Route path="/guide" element={<Guide/>}/>
             <Route path="/guide/:topic" element={<Guide/>}/>
-            <Route path="/login" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="login"/>}/>
+            <Route path="/login" element={hasStoredSession && !location.state?.from ? <Navigate to="/home" replace/> : <Auth initialMode="login"/>}/>
             <Route path="/signup" element={hasStoredSession ? <Navigate to="/home" replace/> : <Auth initialMode="signup"/>}/>
             <Route path="/upload-tray" element={hasStoredSession ? <UploadTrayPage/> : <Navigate to="/" replace/>}/>
             <Route path="/clipboard" element={hasStoredSession ? <ClipboardPage/> : <Navigate to="/login" replace/>}/>
