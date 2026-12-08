@@ -281,8 +281,11 @@ export default function DashboardWorkspace(props) {
                         data-folder-count={skeletonCounts.directory_count}
                         data-file-count={skeletonCounts.file_count}
                     >
-                        {folderSkeletons.length > 0 && <section>
-                            <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Folders</h3>
+                        {folderSkeletons.length > 0 && <section className="mb-8">
+                            <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                                <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">folder</span>
+                                Folders
+                            </h3>
                             <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                                 {folderSkeletons.map(index => <div
                                     key={`folder-skeleton-${index}`}
@@ -294,8 +297,20 @@ export default function DashboardWorkspace(props) {
                             </div>
                         </section>}
                         {fileSkeletons.length > 0 && <section>
-                            <h3 className="mb-3 text-sm font-medium text-[#b4b4b4]">Files</h3>
-                            <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e]">
+                            <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                                <h3 className="flex items-center gap-2 text-sm font-medium text-[#b4b5b4]">
+                                    <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
+                                    Files
+                                </h3>
+                                <div className="relative flex min-w-0 max-w-full sm:hidden">
+                                    <div className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-[#343434] bg-[#202020] px-3 text-xs font-medium text-[#c9d5cd]">
+                                        <span className="material-symbols-outlined text-[17px] text-[#3ecf8e]" aria-hidden="true">sort</span>
+                                        Sort
+                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">expand_more</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                 <div className="min-w-0 sm:min-w-[1100px]">
                                     <div className="hidden h-[37px] min-h-[37px] sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_135px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                         {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) =>
