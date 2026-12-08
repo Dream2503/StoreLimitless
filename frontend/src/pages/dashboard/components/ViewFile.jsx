@@ -300,9 +300,14 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             writer.lastSent = "";
             writer.timer = null;
         }
-        const serialized = JSON.stringify(state);
+        // Track-selection callbacks intentionally send partial patches
+        // (audio first, subtitles later). Merge them with the last queued and
+        // persisted resume state so saving one index cannot erase the other.
+        const baseState = writer.latest || resumeLookup?.resumeState || {};
+        const mergedState = {...baseState, ...state, kind: state.kind || baseState.kind || "video"};
+        const serialized = JSON.stringify(mergedState);
         if (serialized === JSON.stringify(writer.latest)) return;
-        writer.latest = state;
+        writer.latest = mergedState;
         if (immediate) {
             flushResumeState();
             return;
