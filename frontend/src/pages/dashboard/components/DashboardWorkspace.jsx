@@ -1,6 +1,6 @@
 import {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
-import {displayFileDescription, formatDate, formatFileSize, getFileIcon} from "../utils.js";
+import {formatDate, formatFileSize, getFileIcon, stripTextLineEstimate} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
 
 /**
@@ -16,7 +16,7 @@ const FILE_SORT_OPTIONS = [
 ];
 
 function displayFileDescription(file) {
-    const description = displayFileDescription(file?.description);
+    const description = stripTextLineEstimate(file?.description);
     if (!description) return "—";
     // Keep encoded dimensions in metadata for video aspect-ratio layout, but
     // show only the duration in the dashboard's Description column.
