@@ -36,7 +36,7 @@ swift rb php sh bash zsh fish sql r lua pl pm ex exs erl hrl hs lhs scala sc dar
 graphql gql proto make cmake dockerfile gitignore editorconfig diff patch properties gradle markdown mdown mkd md
 bat cmd ps1 asm s v vhd vhdl tex rst srt vtt ass ssa nim zig sol""".split())
 MEDIA_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp mp3 m4a aac wav flac ogg opus wma aiff mka".split())
-VIDEO_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp".split())
+VIDEO_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp 3g2".split())
 IMAGE_EXTENSIONS = set("png jpg jpeg gif webp bmp tiff tif svg ico avif heic heif".split())
 OFFICE_EXTENSIONS = set("docx docm pptx pptm ppsx ppsm doc ppt pps".split())
 
