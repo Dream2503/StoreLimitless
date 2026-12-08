@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def fetch_video_rows(pool, limit: int) -> list[dict[str, Any]]:
+def fetch_video_rows(pool: Any, limit: int) -> list[dict[str, Any]]:
     """Fetch video candidates and their ordered Discord references without hydrating all account state."""
     suffixes = list(VIDEO_SUFFIXES)
     query = """
@@ -89,9 +89,8 @@ def normalize_links(value: object) -> list[tuple[str, str | None]]:
 async def backfill(args: argparse.Namespace) -> int:
     from backend.database.connection import POOL
     from core.discord_storage import Discord
-    from core.file_metadata import DEFAULT_REMOTE_BUDGET, duration_label, video_description
+    from core.file_metadata import DEFAULT_REMOTE_BUDGET, RemoteMetadataReader, duration_label, video_description
     from core.metadata_probe import probe_remote_metadata
-    from core.file_metadata import RemoteMetadataReader
 
     bot_thread = Thread(target=Discord.main, name="storelimitless-discord-maintenance", daemon=True)
     bot_thread.start()
