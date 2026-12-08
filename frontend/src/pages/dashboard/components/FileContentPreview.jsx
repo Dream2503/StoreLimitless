@@ -244,7 +244,7 @@ export function TextPreviewSkeleton({description}) {
             </div>
             <div className="min-w-0 flex-1 px-4 py-4">
                 {Array.from({length: lineCount}, (_, index) => {
-                    const width = 72 + ((index * 11 + 7) % 21);
+                    const width = 68 + Math.sin(index * 0.73) * 14 + Math.sin(index * 0.19 + 1.2) * 10 + Math.sin(index * 1.91) * 4;
                     return <div key={index} className="flex h-6 items-center">
                         <span className="sl-skeleton-shimmer block h-2.5 rounded-sm" style={{width: width + "%"}}/>
                     </div>;
