@@ -1151,7 +1151,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     });
     useEffect(() => {
         if (!useMovi || !active || !moviCanvasRef.current) return undefined;
-        const startPosition = endedRef.current ? 0 : (playbackSnapshotRef.current?.currentTime ?? resumeAt);
+        // The database checkpoint is authoritative on a fresh player mount.
+        // A snapshot may contain the new engine's initial 0:00 sample.
+        const startPosition = endedRef.current ? 0 : Math.max(0, Number(resumeAt) || 0);
         resumeAppliedRef.current = false;
         let cancelled = false, failed = false, player = null, transport = null, observer = null, interval = null, frameHandler = null;
         let lastProgress = Date.now(), previousTime = -1, lastPlaying = false, trackKey = "";
@@ -1233,7 +1235,32 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 applyMoviSettings(transport);
                 player.setSubtitleControlsPadding(controlsRef.current?.offsetHeight || 0);
                 const length = Number(player.getDuration());
-                if (startPosition > 0 && startPosition < length) await player.seek(startPosition);
+                const targetPosition = Number.isFinite(length) && length > 0
+                    ? Math.min(startPosition, length)
+                    : startPosition;
+                if (targetPosition > 0) {
+                    let restored = false;
+                    // Movi can resolve seek() before its demuxer has committed
+                    // the new timestamp. Verify the timeline and retry rather
+                    // than declaring restoration complete on a fulfilled promise.
+                    for (let attempt = 0; attempt < 6 && !cancelled && !failed; attempt += 1) {
+                        await player.seek(targetPosition);
+                        for (let sample = 0; sample < 5 && !cancelled && !failed; sample += 1) {
+                            const actual = Number(player.getCurrentTime());
+                            if (Number.isFinite(actual) && Math.abs(actual - targetPosition) <= 1.5) {
+                                restored = true;
+                                break;
+                            }
+                            await new Promise(resolve => window.setTimeout(resolve, 120));
+                        }
+                        if (restored) break;
+                        await new Promise(resolve => window.setTimeout(resolve, 250));
+                    }
+                    if (!restored) throw new Error("Could not restore the saved video position.");
+                    const actual = Number(player.getCurrentTime());
+                    playbackSnapshotRef.current = {currentTime:actual, duration:Number(player.getDuration())};
+                    setCurrentTime(actual);
+                }
                 if (cancelled || failed) return;
                 resumeAppliedRef.current = true;
                 transport.setReady({audio:player.getAudioTracks()[0]?.id, video:track.id, text:null});
