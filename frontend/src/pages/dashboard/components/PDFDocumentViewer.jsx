@@ -660,7 +660,6 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                             </div>
                         </div>
                     ))}
-                    <span className="text-xs text-[#9aa79e]">Preparing PDF preview…</span>
                 </div>
             )}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
