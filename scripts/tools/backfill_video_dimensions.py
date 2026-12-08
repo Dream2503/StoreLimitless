@@ -60,7 +60,6 @@ def fetch_video_rows(pool, limit: int) -> list[dict[str, Any]]:
             OR right(lower(f.name), 3) = ANY(%s)
             OR right(lower(f.name), 4) = ANY(%s)
             OR right(lower(f.name), 5) = ANY(%s)
-            OR right(lower(f.name), 6) = ANY(%s)
         )
         AND jsonb_array_length(fl.links) > 0
         ORDER BY f.id;
