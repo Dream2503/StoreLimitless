@@ -1501,7 +1501,12 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const turnCaptionsOff = useCallback(() => {
         if (useMovi) {
-            void moviTransportRef.current?.selectTrack("text", null).then(ok => { if (ok) setTrackMenuType(""); });
+            void moviTransportRef.current?.selectTrack("text", null).then(ok => {
+                if (ok) {
+                    saveSelectedTrack("text", null);
+                    setTrackMenuType("");
+                }
+            });
             return;
         }
         if (isNativeMedia3) {
