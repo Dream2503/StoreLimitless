@@ -1645,11 +1645,41 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }));
         } else if (browserShakaRef.current && track.playerTrack) {
             const player = browserShakaRef.current;
-            if (kind === "audio") player.selectAudioTrack(track.playerTrack, 3);
-            else if (kind === "video") player.selectVideoTrack(track.playerTrack, true, 3);
-            else {
-                player.selectTextTrack(track.playerTrack);
+            if (kind === "audio") {
+                const liveTrack = (player.getAudioTracks?.() || []).find((item) =>
+                    String(item.id) === String(track.playerTrack.id)
+                ) || track.playerTrack;
+                player.selectAudioTrack(liveTrack, 3);
+            } else if (kind === "video") {
+                const liveTrack = (player.getVideoTracks?.() || []).find((item) =>
+                    String(item.id) === String(track.playerTrack.id)
+                ) || track.playerTrack;
+                player.selectVideoTrack(liveTrack, true, 3);
+            } else {
+                // Resolve against Shaka's current text-track inventory at the
+                // moment of selection. The mapped source inventory can outlive
+                // a Shaka track-list rebuild during MKV startup/reload.
+                const liveTracks = player.getTextTracks?.() || [];
+                const liveTrack = liveTracks.find((item) =>
+                    String(item.id) === String(track.playerTrack.id)
+                ) || liveTracks.find((item) =>
+                    (track.language && String(item.language || "").toLowerCase() === String(track.language).toLowerCase())
+                    && (!track.label || !item.label || String(item.label).toLowerCase() === String(track.label).toLowerCase())
+                );
+                if (!liveTrack) return false;
+                player.selectTextTrack(liveTrack);
                 player.setTextTrackVisibility?.(true);
+                const selected = (player.getTextTracks?.() || []).some((item) =>
+                    String(item.id) === String(liveTrack.id) && Boolean(item.active)
+                );
+                if (!selected) {
+                    // Shaka may apply text selection on its next update cycle.
+                    await new Promise((resolve) => window.setTimeout(resolve, 100));
+                    const applied = (player.getTextTracks?.() || []).some((item) =>
+                        String(item.id) === String(liveTrack.id) && Boolean(item.active)
+                    );
+                    if (!applied) return false;
+                }
             }
             setBrowserTracks((current) => ({
                 ...current,
