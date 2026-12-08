@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Video previews now use a 16:9 player-shaped skeleton while file metadata, playback resume state, and stream URL are prepared, then keep the overlay visible until the playback engine confirms its first decoded/rendered frame. Browser playback uses `requestVideoFrameCallback` when available, Movi uses its decoded `frame` event, and Android Media3 exposes its existing `onRenderedFirstFrame` callback through the native state event. Existing stream URLs, range requests, player controls, playback, and resume behavior remain unchanged.
+
+
 - **2026-12-08:** Refined text-preview skeleton line lengths to use smooth, layered variation rather than a repeating narrow range or abrupt random jumps, keeping the placeholder visually varied but more like natural source text.
 
 
