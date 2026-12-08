@@ -912,7 +912,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                     </div>) : (<div className="flex h-full w-full min-h-0 flex-col">
                         {!publicToken && resumeLookup?.available === false && <p role="status" className="shrink-0 px-3 py-1 text-xs text-[#eec666]">Saved playback position unavailable. Playback history will not be updated in this session.</p>}
-                        <div className="min-h-0 min-w-0 flex-1">
+                        <div className="flex min-h-0 min-w-0 w-full flex-1 items-center justify-center">
                             <VideoPlayer
                                 key={source.streamUrl}
                                 file={{name, description}}
