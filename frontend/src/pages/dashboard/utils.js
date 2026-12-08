@@ -242,7 +242,9 @@ export function localTransferCacheMode() {
         }
     }
 
-    if (window.STORELIMITLESS_CONFIG?.HOST_MODE !== "LOCAL") return null;
+    // Standalone Vite laptop UI does not receive the packaged backend's
+    // STORELIMITLESS_CONFIG script. The same-host API/port checks below are
+    // the safety boundary: hosted gateways and remote APIs cannot pass them.
     try {
         const page = new URL(window.location.href);
         const api = new URL(API_URL);
