@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Refined text-preview skeleton line lengths to use smooth, layered variation rather than a repeating narrow range or abrupt random jumps, keeping the placeholder visually varied but more like natural source text.
+
+
 - **2026-12-08:** Text-file previews now show an editor-shaped skeleton while file metadata, resume state, and the authenticated text stream load. The placeholder uses the stored `N lines` description for its logical row count and varied deterministic line widths; it does not change the underlying full-response text download or editor behavior. Skeleton rows are capped at 5,000 for UI safety.
 
 
