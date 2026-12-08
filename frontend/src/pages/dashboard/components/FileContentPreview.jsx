@@ -2,7 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
 import {sourceLanguage, tokenizeSource} from "../sourceSyntax.js";
-import {storedLineCount} from "./previewMetadata.js";
+import {storedAverageCharsPerLine, storedLineCount} from "./previewMetadata.js";
 
 import {PreviewMessage, getPreviewUrl, selectAllPreviewContent} from "./previewShared.jsx";
 import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
@@ -232,10 +232,24 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
  * Editor-shaped loading preview for text files. The metadata description is
  * display-only and controls the number of placeholder logical lines.
  */
+function deterministicNormalSample(index) {
+    // Stable pseudo-random values keep each line's width steady across renders.
+    const random = seed => {
+        const value = Math.sin((index + 1) * seed * 127.1 + seed * 311.7) * 43758.5453123;
+        return value - Math.floor(value);
+    };
+    const u1 = Math.max(0.000001, random(1));
+    const u2 = random(2);
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+}
+
 export function TextPreviewSkeleton({description}) {
     const describedLineCount = storedLineCount(description);
+    const averageChars = storedAverageCharsPerLine(description);
     const lineCount = Math.min(5000, Math.max(24, describedLineCount || 32));
     const digits = Math.max(2, String(lineCount).length);
+    const averageWidth = averageChars || 72;
+    const deviation = Math.max(3, averageWidth * 0.2);
 
     return <div className="flex h-full min-h-0 w-full flex-col bg-[#111111]" aria-label="Loading text file preview" role="status">
         <div className="flex min-h-0 min-w-0 flex-1 overflow-auto" style={{fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace', fontSize: "14px", lineHeight: "24px"}}>
@@ -244,15 +258,15 @@ export function TextPreviewSkeleton({description}) {
             </div>
             <div className="min-w-0 flex-1 px-4 py-4">
                 {Array.from({length: lineCount}, (_, index) => {
-                    const width = 68 + Math.sin(index * 0.73) * 14 + Math.sin(index * 0.19 + 1.2) * 10 + Math.sin(index * 1.91) * 4;
+                    const width = Math.max(3, Math.round(averageWidth + deterministicNormalSample(index) * deviation));
                     return <div key={index} className="flex h-6 items-center">
-                        <span className="sl-skeleton-shimmer block h-2.5 rounded-sm" style={{width: width + "%"}}/>
+                        <span className="sl-skeleton-shimmer block h-2.5 max-w-full rounded-sm" style={{width: width + "ch"}}/>
                     </div>;
                 })}
             </div>
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-3 py-1.5 text-xs tabular-nums text-[#898989]">
-            <span>{describedLineCount ? describedLineCount.toLocaleString() : "—"} {describedLineCount === 1 ? "line" : "lines"}</span>
+            <span>{describedLineCount ? describedLineCount.toLocaleString() : "—"} {describedLineCount === 1 ? "line" : "lines"}{averageChars ? ` · ~${averageChars} chars/line` : ""}</span>
             <span className="min-w-0 truncate">Plain text</span>
             <span className="shrink-0">Loading…</span>
         </footer>
