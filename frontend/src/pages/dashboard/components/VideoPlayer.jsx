@@ -224,16 +224,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 : foundIndex)
             : null;
         if (track && index == null || track && index < 0) return;
-        const next = {...resumeTrackStateRef.current, kind:"video"};
+        const patch = {kind:"video"};
         if (kind === "audio") {
-            if (track) next.audio_index = index;
+            if (track) patch.audio_index = index;
         } else {
-            next.subtitle_enabled = Boolean(track);
-            if (track) next.subtitle_index = index;
-            else delete next.subtitle_index;
+            patch.subtitle_enabled = Boolean(track);
+            if (track) patch.subtitle_index = index;
         }
-        resumeTrackStateRef.current = next;
-        onResumeStateChange?.(next, true);
+        resumeTrackStateRef.current = {...resumeTrackStateRef.current, ...patch};
+        onResumeStateChange?.(patch, true);
     }, [onResumeStateChange, playerTrackGroups]);
 
     const nativeStateRef = useRef(null);
