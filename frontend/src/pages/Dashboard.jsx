@@ -325,7 +325,8 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     }, [queueBackgroundFavoriteMutation, setFolders, setFavoriteFolders, adjustFavoriteSkeletonCount, setPageError]);
 
     const cacheClearBusyRef = useRef(false);
-    const handleClearTransferCache = useCallback(async () => {
+    const [cacheDialog, setCacheDialog] = useState(null);
+    const handleClearTransferCache = useCallback(() => {
         const mode = localTransferCacheMode();
         if (!mode || cacheClearBusyRef.current) return;
         const token = getToken();
@@ -334,13 +335,21 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             return;
         }
         if (!token) {
-            window.alert("Sign in before clearing the transfer cache.");
+            setCacheDialog({status: "error", message: "Sign in before clearing the transfer cache."});
             return;
         }
-        if (!window.confirm("Clear transfer cache?\n\nOnly reusable downloaded chunks on this local server will be removed. Stored files, backups, database records and active transfer staging are kept.")) return;
-        // Revalidate after confirmation and prevent duplicate DELETE requests.
-        if (localTransferCacheMode() !== "desktop" || token !== getToken()) return;
+        setCacheDialog({status: "confirm"});
+    }, []);
+
+    const confirmClearTransferCache = useCallback(async () => {
+        if (cacheClearBusyRef.current || localTransferCacheMode() !== "desktop") return;
+        const token = getToken();
+        if (!token) {
+            setCacheDialog({status: "error", message: "Your session has expired. Sign in again before clearing the cache."});
+            return;
+        }
         cacheClearBusyRef.current = true;
+        setCacheDialog({status: "busy"});
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 30000);
         try {
@@ -355,11 +364,13 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(bytes) || bytes < 0) {
                 throw new Error("The server did not return a valid cache-clear result.");
             }
-            window.alert(count === 0 ? "Transfer cache is already empty." :
-                `Cleared ${count} cached chunks (${formatFileSize(bytes)}). Stored files and active transfer staging were kept.`);
+            setCacheDialog({status: "success", message: count === 0
+                ? "The transfer cache is already empty."
+                : `Cleared ${count} cached chunks (${formatFileSize(bytes)}).`});
         } catch (error) {
-            window.alert(error.name === "AbortError" ? "Cache-clear request timed out. The server may still be completing it." :
-                "Could not clear transfer cache: " + (error.message || "Backend unavailable."));
+            setCacheDialog({status: "error", message: error.name === "AbortError"
+                ? "The request timed out. The server may still be completing it."
+                : "Could not clear transfer cache: " + (error.message || "Backend unavailable.")});
         } finally {
             window.clearTimeout(timeout);
             cacheClearBusyRef.current = false;
@@ -3282,6 +3293,50 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             onClose={() => setMoveDialogItems(null)}
             onMove={(items, destinationPath) => moveItemsToDirectory(items, destinationPath)}
         />)}
+        {cacheDialog && (<div
+            className="fixed inset-0 z-[360] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            onMouseDown={(event) => {
+                if (event.target === event.currentTarget && cacheDialog.status !== "busy") setCacheDialog(null);
+            }}
+        >
+            <section role="dialog" aria-modal="true" aria-labelledby="cache-dialog-title" aria-describedby="cache-dialog-description"
+                className="w-full max-w-md overflow-hidden rounded-xl border border-[#303030] bg-[#171717] shadow-2xl shadow-black/60"
+                onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === "Escape" && cacheDialog.status !== "busy") setCacheDialog(null);
+                }}>
+                <header className="flex items-start gap-3 border-b border-[#2e2e2e] bg-[#1d1d1d] px-5 py-4">
+                    <span className={`material-symbols-outlined mt-0.5 text-[22px] ${cacheDialog.status === "error" ? "text-[#ff6369]" : "text-[#3ecf8e]"}`} aria-hidden="true">
+                        {cacheDialog.status === "error" ? "error" : cacheDialog.status === "success" ? "check_circle" : "delete_sweep"}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                        <h2 id="cache-dialog-title" className="text-sm font-semibold text-[#fafafa]">
+                            {cacheDialog.status === "confirm" ? "Clear transfer cache?" : cacheDialog.status === "busy" ? "Clearing transfer cache" : cacheDialog.status === "success" ? "Cache cleared" : "Could not clear cache"}
+                        </h2>
+                        <p id="cache-dialog-description" className="mt-1 text-xs leading-relaxed text-[#a1a1a1]">
+                            {cacheDialog.status === "confirm"
+                                ? "Only reusable downloaded chunks on this local server will be removed. Stored files, backups, database records and active transfer staging will remain untouched."
+                                : cacheDialog.status === "busy"
+                                    ? "Removing reusable cached chunks. Please keep this window open."
+                                    : cacheDialog.message}
+                        </p>
+                    </div>
+                    {cacheDialog.status !== "busy" && <button type="button" onClick={() => setCacheDialog(null)} aria-label="Close dialog" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#898989] transition-colors hover:bg-white/5 hover:text-white">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                    </button>}
+                </header>
+                <footer className="flex items-center justify-end gap-2 px-5 py-4">
+                    {cacheDialog.status === "confirm" ? <>
+                        <button type="button" onClick={() => setCacheDialog(null)} className="rounded-md border border-[#383838] bg-[#222222] px-4 py-2 text-xs font-medium text-[#c4c4c4] transition-colors hover:bg-[#2b2b2b]">Cancel</button>
+                        <button type="button" onClick={() => void confirmClearTransferCache()} className="inline-flex items-center gap-2 rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1d794a]">
+                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">delete_sweep</span> Clear cache
+                        </button>
+                    </> : cacheDialog.status === "busy" ? <span className="inline-flex items-center gap-2 text-xs text-[#a1a1a1]"><span className="material-symbols-outlined animate-spin text-[16px] text-[#3ecf8e]" aria-hidden="true">progress_activity</span>Working…</span>
+                        : <button type="button" onClick={() => setCacheDialog(null)} className="rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1d794a]">Done</button>}
+                </footer>
+            </section>
+        </div>)}
+
         {showSessions && <SessionsModal onClose={() => setShowSessions(false)}/>}
         {showLibrary && <LibraryModal onClose={() => setShowLibrary(false)} onOpen={(item) => {
             setShowLibrary(false);
