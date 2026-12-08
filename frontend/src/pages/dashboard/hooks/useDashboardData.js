@@ -213,51 +213,6 @@ export default function useDashboardData(currentFolder, navigate) {
                 const nextLoadedPaths = new Set(normalizedMetadata.map((directory) => normalizeDirectoryPath(directory.path)));
 
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
-                    const cachedFiles = Array.isArray(cachedSnapshot?.files) ? cachedSnapshot.files : [];
-                    const cachedFolders = Array.isArray(cachedSnapshot?.folders) ? cachedSnapshot.folders : [];
-                    const cachedMetadata = Array.isArray(cachedSnapshot?.directoryMetadata) ? cachedSnapshot.directoryMetadata : [];
-                    const refreshedFileIds = new Set(allFiles
-                        .map((file) => file.id ?? file.fid ?? file.file_id)
-                        .filter((id) => id != null)
-                        .map(String));
-                    const refreshedDirectoryIds = new Set(allDirectories
-                        .map((directory) => directory.id ?? directory.directory_id)
-                        .filter((id) => id != null)
-                        .map(String));
-                    const refreshedDirectoryPaths = new Set(allDirectories.map((directory) => normalizeDirectoryPath(directory.path)));
-                    nextFiles = [
-                        ...cachedFiles.filter((file) => !file.is_deleted
-                            && normalizeDirectoryPath(file.directory || HOME_PATH) !== HOME_PATH
-                            && !refreshedFileIds.has(String(file.id ?? file.fid ?? file.file_id))),
-                        ...allFiles,
-                    ];
-                    nextFolders = [
-                        ...cachedFolders.filter((folder) => !folder.is_deleted
-                            && parentDirectoryPath(folder.path) !== HOME_PATH
-                            && !refreshedDirectoryIds.has(String(folder.id ?? folder.directory_id))
-                            && !refreshedDirectoryPaths.has(normalizeDirectoryPath(folder.path))),
-                        ...allDirectories,
-                    ];
-                    nextMetadata = [
-                        ...cachedMetadata.filter((directory) => !directory.is_deleted
-                            && normalizeDirectoryPath(directory.path) !== HOME_PATH
-                            && parentDirectoryPath(directory.path) !== HOME_PATH
-                            && !refreshedDirectoryIds.has(String(directory.id ?? directory.directory_id))
-                            && !refreshedDirectoryPaths.has(normalizeDirectoryPath(directory.path))),
-                        ...normalizedMetadata,
-                    ];
-                    nextLoadedPaths = new Set(cachedSnapshot?.loadedDirectoryPaths || []);
-                    nextLoadedPaths.add(HOME_PATH);
-                }
-
-                await writeDirectoryTreeCache(token, {
-                    files: nextFiles,
-                    folders: nextFolders,
-                    directoryMetadata: nextMetadata,
-                    loadedDirectoryPaths: [...nextLoadedPaths],
-                    storageUsed: Number.isFinite(storageTotal) && storageTotal >= 0 ? storageTotal : null,
-                    fetchedAt,
-                });
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                 loadedDirectoryPathsRef.current = nextLoadedPaths;
                 setLoadedDirectoryPaths(nextLoadedPaths);
