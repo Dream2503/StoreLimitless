@@ -628,8 +628,11 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 report(reason)
                 if width and height:
                     return video_description(width, height, duration_label(seconds))
+                if seconds is not None:
+                    return duration_label(seconds)
                 if result is not None:
                     return result
+                return None
             if result is not None:
                 return result
             if reader.last_read_error:
