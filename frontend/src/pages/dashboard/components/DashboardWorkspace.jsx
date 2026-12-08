@@ -1,4 +1,4 @@
-import {useState} from "react";
+import {useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
@@ -81,6 +81,12 @@ function fileProgressPercent(file) {
 
 export default function DashboardWorkspace(props) {
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
+    const fileListScrollRef = useRef(null);
+    useLayoutEffect(() => {
+        // A newly opened directory should always expose the leftmost columns
+        // (ID and Name), rather than inheriting a stale horizontal offset.
+        if (fileListScrollRef.current) fileListScrollRef.current.scrollLeft = 0;
+    }, []);
     const {
         active,
         setSidebarOpen,
@@ -514,7 +520,9 @@ export default function DashboardWorkspace(props) {
                         </div>
 
                         <div
+                            ref={fileListScrollRef}
                             className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"
+                            style={{overflowAnchor: "none"}}
                             onWheel={(event) => {
                                 const table = event.currentTarget;
                                 const main = table.closest(".dashboard-main-scroll");
