@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-08:** Favorites on Home now use the standard file-table presentation for both loaded content and skeleton previews, including the column header row, favorite star, per-file options menu, and the divider above the Favorites section.
+
+
 - **2026-12-07:** Phase Fourteen adds process-memory regression coverage for idempotent initialization, keyed-lock concurrency, independent lock keys, TTL expiry, volatile restart behavior, and cleanup shutdown. GitHub Actions on `main` passed backend compilation and all 11 process-memory tests, and the frontend production build passed. The existing frontend lint command currently fails with 28 errors across legacy components/hooks (plus 2 warnings); lint remains a visible failing check rather than being suppressed. Database integration, full upload/download orchestration, browser behavior, and native platform/device tests remain separate environment-dependent validation tasks.
 
 
