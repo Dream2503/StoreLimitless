@@ -335,7 +335,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         } catch (err) { setFavoriteError(err.message); }
         finally { favoriteBusyRef.current = false; setFavoriteSaving(false); }
     };
-    const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name);
+    const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name, publicFile?.type || privateFile?.type || "");
     const isAndroidNonVideo = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent) && kind !== "video";
     const description = previewMetadata?.description ?? null;
     const videoAspectRatio = getVideoAspectRatio(description) || 16 / 9;
