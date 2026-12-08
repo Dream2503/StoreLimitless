@@ -88,9 +88,13 @@ export default function useDashboardData(currentFolder, navigate) {
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
     const loadedDirectoryPathsRef = useRef(new Set());
+    const directoryMetadataRef = useRef(directoryMetadata);
+    const folderRecordsRef = useRef(folderRecords);
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
+    directoryMetadataRef.current = directoryMetadata;
+    folderRecordsRef.current = folderRecords;
 
     const fetchMetadata = useCallback(async () => {
         const token = getToken();
@@ -316,10 +320,10 @@ export default function useDashboardData(currentFolder, navigate) {
             }
             return [...byPath.values()];
         });
-        const targetDirectoryId = directoryMetadata.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
-            ?? directoryMetadata.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
-            ?? folderRecords.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
-            ?? folderRecords.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
+        const targetDirectoryId = directoryMetadataRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
+            ?? directoryMetadataRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
+            ?? folderRecordsRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
+            ?? folderRecordsRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
             ?? readSessionDirectoryId(token, path);
         if (targetDirectoryId != null) writeSessionDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
         writeSessionDirectoryCountsFromRecords(token, freshFolders);
@@ -328,7 +332,7 @@ export default function useDashboardData(currentFolder, navigate) {
         loadedDirectoryPathsRef.current = nextLoadedPaths;
         setLoadedDirectoryPaths(nextLoadedPaths);
         void fetchMetadata();
-    }, [fetchDirectory, fetchMetadata, directoryMetadata, folderRecords]);
+    }, [fetchDirectory, fetchMetadata]);
 
     // Each directory is fetched lazily. Its parent listing carries the child's
     // PostgreSQL-maintained counts, so skeletons can render before the child's
