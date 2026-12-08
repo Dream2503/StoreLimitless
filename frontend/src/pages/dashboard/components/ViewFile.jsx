@@ -367,8 +367,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             // keys only while focus is inside the PDF surface; header focus must
             // continue to navigate to the previous/next file.
             if (kind === "video") return;
-            if (kind === "pdf" && target instanceof HTMLElement
-                && target.closest("[data-pdf-keyboard-surface='true']")) return;
+            if (target instanceof HTMLElement && (
+                (kind === "pdf" && target.closest("[data-pdf-keyboard-surface='true']"))
+                || ((kind === "docx" || kind === "pptx") && target.closest("[data-office-keyboard-surface='true']"))
+            )) return;
 
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
