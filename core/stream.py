@@ -72,7 +72,7 @@ def _get_playback_session(file_id: int, playback_id: str) -> dict[str, Any]:
             "request_count": 0,
             "remote_bytes": 0,
             "remote_unique_bytes": 0,
-            "cdn_requests": 0,
+            "attachment_requests": 0,
             "cache_hits": 0,
             "cache_misses": 0,
             "delivered_bytes": 0,
@@ -106,7 +106,7 @@ def get_playback_metrics(playback_id: str, file_id: int) -> dict[str, int] | Non
             "request_count",
             "remote_bytes",
             "remote_unique_bytes",
-            "cdn_requests",
+            "attachment_requests",
             "cache_hits",
             "cache_misses",
             "delivered_bytes",
@@ -122,7 +122,6 @@ class Stream:
         """Describe one remote Discord attachment and its byte offsets."""
 
         message_reference: str
-        cdn_url: str | None
         start: int
         end: int
 
@@ -171,11 +170,11 @@ class Stream:
         self._metrics: dict[str, int | None] = {
             "remote_bytes": 0,
             "remote_unique_bytes": 0,
-            "cdn_requests": 0,
+            "attachment_requests": 0,
             "cache_hits": 0,
             "cache_misses": 0,
             "delivered_bytes": 0,
-            "first_cdn_byte_ms": None,
+            "first_attachment_byte_ms": None,
             "first_yield_ms": None,
         }
         self._remote_intervals: dict[int, list[tuple[int, int]]] = {}
@@ -195,14 +194,13 @@ class Stream:
         self.chunks = [
             Stream.FileChunk(
                 message_reference=message_reference,
-                cdn_url=cdn_url,
                 start=index * self.chunk_size,
                 end=min((index + 1) * self.chunk_size, self.file.size) - 1,
             )
-            for index, (message_reference, cdn_url) in enumerate(self.file.links)
+            for index, message_reference in enumerate(self.file.links)
         ]
         self._chunk_starts = [chunk.start for chunk in self.chunks]
-        # CDN URLs can rotate without changing the content. Hash immutable
+        # attachment URLs can rotate without changing the content. Hash immutable
         # attachment references instead so old open streams and edited files
         # never read or overwrite each other's cached parts.
         digest = sha256()
@@ -258,20 +256,20 @@ class Stream:
             f"playback_id={self.playback_id or 'untracked'} elapsed_ms={elapsed} {detail}",
         )
 
-    def _record_cdn_request(self, index: int) -> None:
-        self._metrics["cdn_requests"] = int(self._metrics["cdn_requests"] or 0) + 1
+    def _record_attachment_request(self, index: int) -> None:
+        self._metrics["attachment_requests"] = int(self._metrics["attachment_requests"] or 0) + 1
         if self._session_metrics is not None:
-            self._session_metrics["cdn_requests"] += 1
+            self._session_metrics["attachment_requests"] += 1
             self._session_metrics["last_seen"] = perf_counter()
-        if int(self._metrics["cdn_requests"] or 0) == 1:
-            self._log_event("cdn_request_started", f"chunk_index={index}")
+        if int(self._metrics["attachment_requests"] or 0) == 1:
+            self._log_event("attachment_request_started", f"chunk_index={index}")
 
     def _record_remote_bytes(self, index: int, offset: int, byte_count: int) -> None:
         if byte_count <= 0:
             return
-        if self._metrics["first_cdn_byte_ms"] is None:
-            self._metrics["first_cdn_byte_ms"] = int((perf_counter() - self.started_at) * 1000)
-            self._log_event("cdn_first_byte", f"chunk_index={index} bytes={byte_count}")
+        if self._metrics["first_attachment_byte_ms"] is None:
+            self._metrics["first_attachment_byte_ms"] = int((perf_counter() - self.started_at) * 1000)
+            self._log_event("attachment_first_byte", f"chunk_index={index} bytes={byte_count}")
 
         self._metrics["remote_bytes"] = int(self._metrics["remote_bytes"] or 0) + byte_count
         self._metrics["remote_unique_bytes"] = int(self._metrics["remote_unique_bytes"] or 0) + _add_unique_interval(
@@ -324,17 +322,17 @@ class Stream:
         pairs = {
             "request_remote_bytes": self._metrics["remote_bytes"],
             "request_remote_unique_bytes": self._metrics["remote_unique_bytes"],
-            "request_cdn_requests": self._metrics["cdn_requests"],
+            "request_attachment_requests": self._metrics["attachment_requests"],
             "request_cache_hits": self._metrics["cache_hits"],
             "request_cache_misses": self._metrics["cache_misses"],
             "request_delivered_bytes": self._metrics["delivered_bytes"],
             "session_remote_bytes": session.get("remote_bytes", 0),
             "session_remote_unique_bytes": session.get("remote_unique_bytes", 0),
-            "session_cdn_requests": session.get("cdn_requests", 0),
+            "session_attachment_requests": session.get("attachment_requests", 0),
             "session_cache_hits": session.get("cache_hits", 0),
             "session_cache_misses": session.get("cache_misses", 0),
             "session_delivered_bytes": session.get("delivered_bytes", 0),
-            "first_cdn_byte_ms": self._metrics["first_cdn_byte_ms"],
+            "first_attachment_byte_ms": self._metrics["first_attachment_byte_ms"],
             "first_yield_ms": self._metrics["first_yield_ms"],
         }
         counters = " ".join(f"{name}={value}" for name, value in pairs.items())
@@ -342,7 +340,7 @@ class Stream:
 
     def _callbacks(self, index: int) -> tuple[Any, Any]:
         return (
-            lambda: self._record_cdn_request(index),
+            lambda: self._record_attachment_request(index),
             lambda offset, count: self._record_remote_bytes(index, offset, count),
         )
 
@@ -438,7 +436,7 @@ class Stream:
         local_start: int,
         local_end: int,
     ) -> AsyncGenerator[bytes]:
-        """Yield the first required storage-part range as soon as CDN bytes arrive."""
+        """Yield the first required storage-part range as soon as attachment bytes arrive."""
 
         chunk = self.chunks[index]
         expected_size = chunk.end - chunk.start + 1
@@ -507,7 +505,7 @@ class Stream:
             )
         if cached_bytes is not None:
             await Storage.cache_part(file_id, index, bytes(cached_bytes))
-        self._record_chunk_completed(index, "cdn")
+        self._record_chunk_completed(index, "attachment")
 
     async def _stream_legacy_range(self) -> AsyncGenerator[bytes]:
         """Retain the original whole-part ordered path for non-Media3 clients."""
@@ -627,10 +625,10 @@ class Stream:
             local_start = max(0, requested.start - first_chunk.start)
             local_end = min(requested.end, first_chunk.end) - first_chunk.start
 
-            # Prioritize this foreground range and yield CDN body fragments
+            # Prioritize this foreground range and yield attachment body fragments
             # directly, rather than assembling a complete 10 MiB storage part.
             # _stream_priority_chunk releases the priority slot after each awaited
-            # CDN read and before yielding, so slow HTTP client writes cannot hold it.
+            # attachment read and before yielding, so slow HTTP client writes cannot hold it.
             first_iterator = self._stream_priority_chunk(first_index, local_start, local_end)
             try:
                 async for part in first_iterator:
