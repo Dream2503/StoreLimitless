@@ -362,9 +362,9 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                 || target.closest("input, textarea, select, [contenteditable='true']")
             )) return;
 
-            // Let the VideoPlayer's window-level handler consume these keys as
-            // five-second seeks. Never route them to previous/next file navigation.
-            if (kind === "video") return;
+            // Video uses left/right for seeking; PDFDocumentViewer uses them
+            // for page navigation. Neither should trigger folder file navigation.
+            if (kind === "video" || kind === "pdf") return;
 
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
