@@ -65,11 +65,17 @@ def _schema_ready(connection) -> bool:
             AND EXISTS (
                 SELECT 1 FROM attributes
                 WHERE relname = 'file_links' AND attname = 'links'
-                  AND typname = 'jsonb' AND attnotnull AND atthasdef
+                  AND typname = '_text' AND attnotnull AND atthasdef
             )
             AND EXISTS (
                 SELECT 1 FROM relations
                 WHERE relname = 'file_links' AND relrowsecurity
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_constraint AS c
+                JOIN relations AS r ON r.oid = c.conrelid
+                WHERE r.relname = 'file_links' AND c.contype = 'c'
+                  AND c.conname = 'file_links_links_array_check' AND c.convalidated
             )
             AND EXISTS (
                 SELECT 1 FROM pg_catalog.pg_constraint AS c
@@ -234,17 +240,67 @@ try:
 
             CREATE TABLE IF NOT EXISTS public.file_links (
                 file_id BIGINT PRIMARY KEY,
-                links JSONB NOT NULL DEFAULT '[]'::jsonb,
+                links TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
                 CONSTRAINT file_links_file_id_fkey
                     FOREIGN KEY (file_id) REFERENCES public.files(id)
                     ON UPDATE CASCADE ON DELETE CASCADE,
                 CONSTRAINT file_links_links_array_check
-                    CHECK (jsonb_typeof(links) = 'array')
+                    CHECK (array_position(links, NULL::text) IS NULL)
             );
 
+            -- Upgrade existing JSONB [message_reference, CDN URL] pairs to
+            -- ordered text[] message references. Only element zero survives.
+            DO $file_links_text_array_migration$
+            DECLARE
+                current_links_type TEXT;
+            BEGIN
+                SELECT t.typname
+                INTO current_links_type
+                FROM pg_catalog.pg_attribute AS a
+                JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+                WHERE a.attrelid = 'public.file_links'::regclass
+                  AND a.attname = 'links'
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped;
+
+                IF current_links_type = 'jsonb' THEN
+                    ALTER TABLE public.file_links
+                        ADD COLUMN links_text TEXT[] NOT NULL DEFAULT ARRAY[]::text[];
+
+                    UPDATE public.file_links AS fl
+                    SET links_text = COALESCE(
+                        (
+                            SELECT array_agg(item.value ->> 0 ORDER BY item.ordinal)
+                            FROM jsonb_array_elements(fl.links) WITH ORDINALITY
+                                AS item(value, ordinal)
+                        ),
+                        ARRAY[]::text[]
+                    );
+
+                    ALTER TABLE public.file_links
+                        DROP CONSTRAINT IF EXISTS file_links_links_array_check;
+                    ALTER TABLE public.file_links DROP COLUMN links;
+                    ALTER TABLE public.file_links RENAME COLUMN links_text TO links;
+                ELSIF current_links_type = '_varchar' THEN
+                    ALTER TABLE public.file_links
+                        ALTER COLUMN links TYPE TEXT[] USING links::text[];
+                ELSIF current_links_type <> '_text' THEN
+                    RAISE EXCEPTION 'Unsupported public.file_links.links type: %', current_links_type;
+                END IF;
+
+                ALTER TABLE public.file_links
+                    ALTER COLUMN links SET DEFAULT ARRAY[]::text[];
+                ALTER TABLE public.file_links
+                    DROP CONSTRAINT IF EXISTS file_links_links_array_check;
+                ALTER TABLE public.file_links
+                    ADD CONSTRAINT file_links_links_array_check
+                    CHECK (array_position(links, NULL::text) IS NULL);
+            END;
+            $file_links_text_array_migration$;
+
             -- Move legacy inline chunk references into the one-to-one file_links table.
-            -- Existing JSONB pairs are retained verbatim; legacy text[] references
-            -- become ordered [message_reference, null] pairs.
+            -- JSONB pairs contribute only their durable message reference; text[] values
+            -- are copied directly in their existing order.
             DO $file_links_split_migration$
             DECLARE
                 links_type TEXT;
@@ -265,23 +321,21 @@ try:
                     NULL;
                 ELSIF links_type = 'jsonb' THEN
                     INSERT INTO public.file_links (file_id, links)
-                    SELECT id, COALESCE(links, '[]'::jsonb)
-                    FROM public.files
+                    SELECT f.id,
+                           COALESCE(
+                               (
+                                   SELECT array_agg(item.value ->> 0 ORDER BY item.ordinal)
+                                   FROM jsonb_array_elements(COALESCE(f.links, '[]'::jsonb))
+                                       WITH ORDINALITY AS item(value, ordinal)
+                               ),
+                               ARRAY[]::text[]
+                           )
+                    FROM public.files AS f
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     ALTER TABLE public.files DROP COLUMN links;
                 ELSIF links_type IN ('_text', '_varchar') THEN
                     INSERT INTO public.file_links (file_id, links)
-                    SELECT f.id,
-                           COALESCE(
-                               (
-                                   SELECT jsonb_agg(
-                                       jsonb_build_array(source_link, NULL::text)
-                                       ORDER BY source_order
-                                   )
-                                   FROM unnest(f.links) WITH ORDINALITY AS source(source_link, source_order)
-                               ),
-                               '[]'::jsonb
-                           )
+                    SELECT f.id, COALESCE(f.links::text[], ARRAY[]::text[])
                     FROM public.files AS f
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     ALTER TABLE public.files DROP COLUMN links;
@@ -290,7 +344,7 @@ try:
                 END IF;
 
                 INSERT INTO public.file_links (file_id, links)
-                SELECT id, '[]'::jsonb
+                SELECT id, ARRAY[]::text[]
                 FROM public.files
                 ON CONFLICT (file_id) DO NOTHING;
 
