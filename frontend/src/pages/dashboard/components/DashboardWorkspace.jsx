@@ -275,7 +275,7 @@ export default function DashboardWorkspace(props) {
                     </div>
                 ) : (
                     <div
-                        className="space-y-8"
+                        className="flex flex-col"
                         aria-label={`Loading directory contents: ${skeletonCounts.directory_count} folders and ${skeletonCounts.file_count} files`}
                         aria-busy="true"
                         data-folder-count={skeletonCounts.directory_count}
