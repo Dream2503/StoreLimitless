@@ -738,10 +738,21 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
 
     const handleViewerWheel = useCallback((event) => {
         if (!event.ctrlKey) return;
+        // This must be a non-passive native listener on the PDF scroll surface:
+        // otherwise Chromium may also apply its page-level Ctrl+wheel zoom.
         event.preventDefault();
+        event.stopPropagation();
         if (showSkeleton || loadError || event.deltaY === 0) return;
         changeZoom(event.deltaY < 0 ? 0.05 : -0.05);
     }, [changeZoom, loadError, showSkeleton]);
+
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container) return undefined;
+        const options = {passive: false, capture: true};
+        container.addEventListener("wheel", handleViewerWheel, options);
+        return () => container.removeEventListener("wheel", handleViewerWheel, options);
+    }, [handleViewerWheel]);
 
     const buttonClass = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-md border border-[#3a493f] px-2 text-xs text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
     const iconButtonClass = "inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#3a493f] text-[#e7eee9] transition-colors hover:border-[#3ecf8e]/50 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]";
