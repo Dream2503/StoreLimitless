@@ -699,7 +699,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 </button>
                 <input
                     type="number"
-                    min={pageCount ? 1 : 0}
+                    min={1}
                     max={displayedPageCount || 1}
                     value={pageInput}
                     onChange={(event) => setPageInput(event.target.value)}
@@ -748,7 +748,7 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
             onScroll={handleViewerScroll}
             className="relative min-h-0 min-w-0 w-full flex-1 overflow-y-auto bg-[#0d100e] px-3 py-4 sm:px-6 sm:py-6"
         >
-            {loading && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>}
+            {showSkeleton && <PDFLoadingSkeleton description={description} pageNumber={displayedPageNumber} zoom={zoom} fitToWidth={fitToWidth} containerWidth={containerWidth} layout={layout} pageGeometry={pageGeometry}/>}
             {!loading && loadError && <PreviewMessage message={loadError}/>}
             {!showSkeleton && !loadError && documentProxy && layout && (
                 <div
