@@ -153,8 +153,8 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
                         <div
                             key={firstPage + pageIndex}
                             data-pdf-skeleton-page={firstPage + pageIndex}
-                            className="relative w-full max-w-[816px] shrink-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
-                            style={{aspectRatio: "8.5 / 11", width: fitToWidth ? "100%" : `min(calc(100% * ${zoom}), 816px)`}}
+                            className="relative w-full max-w-none shrink-0 overflow-hidden bg-[#f8f8f8] shadow-[0_8px_32px_rgba(0,0,0,0.24)]"
+                            style={{aspectRatio: "8.5 / 11", width: fitToWidth ? "100%" : `${Math.round(816 * zoom)}px`}}
                         >
                             <div className="absolute inset-0 animate-pulse p-[8%]">
                                 <div className="mb-[7%] flex items-center justify-between">
