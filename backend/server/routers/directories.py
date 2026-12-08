@@ -283,6 +283,19 @@ async def get_file_tree(
         file["directory"] = directory_path_by_id.get(int(file.get("directory_id") or 0), "")
 
     # Ordinary dashboard bootstrap is intentionally shallow: Home plus its
+    favorite_directories = [
+        directory for directory in directory_records
+        if not directory.get("is_deleted")
+        and str(directory.get("path") or "") != "/home"
+        and bool(directory.get("favorite"))
+    ]
+    favorite_files = [
+        file for file in file_records
+        if not file.get("is_deleted")
+        and file.get("name") not in {".clipboard.json", ".__folder__"}
+        and bool(file.get("favorite"))
+    ]
+
     # immediate active children provide the metadata needed for lazy navigation.
     # Keep the complete metadata in MemoryManager, but do not serialize every
     # active descendant to the browser after login/reload. Explicit refreshes
@@ -322,6 +335,10 @@ async def get_file_tree(
         {
             "directories": directory_records,
             "files": file_records,
+            "favorite_directories": favorite_directories,
+            "favorite_files": favorite_files,
+            "favorite_file_count": user.favorite_file_count,
+            "favorite_folder_count": user.favorite_folder_count,
             "storage_used_bytes": storage_used_bytes,
         },
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
