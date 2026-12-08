@@ -224,13 +224,14 @@ export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitTo
     );
 }
 
-export function PDFDocumentViewer({streamUrl, fileName, description, resumeState, onResumeStateChange, resumeReady = true}) {
+export function PDFDocumentViewer({streamUrl, description, resumeState, onResumeStateChange, resumeReady = true}) {
     const [documentProxy, setDocumentProxy] = useState(null);
     const [prefetch, setPrefetch] = useState(null);
-    const [prefetchProgress, setPrefetchProgress] = useState(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
     const [pageError, setPageError] = useState("");
+    const resumeStateRef = useRef(resumeState);
+    resumeStateRef.current = resumeState;
     const [pageSizes, setPageSizes] = useState([]);
     const pageCount = pageSizes.length;
     const displayedPageCount = pageCount || storedPageCount(description);
@@ -276,12 +277,11 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
         resumeAppliedRef.current = false;
         setDocumentProxy(null);
         setPrefetch(null);
-        setPrefetchProgress(null);
         setLoading(true);
         setLoadError("");
         setPageError("");
         setPageSizes([]);
-        const initialResume = resumeState?.kind === "pdf" ? resumeState : null;
+        const initialResume = resumeStateRef.current?.kind === "pdf" ? resumeStateRef.current : null;
         const initialPage = Math.max(1, Math.trunc(Number(initialResume?.page) || 1));
         setPageNumber(initialPage);
         setVisibleRange({first: Math.max(0, initialPage - 3), last: initialPage + 3});
@@ -330,7 +330,6 @@ export function PDFDocumentViewer({streamUrl, fileName, description, resumeState
                 sizes[0] = firstSize;
                 pageQueue = createPdfPrefetch(loadedDocument, {
                     onPageSize: (number, page) => recordPageSize(number, pageSize(page)),
-                    onProgress: setPrefetchProgress,
                 });
                 setPageSizes(sizes);
                 setPrefetch(pageQueue);
