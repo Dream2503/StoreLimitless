@@ -35,6 +35,8 @@ class User(StoreLimitlessModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     home_directory_count: int = 0
     home_file_count: int = 0
+    favorite_file_count: int = 0
+    favorite_folder_count: int = 0
 
     def __repr__(self) -> str:
         """Return a readable representation of the user without exposing the password."""
@@ -107,7 +109,8 @@ class User(StoreLimitlessModel):
                 row: UserDict | None = connection.execute(
                     """
                     SELECT username, password, first_name, last_name, created_at,
-                           home_directory_count, home_file_count
+                           home_directory_count, home_file_count,
+                           favorite_file_count, favorite_folder_count
                     FROM users
                     WHERE username = %s;
                     """,
