@@ -9,7 +9,7 @@ import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer, VideoPreviewSkeleton} from "./VideoPlayer.jsx";
 import {getVideoAspectRatio} from "./videoLayout.js";
-import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
+import {PDFDocumentViewer, PDFLoadingSkeleton} from "./PDFDocumentViewer.jsx";
 import {previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
 export {VideoPlayer} from "./VideoPlayer.jsx";
 const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
@@ -831,63 +831,33 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">share</span>
                         {sharePending ? "Sharing…" : shareStatus || "Share / Copy link"}
                     </button>}
-                    {previewActions?.canEdit && <div className="my-1 border-t border-[#344239]" />}
-                    {previewActions?.canEdit && (previewActions.editing ? <>
-                        <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); void previewActions.onSave(); }}
-                                disabled={previewActions.saving}
-                                className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5 disabled:opacity-45">
-                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
-                            {previewActions.saving ? "Saving…" : "Save"}
-                        </button>
-                        <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); previewActions.onCancel(); }}
-                                disabled={previewActions.saving}
-                                className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5 disabled:opacity-45">
-                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
-                            Cancel editing
-                        </button>
-                    </> : <button role="menuitem" type="button" onClick={() => { setMobileActionsOpen(false); previewActions.onEdit(); }}
-                                 className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-[#e7eee9] hover:bg-white/5">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
-                        Edit
-                    </button>)}
-                    {previewActions?.saveError && <div role="alert" className="border-t border-[#344239] px-3 py-2 text-xs text-[#ff7278]">{previewActions.saveError}</div>}
-                </div>}
-            </div>
-            <ThemeToggle className="ml-auto lg:hidden"/>
-        </header>
-
-        <main onClick={isAndroidNonVideo ? (event) => {
-            if (event.target.closest("button,a,input,select,textarea,[role=\"button\"],[data-no-header-toggle]")) return;
-            setAndroidHeaderVisible((visible) => !visible);
-        } : undefined} className={isAndroidNonVideo ? "absolute inset-0 min-h-0 overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
-            {fileId && !publicToken && privateFilePending ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                    {previewActions?.canEdit &&                 {kind === "pdf" ? <PDFLoadingSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
-                </div>
+                </div>}
             ) : fileId && !publicToken && privateFileError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                     <span className="material-symbols-outlined text-[40px] text-[#ff6369]" aria-hidden="true">error</span>
                     <p className="text-sm text-[#ff6369]">{privateFileError}</p>
                 </div>
             ) : publicToken && !publicFile && !publicFileError ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : {kind === "pdf" ? <PDFLoadingSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing shared file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
-                </div>
+                </div>}
             ) : publicToken && publicFileError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                     <span className="material-symbols-outlined text-[40px] text-[#ff6369]" aria-hidden="true">error</span>
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
             ) : fileId && !publicToken && resumeLookup?.fileId !== fileId ? (
-                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={description}/> : kind === "pdf" ? <PDFDocumentViewer streamUrl="" description={description}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : {kind === "pdf" ? <PDFLoadingSkeleton description={description}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Restoring your last position…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
-                </div>
+                </div>}
             ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<div className="p-6">Loading document viewer…</div>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} description={description} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
                 <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={description} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "audio" ?
                     <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={description} publicToken={publicToken} active={active} resumeAt={resumeLookup?.position || 0} activityFileId={!publicToken && resumeLookup?.available ? fileId : null}/> : kind !== "video" ? (
