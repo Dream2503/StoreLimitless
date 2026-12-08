@@ -35,6 +35,7 @@ swift rb php sh bash zsh fish sql r lua pl pm ex exs erl hrl hs lhs scala sc dar
 graphql gql proto make cmake dockerfile gitignore editorconfig diff patch properties gradle markdown mdown mkd md
 bat cmd ps1 asm s v vhd vhdl tex rst srt vtt ass ssa nim zig sol""".split())
 MEDIA_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp mp3 m4a aac wav flac ogg opus wma aiff mka".split())
+VIDEO_EXTENSIONS = set("mp4 m4v mov mkv webm avi mpeg mpg ts m2ts flv wmv 3gp".split())
 IMAGE_EXTENSIONS = set("png jpg jpeg gif webp bmp tiff tif svg ico avif heic heif".split())
 OFFICE_EXTENSIONS = set("docx docm pptx pptm ppsx ppsm doc ppt pps".split())
 
@@ -55,6 +56,20 @@ def kind(name, mime=""):
     if ext in TEXT_EXTENSIONS or Path(name).name.lower() in {"dockerfile", "makefile", ".gitignore", ".env"} or mime.startswith("text/"):
         return "text"
     return None
+
+
+def is_video_media(name, mime=""):
+    extension = Path(name).suffix.lower().lstrip(".")
+    normalized_mime = (mime or "").lower().split(";", 1)[0]
+    return extension in VIDEO_EXTENSIONS or normalized_mime.startswith("video/")
+
+
+def video_description(width, height, duration=None):
+    """Keep dimensions machine-readable while preserving the existing duration label."""
+    if not (isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0):
+        return duration
+    dimensions = f"{width} × {height} px"
+    return f"{dimensions} · {duration}" if duration else dimensions
 
 
 def count_label(number, noun):
@@ -428,6 +443,27 @@ def describe(stream, name, mime, size):
     return None
 
 
+def probe_local_video_metadata(path):
+    """Read video dimensions and duration using FFprobe without copying the file."""
+    from core.metadata_probe import ffprobe_executable, parse_duration, parse_video_dimensions
+    executable = ffprobe_executable()
+    if executable is None:
+        return None
+    try:
+        output = subprocess.run(
+            [executable, "-v", "error", "-show_entries",
+             "format=duration:stream=codec_type,width,height", "-of", "json", str(path.resolve())],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        data = __import__("json").loads(output.stdout)
+        width, height = parse_video_dimensions(data)
+        if width and height:
+            return video_description(width, height, duration_label(parse_duration(data)))
+    except Exception:
+        pass
+    return None
+
+
 async def describe_local(path, name, mime, size):
     if not kind(name,mime):
         return None
@@ -437,6 +473,10 @@ async def describe_local(path, name, mime, size):
                 return None
             with path.open("rb") as stream:
                 result = describe(stream,name,mime,size)
+            if is_video_media(name, mime):
+                video = probe_local_video_metadata(path)
+                if video is not None:
+                    return video
             if result is not None:
                 return result
         except Exception:
@@ -580,6 +620,16 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
             except Exception as exc:
                 report("Container parser: " + type(exc).__name__)
                 result = None
+            if is_video_media(file.name, file.type):
+                from core.metadata_probe import probe_remote_metadata
+                seconds, width, height, reason = await probe_remote_metadata(
+                    reader, file.name, file.type
+                )
+                report(reason)
+                if width and height:
+                    return video_description(width, height, duration_label(seconds))
+                if result is not None:
+                    return result
             if result is not None:
                 return result
             if reader.last_read_error:
