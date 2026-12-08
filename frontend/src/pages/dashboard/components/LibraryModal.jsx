@@ -1,7 +1,7 @@
 import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";
-import {getToken, formatFileSize} from "../utils.js";
+import {displayFileDescription, getToken, formatFileSize} from "../utils.js";
 
 const MODES = [
     ["all", "All files"], ["favorites", "Favorites"], ["recent", "Recent"], ["continue", "Continue where you left off"],
@@ -241,7 +241,7 @@ export default function LibraryModal({onClose, onOpen}) {
                     <div className="flex items-center gap-2">
                         <button type="button" className="min-w-0 flex-1 text-left hover:text-[#3ecf8e]" onClick={() => onOpen(item, mode === "continue")}>
                             <span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span>
-                            <span className="block truncate text-xs text-[#898989]">{item.directory} · {formatFileSize(Number(item.size || 0))}{item.description ? " · " + item.description : ""}{item.tags ? " · " + item.tags : ""}{mode === "continue" && resumeDescription(item) ? " · " + resumeDescription(item) : ""}</span>
+                            <span className="block truncate text-xs text-[#898989]">{item.directory} · {formatFileSize(Number(item.size || 0))}{displayFileDescription(item.description) ? " · " + displayFileDescription(item.description) : ""}{item.tags ? " · " + item.tags : ""}{mode === "continue" && resumeDescription(item) ? " · " + resumeDescription(item) : ""}</span>
                             {mode === "continue" && resumePercent(item) !== null && <span className="mt-1 block h-1 overflow-hidden rounded bg-white/10"><span className="block h-full bg-[#3ecf8e]" style={{width: resumePercent(item) + "%"}}/></span>}
                         </button>
                         <button type="button" aria-label={item.favorite ? "Remove favorite" : "Add favorite"} title={item.favorite ? "Remove favorite" : "Add favorite"} disabled={saving} onClick={() => void save(item.id, {favorite: !item.favorite})} className={"rounded p-2 hover:bg-white/10 " + (item.favorite ? "text-[#eec666]" : "text-[#aaa]")}><span className="material-symbols-outlined" style={{fontVariationSettings: "'FILL' " + (item.favorite ? 1 : 0)}}>star</span></button>
