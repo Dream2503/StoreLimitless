@@ -6,6 +6,6 @@ export async function openFileWith({fileId,publicToken=null,name,mime=""}) {
     const bridge=window.AndroidTransfers;
     if(typeof bridge?.openExternalFile!=="function") throw Error("Open with requires the updated Android app.");
     const url=await getPreviewUrl(fileId,publicToken);
-    const kind=getFileKind(name);
+    const kind=getFileKind(name,mime);
     bridge.openExternalFile(url,String(name||"file"),String(mime||""),kind==="video"||kind==="audio");
 }
