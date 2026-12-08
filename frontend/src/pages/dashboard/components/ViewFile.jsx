@@ -922,6 +922,8 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                                 onFullscreenChange={handleVideoFullscreenChange}
                                 activityFileId={!publicToken && resumeLookup?.available ? fileId : null}
                                 resumeAt={publicToken ? 0 : resumeLookup?.position || 0}
+                                resumeState={publicToken ? null : resumeLookup?.resumeState}
+                                onResumeStateChange={saveResumeState}
                             />
                         </div>
                     </div>)}
