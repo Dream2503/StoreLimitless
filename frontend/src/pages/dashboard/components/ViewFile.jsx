@@ -9,7 +9,6 @@ import {openFileWith} from "../openWith.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer, VideoPreviewSkeleton} from "./VideoPlayer.jsx";
 import {getVideoAspectRatio} from "./videoLayout.js";
-import {PDFDocumentViewer, PDFLoadingSkeleton} from "./PDFDocumentViewer.jsx";
 import {previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
 export {VideoPlayer} from "./VideoPlayer.jsx";
 const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
