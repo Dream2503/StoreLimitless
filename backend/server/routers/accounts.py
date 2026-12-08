@@ -372,7 +372,7 @@ def _get_clipboard_file_sync(username: str) -> File | None:
             """
             SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
                    f.deleted_at, f.username, f.public_slug,
-                   COALESCE(jsonb_array_length(fl.links), 0) AS total_parts
+                   COALESCE(cardinality(fl.links), 0) AS total_parts
             FROM public.files AS f
             INNER JOIN public.directories AS d
                 ON d.id = f.directory_id AND d.username = f.username
