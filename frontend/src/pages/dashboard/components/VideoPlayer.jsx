@@ -182,6 +182,22 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         resumeTrackStateRef.current = resumeState && resumeState.kind === "video" ? {...resumeState} : {kind:"video"};
         restoredTrackKindsRef.current = {source:streamUrl, audio:false, text:false};
     }, [resumeState, streamUrl]);
+
+    // The database preference is scoped to this video; localStorage remains
+    // the fallback for older resume records and videos without activity data.
+    useEffect(() => {
+        if (!resumeState || resumeState.kind !== "video") return;
+        if (Number.isFinite(Number(resumeState.volume))) {
+            const savedVolume = Math.max(0, Math.min(2, Number(resumeState.volume)));
+            volumeRef.current = savedVolume;
+            setVolume(savedVolume);
+            try { window.localStorage.setItem("storelimitless-player-volume", String(savedVolume)); } catch { /* Storage may be unavailable. */ }
+        }
+        if (typeof resumeState.muted === "boolean") {
+            setMuted(resumeState.muted);
+            try { window.localStorage.setItem("storelimitless-player-muted", String(resumeState.muted)); } catch { /* Storage may be unavailable. */ }
+        }
+    }, [resumeState]);
     useModalBack(active && Boolean(trackMenuType), () => setTrackMenuType(""), 900);
     useModalBack(active && showShortcuts, () => setShowShortcuts(false), 901);
     // Manual hiding is independent of the playback auto-hide timer and native
@@ -1368,6 +1384,16 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         return true;
     }, [browserAudioChannelCount, ensureBrowserAudioGraph]);
 
+    const persistVolumePreference = useCallback((nextVolume, nextMuted) => {
+        const patch = {kind:"video", volume:nextVolume, muted:nextMuted};
+        resumeTrackStateRef.current = {...resumeTrackStateRef.current, ...patch};
+        onResumeStateChange?.(patch, true);
+        try {
+            window.localStorage.setItem("storelimitless-player-volume", String(nextVolume));
+            window.localStorage.setItem("storelimitless-player-muted", String(nextMuted));
+        } catch { /* Storage may be unavailable. */ }
+    }, [onResumeStateChange]);
+
     const changeVolume = useCallback((nextVolume, feedback = true) => {
         const next = Math.max(0, Math.min(2, Math.round(nextVolume * 100) / 100));
         volumeRef.current = next;
@@ -1383,8 +1409,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             }
         }
         setMuted(nextMuted);
+        persistVolumePreference(next, nextMuted);
         if (feedback) showCenterFeedback("volume", Math.round(next * 100) + "%");
-    }, [applyBrowserVolume, bridgePlayback, playbackBridge, showCenterFeedback]);
+    }, [applyBrowserVolume, bridgePlayback, persistVolumePreference, playbackBridge, showCenterFeedback]);
 
     const handleVolumeWheel = useCallback((event) => {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1449,8 +1476,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (bridgePlayback) playbackBridge.setNativeVideoVolume?.(volume, nextMuted);
         else applyBrowserVolume(volume, nextMuted);
         setMuted(nextMuted);
+        persistVolumePreference(volume, nextMuted);
         showCenterFeedback(nextMuted ? "muted" : "volume", nextMuted ? "Muted" : Math.round(volume * 100) + "%");
-    }, [applyBrowserVolume, bridgePlayback, muted, playbackBridge, showCenterFeedback, volume]);
+    }, [applyBrowserVolume, bridgePlayback, muted, persistVolumePreference, playbackBridge, showCenterFeedback, volume]);
 
     const setPlayerFullscreen = useCallback(async (enabled, animated = false) => {
         const target = wrapRef.current;
@@ -1657,17 +1685,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 restoredTrackKindsRef.current[kind] = true;
                 return;
             }
-            if (savedIndex == null) {
+            const savedTrackId = kind === "text" ? resumeTrackStateRef.current.subtitle_track_id : null;
+            if (savedIndex == null && !savedTrackId) {
                 restoredTrackKindsRef.current[kind] = true;
                 return;
             }
             if (!tracks.length) return;
-            const savedTrackId = kind === "text" ? resumeTrackStateRef.current.subtitle_track_id : null;
             const match = (savedTrackId ? tracks.find((track) => track.id === savedTrackId) : null)
-                || tracks.find((track, index) =>
+                || (savedIndex == null ? null : tracks.find((track, index) =>
                     (Number.isInteger(Number(track.trackIndex)) && Number(track.trackIndex) === Number(savedIndex))
                     || index === Number(savedIndex)
-                );
+                ));
             if (!match) return;
             // Keep retrying when the engine is not ready or selection fails.
             // In particular, Movi selection is asynchronous and must be
