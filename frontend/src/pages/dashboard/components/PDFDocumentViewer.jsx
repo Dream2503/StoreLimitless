@@ -174,7 +174,7 @@ function PDFPageCanvas({documentProxy, pageNumber, size, top, scrollRoot, onErro
 }
 
 export function PDFLoadingSkeleton({description, pageNumber = 1, zoom = 1, fitToWidth = true, containerWidth = 0, layout, pageGeometry}) {
-    const displayedPageCount = Math.max(1, storedPageCount(description) || 2);
+    const displayedPageCount = Math.max(1, layout?.pages.length || storedPageCount(description) || 2);
     const skeletonPageCount = Math.min(displayedPageCount, 3);
     const firstPage = Math.max(1, Math.min(
         Math.max(1, displayedPageCount - skeletonPageCount + 1),
