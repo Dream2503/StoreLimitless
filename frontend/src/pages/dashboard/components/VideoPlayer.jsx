@@ -1680,10 +1680,22 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const handleLoadedData = useCallback((event) => {
         if (useMovi) return;
         const video = event.currentTarget;
-        if (typeof video.requestVideoFrameCallback === "function") {
-            video.requestVideoFrameCallback(() => setFirstFrameRendered(true));
-        } else {
-            setFirstFrameRendered(true);
+
+        // loadeddata means the first decoded frame is available. Do not keep
+        // the skeleton visible until requestVideoFrameCallback: some browsers
+        // only deliver that callback after playback has already started.
+        setFirstFrameRendered(true);
+
+        // Start as soon as a frame is ready instead of requiring the user to
+        // press Space. The browser may still reject autoplay under its media
+        // engagement policy; in that case the loaded frame remains visible and
+        // the normal player controls continue to work.
+        if (video.paused && !video.ended) {
+            void video.play().catch((error) => {
+                if (error?.name !== "NotAllowedError") {
+                    console.warn("StoreLimitless could not autoplay the loaded video:", error);
+                }
+            });
         }
     }, [useMovi]);
 
