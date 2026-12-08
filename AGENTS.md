@@ -371,3 +371,6 @@ Required maintenance procedure:
 
 - **2026-12-07:** Phase Thirteen audited the repository's deployment/build inputs. No Redis settings/dependencies, Python lockfile, Dockerfile/Compose deployment, GitHub Actions workflow, Procfile, or separate backend service manifest exists. The existing Vercel frontend and Cloudflare Worker roles are unchanged. `backend/server/app.py` now rejects non-single `WEB_CONCURRENCY` values at startup; keep all backend entry points at one process/worker.
 - **2026-12-08:** Text preview skeleton metadata may include an approximate average characters-per-line hint after the line count. `TextPreviewSkeleton` parses that hint and generates deterministic, normally distributed line widths around the stored average; the approximation marker (`~`) must remain visible when the average is estimated rather than measured from source content.
+
+
+- **2026-12-08:** Text previews now recognize additional plain-text extensions such as `.md5` and `.url`, and use the file's `text/*` MIME type as a fallback when the extension is unknown. Dashboard and Library metadata labels hide the optional approximate characters-per-line hint while retaining the full description for preview skeleton sizing.
