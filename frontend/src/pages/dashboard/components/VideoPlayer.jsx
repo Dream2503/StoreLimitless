@@ -1667,8 +1667,17 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 restoredTrackKindsRef.current[kind] = true;
                 return;
             }
-            const selected = await selectPlayerTrack(kind, match, {persist:false});
-            if (selected) restoredTrackKindsRef.current[kind] = true;
+            restoredTrackKindsRef.current[kind] = "pending";
+            try {
+                const selected = await selectPlayerTrack(kind, match, {persist:false});
+                if (restoredTrackKindsRef.current.source !== streamUrl) return;
+                restoredTrackKindsRef.current[kind] = Boolean(selected);
+            } catch (error) {
+                if (restoredTrackKindsRef.current.source === streamUrl) {
+                    restoredTrackKindsRef.current[kind] = false;
+                }
+                console.warn("StoreLimitless could not restore the saved " + kind + " track:", error);
+            }
         };
         void restoreKind("audio", "audio_index");
         void restoreKind("text", "subtitle_index");
