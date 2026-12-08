@@ -57,7 +57,7 @@ export function getFileKind(filename, mime = "") {
 /** Remove the estimated line-width hint from user-facing metadata labels. */
 export function stripTextLineEstimate(description) {
     return String(description ?? "").trim()
-        .replace(/\\s*[·|,]\\s*~?[\\d,]+\\s+chars?\\/line\\s*$/i, "")
+        .replace(/\s*[·|,]\s*~?[\d,]+\s+chars?\/line\s*$/i, "")
         .trim();
 }
 
