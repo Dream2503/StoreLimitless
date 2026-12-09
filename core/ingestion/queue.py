@@ -726,6 +726,7 @@ class UploadManager:
         if parent is not None:
             parent.task_ids.append(identifier)
             parent.total_tasks = len(parent.task_ids)
+            self._refresh_parent(parent_source_job_id)
         return task
 
     def get_file_task(self, task_id: str) -> FileTask | None:
@@ -847,14 +848,12 @@ class UploadManager:
             task.current_reserved_bytes = lease.budget if lease is not None else 0
             value = task.to_dict()
             tasks.append(value)
-            if task.status in TERMINAL_TASK_STATUSES:
-                continue
             if lease is not None or task.status in {
                 FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
                 FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
             }:
                 active.append(value)
-            else:
+            elif task.status not in TERMINAL_TASK_STATUSES:
                 waiting.append(value)
         parents = [
             parent.to_dict() for parent in self._parent_jobs.values()
