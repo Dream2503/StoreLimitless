@@ -470,11 +470,14 @@ disables further downloads for that file and removes its local staging file, rec
 Admission checks the largest selected file's staging peak (including piece-boundary and allocation overhead)
 against usable backend capacity, not just the aggregate torrent size. The preview and upload tray report the
 maximum supported individual-file size. If the aggregate selected payload exceeds usable capacity, the torrent
-waits for existing upload leases to drain, then holds an exclusive disk lease and downloads/uploads selected
-files sequentially, releasing each staged file before activating the next. This bounds peak staging usage to one
-file plus torrent-piece overhead. An individual file that cannot fit is rejected. A file is not released early if
-upload or database finalization fails; the job's final teardown handles remaining staging data. The upload tray
-reports download and upload bytes independently.
+waits for existing upload leases to drain, then holds an exclusive disk lease for the currently available staging
+budget. It fills a size-aware active window with as many selected files as fit, gives those files download priority,
+and leaves the remaining files queued at priority zero. As each active file is fully uploaded, saved to PostgreSQL,
+flushed from libtorrent and removed from staging, its reservation is released and the next queued file(s) that fit
+are admitted. Downloads and Discord chunk uploads overlap across the active window; the existing shared 48-slot
+chunk-upload limit is unchanged. This is a rolling byte-budgeted window, not a fixed file-count limit. An individual
+file that cannot fit is rejected. A file is not released early if upload or database finalization fails; the job's
+final teardown handles remaining staging data. The upload tray reports download and upload bytes independently.
 
 The server chooses the downloader from the URL host or URI scheme:
 
@@ -543,7 +546,7 @@ set by itself.
 
 After the selected set is persisted to the upload batch, the dialog closes and downloading/uploading proceeds in the background. Selected file names
 are displayed as basenames rather than full torrent root paths; progress is tracked separately per selected file. Libtorrent can download selected
-files as part of a torrent session, while the StoreLimitless file records are uploaded sequentially to avoid overlapping upload jobs.
+files as part of a torrent session. For oversized aggregate torrents, libtorrent downloads multiple admitted files concurrently within a byte-budgeted staging window, while their verified chunks upload concurrently through the shared Discord worker pool.
 
 ### How `file_upload()` works
 
@@ -2153,4 +2156,4 @@ Direct HTTP imports use a public-address-only connection adapter, including redi
 
 ### Concurrent members in grouped imports
 
-HTTP/S3 directory imports, public Google Drive folder imports and YouTube playlists retain one parent in the upload tray, but each member acquires its own global disk-space reservation. A parent does not reserve the sum of its files. HTTP directory members are processed strictly one at a time within that directory; the directory's aggregate size is not a staging reservation, and each selected file is checked independently against the dynamic capacity of the transfer filesystem. The HTTP directory preview displays the current maximum supported individual-file size. Actual response sizes are probed and checked again before staging, so stale listing sizes cannot bypass the limit. Other grouped sources retain their independent member scheduling. Individual cancellation drains its worker and releases its reservation without cancelling siblings. Unknown-size members still use conservative exclusive admission. Only metadata probes are throttled separately. A native torrent retains one shared handle and a reservation for the selected files including boundary-piece overhead; when aggregate staging would exceed capacity, it takes an exclusive lease and processes selected files sequentially. Discord's existing 48 shared chunk-upload slots are unchanged. Torrent destination directories are resolved in one PostgreSQL statement per import: all missing parent paths are inserted together, trashed matches are restored together, and the resulting rows are cached without triggering a full account metadata rebuild for every directory. Child file saves update their individual cache records and defer the account-wide metadata refresh until the torrent finishes or exits after a partial success, avoiding one full metadata rebuild per uploaded file.
+HTTP/S3 directory imports, public Google Drive folder imports and YouTube playlists retain one parent in the upload tray, but each member acquires its own global disk-space reservation. A parent does not reserve the sum of its files. HTTP directory members are processed strictly one at a time within that directory; the directory's aggregate size is not a staging reservation, and each selected file is checked independently against the dynamic capacity of the transfer filesystem. The HTTP directory preview displays the current maximum supported individual-file size. Actual response sizes are probed and checked again before staging, so stale listing sizes cannot bypass the limit. Other grouped sources retain their independent member scheduling. Individual cancellation drains its worker and releases its reservation without cancelling siblings. Unknown-size members still use conservative exclusive admission. Only metadata probes are throttled separately. A native torrent retains one shared handle and a reservation for the selected files including boundary-piece overhead; when aggregate staging would exceed capacity, it takes an exclusive lease for currently available capacity and runs a size-aware rolling window of active files. Files outside the window remain at libtorrent priority zero; completed files release their reservations only after durable upload, database save, native cache flush and staging deletion, then queued files are admitted to refill the window. Files in the active window download concurrently and their verified parts share Discord's existing 48 chunk-upload slots. Torrent destination directories are resolved in one PostgreSQL statement per import: all missing parent paths are inserted together, trashed matches are restored together, and the resulting rows are cached without triggering a full account metadata rebuild for every directory. Child file saves update their individual cache records and defer the account-wide metadata refresh until the torrent finishes or exits after a partial success, avoiding one full metadata rebuild per uploaded file.
