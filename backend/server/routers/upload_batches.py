@@ -764,6 +764,14 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 current_child, preserve_task_ids=preserve_manager_tasks,
                 message="Parent upload batch cancelled",
             )
+            source_parent = upload_manager.get_parent_job(current_child)
+            if source_parent is not None:
+                for index, task_id in enumerate(source_parent.task_ids):
+                    task = upload_manager.get_file_task(task_id)
+                    if (index < len(item_states) and task_id in preserve_manager_tasks
+                            and task is not None and task.status.value == "completed"):
+                        item_states[index]["status"] = "completed"
+                        item_states[index]["message"] = "Completed while cancellation was requested"
 
         try:
             await update_upload_batch(
