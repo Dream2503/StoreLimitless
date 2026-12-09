@@ -49,7 +49,7 @@ from core.ingestion.queue import (
     enqueue_ingestion_upload,
     ingestion_upload_slot,
     staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space, guard_reserved_space,
-    run_staging_thread,
+    run_staging_thread, is_exclusive_ingestion, max_torrent_file_size,
 )
 from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
                                    drain_group_members, probe_size)
@@ -706,13 +706,18 @@ async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonOb
     torrent_name = safe_torrent_component(str(info.name()))
     padding_check = getattr(torrent_files, "pad_file_at", None)
     entries: list[JsonObject] = []
+    piece_length = max(1, int(info.piece_length()))
     for index in range(int(torrent_files.num_files())):
         if callable(padding_check) and padding_check(index):
             continue
         parts = torrent_relative_parts(str(torrent_files.file_path(index)))
         display_parts = parts[1:] if len(parts) > 1 and parts[0] == str(info.name()) else parts
         entries.append({"index": index, "path": "/".join(parts), "relative_path": "/".join(display_parts), "size": int(torrent_files.file_size(index))})
-    return {"name": torrent_name, "files": entries}
+    return {
+        "name": torrent_name,
+        "files": entries,
+        "max_file_size": max_torrent_file_size(piece_length),
+    }
 
 
 def get_downloadable_torrent_files(
@@ -1516,7 +1521,12 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     if value is not None:
                         params.flags &= ~value
                 params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
-                priorities = [4 if index in selected else 0 for index in range(count)]
+                sequential_upload = is_exclusive_ingestion()
+                active_file_index = selected[0] if sequential_upload else None
+                priorities = [
+                    4 if index in selected and (not sequential_upload or index == active_file_index) else 0
+                    for index in range(count)
+                ]
                 params.file_priorities = priorities
                 handle = session.add_torrent(params)
                 handle.prioritize_files(priorities)
@@ -1527,8 +1537,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         raise RuntimeError("Could not apply selected torrent file priorities")
                     await sleep(.05)
 
-                # Start the one native handle before creating virtual folders;
-                # all selected files can receive pieces concurrently.
+                # Start the one native handle before creating virtual folders.
+                # Oversized aggregate torrents download one selected file at a
+                # time so completed-file deletion bounds local staging usage.
                 handle.resume()
                 for peer in peer_hints:
                     try:
@@ -1631,6 +1642,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             # libtorrent for this file before releasing its local disk space.
                             # No upload task for this file remains: all expected part results
                             # have been collected above.
+                            cleanup_error = None
                             try:
                                 priorities[index] = 0
                                 handle.prioritize_files(priorities)
@@ -1653,13 +1665,15 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                         "INFO", storage, "TORRENT", file.username,
                                         f"Released local staging file after successful upload: {models[index].name}",
                                     )
-                            except Exception as cleanup_error:
-                                # A local cleanup failure must not invalidate an already
-                                # committed remote file. Final torrent cleanup retries it.
+                            except Exception as error:
+                                cleanup_error = error
+                                # The remote file is already durable. Keep it marked
+                                # complete, but do not advance a sequential torrent while
+                                # its local copy still consumes the one-file disk budget.
                                 write_log(
                                     "WARNING", storage, "TORRENT", file.username,
                                     f"Could not release completed local file {models[index].name}: "
-                                    f"{sanitize_sensitive_urls(str(cleanup_error))[:160]}",
+                                    f"{sanitize_sensitive_urls(str(error))[:160]}",
                                 )
 
                             if first_saved_id is None:
@@ -1667,6 +1681,26 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                 file.id = first_saved_id
                             item.update(status="completed", message="Completed", download_transfer=size,
                                         download_complete=True, upload_transfer=size, transfer=size)
+                            if sequential_upload:
+                                if cleanup_error is not None:
+                                    raise RuntimeError(
+                                        f"Uploaded {models[index].name}, but could not release its local staging file; "
+                                        "stopping to protect the server's disk capacity"
+                                    ) from cleanup_error
+                                next_file = next(
+                                    (candidate for candidate in selected
+                                     if by_index[candidate]["status"] != "completed"),
+                                    None,
+                                )
+                                if next_file is not None:
+                                    priorities[next_file] = 4
+                                    handle.prioritize_files(priorities)
+                                    if list(map(int, handle.get_file_priorities()))[next_file] != 4:
+                                        raise RuntimeError("Could not activate the next torrent file")
+                                    write_log(
+                                        "INFO", storage, "TORRENT", file.username,
+                                        f"Sequential torrent advanced to {models[next_file].name}",
+                                    )
                         elif any(part.file_index == index for part in active.values()) or results[index]:
                             item.update(status="uploading", message="Uploading" if item["download_complete"] else "Downloading + uploading")
                         else:
