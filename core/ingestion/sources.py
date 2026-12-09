@@ -1625,6 +1625,43 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                 model.description = await describe_local(local_path, model.name, model.type, model.size)
                                 model.metadata_checked = True
                             await model.save()
+
+                            # The file is now fully uploaded, every Discord reference is
+                            # acknowledged, and its database record is durable. Stop asking
+                            # libtorrent for this file before releasing its local disk space.
+                            # No upload task for this file remains: all expected part results
+                            # have been collected above.
+                            try:
+                                priorities[index] = 0
+                                handle.prioritize_files(priorities)
+                                current_priorities = list(map(int, handle.get_file_priorities()))
+                                if current_priorities[index] != 0:
+                                    raise RuntimeError("Could not disable completed torrent file")
+
+                                local_path = paths[index]
+                                if (local_path.is_file() and not local_path.is_symlink()
+                                        and local_path.resolve().is_relative_to(temp_dir)):
+                                    await to_thread(local_path.unlink)
+                                    parent = local_path.parent
+                                    while parent != temp_dir:
+                                        try:
+                                            await to_thread(parent.rmdir)
+                                        except OSError:
+                                            break
+                                        parent = parent.parent
+                                    write_log(
+                                        "INFO", storage, "TORRENT", file.username,
+                                        f"Released local staging file after successful upload: {models[index].name}",
+                                    )
+                            except Exception as cleanup_error:
+                                # A local cleanup failure must not invalidate an already
+                                # committed remote file. Final torrent cleanup retries it.
+                                write_log(
+                                    "WARNING", storage, "TORRENT", file.username,
+                                    f"Could not release completed local file {models[index].name}: "
+                                    f"{sanitize_sensitive_urls(str(cleanup_error))[:160]}",
+                                )
+
                             if first_saved_id is None:
                                 first_saved_id = models[index].id
                                 file.id = first_saved_id
