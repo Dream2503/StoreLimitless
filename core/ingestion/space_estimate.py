@@ -1,7 +1,8 @@
-"""Estimate staging capacity before importing payload bytes.
+"""Estimate staging capacity for direct HTTP, Google Drive, and YouTube imports.
 
-Only metadata is fetched. A source without a usable estimate is admitted
-exclusively; the streaming writers and media hooks still check the reserve.
+Torrent metadata is handled separately: each selected file gets an individual
+peak staging estimate and Upload Manager reservation. Never estimate or reserve
+a torrent from its aggregate payload size.
 """
 from __future__ import annotations
 
