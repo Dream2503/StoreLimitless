@@ -44,13 +44,8 @@ from core.transfers.progress import Progress, TransferRateTracker, chunk_payload
 from core.torrent.performance import create_torrent_session
 from core.torrent.metadata import MetadataDiscovery
 from core.ingestion.queue import (
-    IngestionUploadTicket,
-    cancel_ingestion_upload,
-    enqueue_ingestion_upload,
-    ingestion_upload_slot,
-    staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space, guard_reserved_space,
-    run_staging_thread, is_exclusive_ingestion, max_torrent_file_size,
-    disk_lease_budget, reservation_bytes,
+    staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space,
+    run_staging_thread, max_staging_file_size,
 )
 from core.ingestion.groups import (
     new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
