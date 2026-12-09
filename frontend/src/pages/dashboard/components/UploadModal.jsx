@@ -1010,6 +1010,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         const isTorrentSelection = torrentLinks.length === 1;
                         const isPlaylistSelection = youtubePlaylistLinks.length === 1;
                         const isDriveSelection = googleDriveFolderLinks.length === 1;
+                        const isHttpDirectorySelection = httpDirectoryLinks.length === 1;
                         const sourceLink = isTorrentSelection ? torrentLinks[0] : isPlaylistSelection ? youtubePlaylistLinks[0] : isDriveSelection ? googleDriveFolderLinks[0] : httpDirectoryLinks[0];
                         const previewRoute = isTorrentSelection ? "torrent-preview" : isPlaylistSelection ? "youtube-playlist-preview" : isDriveSelection ? "google-drive-folder-preview" : "http-directory-preview";
                         const sourceLabel = isTorrentSelection ? "torrent" : isPlaylistSelection ? "YouTube playlist" : isDriveSelection ? "Google Drive folder" : "HTTP directory";
@@ -1053,7 +1054,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             queueIndex: sourceLink.index,
                             sourceType: isTorrentSelection ? "torrent" : isPlaylistSelection ? "youtube-playlist" : isDriveSelection ? "google-drive-folder" : "http-directory",
                             name: String(preview.name || sourceLabel),
-                            max_file_size: isTorrentSelection ? Math.max(0, Number(preview.max_file_size) || 0) : null,
+                            max_file_size: (isTorrentSelection || isHttpDirectorySelection) ? Math.max(0, Number(preview.max_file_size) || 0) : null,
                             files: preview.files.map((item) => ({
                                 index: Number(item.index),
                                 path: String(item.path || item.name || ""),
@@ -1064,8 +1065,8 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 ...(isPlaylistSelection ? {video_id: String(item.video_id || ""), duration: Number(item.duration) || 0} : {}),
                             })),
                         }];
-                        const perFileLimitMessage = isTorrentSelection && Number(preview.max_file_size) > 0
-                            ? ` Each selected file must fit within ${formatFileSize(Number(preview.max_file_size))} of backend staging capacity.`
+                        const perFileLimitMessage = (isTorrentSelection || isHttpDirectorySelection) && Number(preview.max_file_size) > 0
+                            ? ` Each selected file must fit within ${formatFileSize(Number(preview.max_file_size))} of the current backend staging capacity.`
                             : "";
                         await publishBatch({
                             status: "queued",
