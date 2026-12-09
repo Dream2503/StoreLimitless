@@ -790,11 +790,18 @@ class UploadManager:
         if any(item.started_at is not None for item in children) and parent.started_at is None:
             parent.started_at = next(item.started_at for item in children if item.started_at is not None)
         if children and all(item.status in TERMINAL_TASK_STATUSES for item in children):
-            parent.status = (
-                "failed" if parent.failed_tasks else
-                "cancelled" if parent.cancelled_tasks == len(children) else
-                "completed"
-            )
+            if parent.failed_tasks and parent.completed_tasks:
+                parent.status = "completed_with_errors"
+            elif parent.failed_tasks:
+                parent.status = "failed"
+            elif parent.cancelled_tasks == len(children):
+                parent.status = "cancelled"
+            elif parent.skipped_tasks == len(children):
+                parent.status = "skipped"
+            elif parent.cancelled_tasks or parent.skipped_tasks:
+                parent.status = "completed_with_skips"
+            else:
+                parent.status = "completed"
             parent.completed_at = parent.completed_at or datetime.now(timezone.utc)
         elif any(item.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}
                  for item in children):
