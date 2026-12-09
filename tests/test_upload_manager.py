@@ -215,6 +215,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 peak_staging_requirement=700 * queue._MIB,
                 source_metadata={"url_host": "example.test"},
             )
+            self.assertEqual(queue.upload_manager._task_tickets["file-2"].ticket_id, "file-2")
+            self.assertFalse(queue.upload_manager._task_tickets["file-2"].inherited)
             snapshot = await queue.upload_manager.snapshot(username="alice")
             self.assertEqual([item["task_id"] for item in snapshot["active_tasks"]], ["file-1"])
             self.assertEqual([item["task_id"] for item in snapshot["waiting_tasks"]], ["file-2"])
