@@ -440,20 +440,6 @@ async def upload_link(
                     if (not selected_entries or selected_http_files is not None
                             and len(selected_entries) != len(selected_http_files)):
                         raise ValueError("Invalid HTTP directory selection")
-                    max_file_size = max_staging_file_size()
-                    oversized = [
-                        (entry.relative_parts[-1], int(entry.size or 0))
-                        for _, entry in selected_entries
-                        if int(entry.size or 0) > 0
-                        and reservation_bytes(int(entry.size)) > usable_disk_capacity()
-                    ]
-                    if oversized:
-                        name, size = oversized[0]
-                        raise OSError(
-                            f"HTTP directory contains an individual file ({name}) requiring "
-                            f"{reservation_bytes(size)} bytes, exceeding this server's dynamic "
-                            f"per-file staging limit of {max_file_size} bytes."
-                        )
                     await run_import(http_listing=listing, http_checked=True)
                     return
                 if selected_http_files is not None:
