@@ -1387,6 +1387,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
 
     from core.torrent.window import metadata_parameters
     from core.torrent.pipeline import ReadyParts, Part
+    from core.torrent.recovery import is_completed_torrent_file
     from core.utils import read_chunk
     from backend.database.state_store import MemoryManager
 
@@ -1534,13 +1535,12 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         file.username, did=directory.id, name=parts[-1], load_links=True,
                     )
                     expected_existing_parts = (size + chunk_size - 1) // chunk_size
-                    is_complete = (
-                        existing is not None
-                        and existing.id is not None
-                        and existing.size == size
-                        and existing.links_loaded
-                        and len(existing.links) == expected_existing_parts
-                        and all(isinstance(reference, str) and reference for reference in existing.links)
+                    is_complete = is_completed_torrent_file(
+                        existing,
+                        directory_id=directory.id,
+                        name=parts[-1],
+                        size=size,
+                        expected_parts=expected_existing_parts,
                     )
                     if is_complete:
                         completed_existing.add(index)
