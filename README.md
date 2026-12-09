@@ -467,12 +467,13 @@ file task, and the reservation is held until active ingress drains, the chunk pr
 temporary session/staging files are removed.
 
 For a direct HTTP URL, the backend first checks whether a trailing-slash URL is actually a directory
-listing. Directory listings continue through the existing group path and are not migrated here. A
-direct file URL receives a deferred `FileTask` before the source-size probe; after probing, its
-individual ticket is enqueued with the estimated peak staging requirement. Unknown sizes use the
+listing. A direct file URL receives a deferred `FileTask` before the source-size probe; after probing,
+its individual ticket is enqueued with the estimated peak staging requirement. Unknown sizes use the
 manager's guarded shared-unknown reservation. If the response reveals a larger size before payload
 writing, the same task is returned to `waiting_for_disk_capacity` and requeued with the corrected
-reservation, retaining the existing bounded retry behavior.
+reservation, retaining the existing bounded retry behavior. Directory listings are handed to the
+grouped HTTP directory pipeline, which registers each selected file as its own manager task rather
+than reserving the directory as a whole; see the grouped-source section below.
 
 Both paths share the same global admission queue and reservation registry. Cancellation is reflected
 in the canonical task while preserving the existing worker cancellation and API behavior. A granted
