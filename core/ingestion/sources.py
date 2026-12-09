@@ -50,6 +50,7 @@ from core.ingestion.queue import (
     ingestion_upload_slot,
     staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space, guard_reserved_space,
     run_staging_thread, is_exclusive_ingestion, max_torrent_file_size,
+    disk_lease_budget, reservation_bytes,
 )
 from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
                                    drain_group_members, probe_size)
@@ -1447,12 +1448,17 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             def refresh():
                 progress.transfer = sum(int(item["upload_transfer"]) for item in items)
                 progress.download_transfer = sum(int(item["download_transfer"]) for item in items)
-                progress.download_active = any(not item["download_complete"] and item["status"] != "error" for item in items)
+                progress.download_active = any(
+                    (not sequential_upload or int(item["file_index"]) in window_active)
+                    and not item["download_complete"] and item["status"] not in {"error", "queued"}
+                    for item in items
+                )
                 for item in items:
                     down, up = trackers[int(item["file_index"])]
                     item["download_speed"], item["download_eta"] = down.sample(
                         int(item["download_transfer"]), int(item["size"]),
-                        active=not item["download_complete"] and item["status"] != "error")
+                        active=(not sequential_upload or int(item["file_index"]) in window_active)
+                        and not item["download_complete"] and item["status"] not in {"error", "queued"})
                     item["upload_speed"], item["upload_eta"] = up.sample(
                         int(item["upload_transfer"]), int(item["size"]),
                         active=item["status"] == "uploading")
@@ -1542,9 +1548,23 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         params.flags &= ~value
                 params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
                 sequential_upload = is_exclusive_ingestion()
-                active_file_index = selected[0] if sequential_upload else None
+                window_budget = disk_lease_budget() if sequential_upload else 0
+                window_active: set[int] = set()
+                window_reservations: dict[int, int] = {}
+                window_waiting: list[int] = []
+                if sequential_upload:
+                    for index in selected:
+                        required = reservation_bytes(int(files.file_size(index)) + 2 * piece_length)
+                        used = sum(window_reservations.values())
+                        if used + required <= window_budget:
+                            window_active.add(index)
+                            window_reservations[index] = required
+                        else:
+                            window_waiting.append(index)
+                    if not window_active:
+                        raise OSError("No selected torrent file fits the exclusive staging reservation")
                 priorities = [
-                    4 if index in selected and (not sequential_upload or index == active_file_index) else 0
+                    4 if index in selected and (not sequential_upload or index in window_active) else 0
                     for index in range(count)
                 ]
                 params.file_priorities = priorities
@@ -1591,7 +1611,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 next_log = monotonic() + 15
                 progress.message = "Downloading + uploading torrent"
                 write_log("INFO", storage, "TORRENT", file.username,
-                          f"Torrent owns one disk reservation; files={len(selected)}, shared chunk workers={capacity}")
+                          f"Torrent owns one disk reservation; files={len(selected)}, "
+                          f"active_window={len(window_active) if sequential_upload else len(selected)}, "
+                          f"window_bytes={sum(window_reservations.values()) if sequential_upload else 0}/"
+                          f"{window_budget if sequential_upload else 0}, shared chunk workers={capacity}")
 
                 next_space_check = monotonic()
                 while True:
@@ -1649,6 +1672,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     for index in selected:
                         item = by_index[index]
                         if item["status"] == "completed":
+                            continue
+                        if sequential_upload and index not in window_active:
+                            item.update(status="queued", message="Waiting for staging capacity")
                             continue
                         if len(results[index]) == expected_parts[index]:
                             size = int(item["size"])
@@ -1721,16 +1747,29 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                         f"Uploaded {models[index].name}, but could not release its local staging file; "
                                         "stopping to protect the server's disk capacity"
                                     ) from cleanup_error
-                                next_file = next(
-                                    (candidate for candidate in selected
-                                     if by_index[candidate]["status"] != "completed"),
-                                    None,
-                                )
-                                if next_file is not None:
+                                # The reservation is reusable only after durable DB
+                                # finalization, native cache flush and local unlink.
+                                window_active.remove(index)
+                                window_reservations.pop(index, None)
+                                while window_waiting:
+                                    used = sum(window_reservations.values())
+                                    candidate_position = next((
+                                        position for position, candidate in enumerate(window_waiting)
+                                        if used + reservation_bytes(int(by_index[candidate]["size"]) + 2 * piece_length)
+                                        <= window_budget
+                                    ), None)
+                                    if candidate_position is None:
+                                        break
+                                    next_file = window_waiting.pop(candidate_position)
+                                    required = reservation_bytes(int(by_index[next_file]["size"]) + 2 * piece_length)
+                                    window_active.add(next_file)
+                                    window_reservations[next_file] = required
                                     await set_file_priority(next_file, 4)
+                                    by_index[next_file].update(status="downloading", message="Downloading")
                                     write_log(
                                         "INFO", storage, "TORRENT", file.username,
-                                        f"Sequential torrent advanced to {models[next_file].name}",
+                                        f"Torrent staging window admitted {models[next_file].name}; "
+                                        f"reserved={sum(window_reservations.values())}/{window_budget} bytes",
                                     )
                         elif any(part.file_index == index for part in active.values()) or results[index]:
                             item.update(status="uploading", message="Uploading" if item["download_complete"] else "Downloading + uploading")
@@ -1742,8 +1781,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         break
 
                     completed_files = {index for index in selected if by_index[index]["download_complete"]}
-                    ready = pending.take(have_piece, capacity - len(active),
-                                         completed_files=completed_files)
+                    ready = pending.take(
+                        have_piece, capacity - len(active), completed_files=completed_files,
+                        eligible_files=window_active if sequential_upload else None,
+                    )
                     if ready:
                         # have_piece means hash verified, not necessarily
                         # flushed to filesystem. Flush before external reads.
