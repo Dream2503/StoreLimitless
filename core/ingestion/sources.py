@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from asyncio import CancelledError, Queue, Task, create_task, gather, sleep, to_thread
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,7 +16,7 @@ import re
 from pathlib import Path, PurePosixPath
 from shutil import rmtree
 from re import fullmatch
-from time import monotonic, sleep as thread_sleep
+from time import monotonic
 from traceback import format_exc
 from typing import cast
 from urllib.parse import urlparse, parse_qs
