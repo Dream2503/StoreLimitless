@@ -1567,6 +1567,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     4 if index in selected and (not sequential_upload or index in window_active) else 0
                     for index in range(count)
                 ]
+                if sequential_upload:
+                    for index in selected:
+                        if index not in window_active:
+                            by_index[index].update(status="queued", message="Waiting for staging capacity")
                 params.file_priorities = priorities
                 refresh()
                 handle = session.add_torrent(params)
