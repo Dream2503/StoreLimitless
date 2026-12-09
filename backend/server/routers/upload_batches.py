@@ -1149,7 +1149,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
     # Also cover a batch that was marked cancelled before its clear request.
     current_child = str(metadata.get("current_job_id") or "")
     if current_child and str(metadata.get("ingestion_type") or "") in {
-        "http_directory", "google_drive_folder", "youtube_playlist",
+        "http_directory", "google_drive_folder", "youtube_playlist", "torrent",
     }:
         await cancel_group_file_tasks(current_child)
 
