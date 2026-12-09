@@ -1,7 +1,7 @@
 # StoreLimitless
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
-metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, torrent file selection, resumable downloads, seekable HTTP
+metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, browsable folder-tree selection for torrent and HTTP directory files, resumable downloads, seekable HTTP
 streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
