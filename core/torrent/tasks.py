@@ -468,6 +468,7 @@ async def download_torrent_tasks(
         info, peer_hints = await torrent_metadata_discovery().resolve(link)
         torrent_files = info.files()
         torrent_name = safe_torrent_component(str(info.name()))
+        progress.name = torrent_name
         file_count = int(torrent_files.num_files())
         selected = set(range(file_count)) if selected_indices is None else set(selected_indices)
         if not selected or any(index < 0 or index >= file_count for index in selected):
