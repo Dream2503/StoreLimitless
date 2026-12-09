@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from asyncio import Task, CancelledError, TimeoutError as AsyncTimeoutError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -340,6 +340,14 @@ async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
     return await to_thread(sample)
 
 
+async def available_disk_capacity() -> int:
+    """Return currently unreserved staging capacity after sampling real free space."""
+    active = [(tid, {"root": str(lease.root), "budget": lease.budget})
+              for tid, lease in _active_leases.items()]
+    available, _ = await _capacity(active)
+    return available
+
+
 @asynccontextmanager
 async def cache_disk_space(size: int):
     """Hold admission during a bounded cache write, without claiming upload capacity."""
@@ -651,10 +659,14 @@ class UploadManager:
                                               shared_unknown=shared_unknown,
                                               exclusive=exclusive)
 
-    def admit(self, ticket: IngestionUploadTicket):
+    def admit(self, ticket: IngestionUploadTicket) -> AbstractAsyncContextManager[None]:
         return ingestion_upload_slot(ticket)
 
     async def cancel(self, ticket: IngestionUploadTicket) -> None:
+        await cancel_ingestion_upload(ticket)
+
+    async def release(self, ticket: IngestionUploadTicket) -> None:
+        """Release an unentered grant or waiting task; entered leases release on context exit."""
         await cancel_ingestion_upload(ticket)
 
     async def queue_positions(self) -> dict[str, int]:
@@ -663,8 +675,8 @@ class UploadManager:
     async def grow_reservation(self, required_total: int) -> int:
         return await grow_staging_reservation(required_total)
 
-    def capacity(self) -> int:
-        return usable_disk_capacity()
+    async def capacity(self) -> int:
+        return await available_disk_capacity()
 
     def current_reservation(self) -> int:
         return disk_lease_budget()
