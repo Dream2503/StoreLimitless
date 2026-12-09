@@ -1587,7 +1587,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             continue
                         del active[task]
                         try:
-                            reference, url = task.result()
+                            reference = task.result()
+                            if not isinstance(reference, str) or not reference:
+                                raise RuntimeError("Torrent upload task returned an invalid Discord message reference")
                             item = by_index[part.file_index]
                             if part.number in results[part.file_index]:
                                 raise RuntimeError("Duplicate torrent part acknowledgement")
