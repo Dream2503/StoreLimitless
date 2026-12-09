@@ -465,9 +465,9 @@ async def upload_link(
                     )
                 exclusive_torrent = bool(torrent_space["exclusive"])
                 if exclusive_torrent:
-                    # Reserve only the largest selected file's peak footprint.
-                    # The torrent worker downloads, uploads and deletes files
-                    # sequentially while holding an exclusive queue lease.
+                    # The exclusive worker uses the largest-file peak for admission
+                    # validation, then receives the full available lease budget
+                    # for its internal rolling file window.
                     size = per_file_peak
             else:
                 size = await estimate_link_space(link, user.username, selected_torrent_files,
