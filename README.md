@@ -467,7 +467,14 @@ The picker shows names relative to the torrent root, without repeating the root 
 As each contiguous 10 MiB range (10 MiB by default) becomes fully piece-verified, the shared growing-file uploader sends that range to the
 Discord while libtorrent continues downloading the rest of the file. After every part is acknowledged and the file record is saved, StoreLimitless
 disables further downloads for that file and removes its local staging file, reclaiming disk space while the remaining torrent files continue.
-Admission checks the largest selected file's staging peak (including piece-boundary and allocation overhead) against usable backend capacity, not just the aggregate torrent size. The preview and upload tray report the maximum supported individual-file size. If the aggregate selected payload exceeds usable capacity, the torrent waits for existing upload leases to drain, then holds an exclusive disk lease and downloads/uploads selected files sequentially, releasing each staged file before activating the next. This bounds peak staging usage to one file plus torrent-piece overhead. An individual file that cannot fit is rejected. A file is not released early if upload or database finalization fails; the job's final teardown handles remaining staging data. The upload tray reports download and upload bytes independently.
+Admission checks the largest selected file's staging peak (including piece-boundary and allocation overhead)
+against usable backend capacity, not just the aggregate torrent size. The preview and upload tray report the
+maximum supported individual-file size. If the aggregate selected payload exceeds usable capacity, the torrent
+waits for existing upload leases to drain, then holds an exclusive disk lease and downloads/uploads selected
+files sequentially, releasing each staged file before activating the next. This bounds peak staging usage to one
+file plus torrent-piece overhead. An individual file that cannot fit is rejected. A file is not released early if
+upload or database finalization fails; the job's final teardown handles remaining staging data. The upload tray
+reports download and upload bytes independently.
 
 The server chooses the downloader from the URL host or URI scheme:
 
