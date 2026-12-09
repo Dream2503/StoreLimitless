@@ -169,6 +169,21 @@ async def download_torrent_tasks(
         handle.flush_cache()
         await wait_alert(session, "cache_flushed_alert", set(), timeout=45)
 
+    async def abort_handle(session, handle, file_count: int) -> None:
+        """Disable every file priority, flush, then delete this task's native storage."""
+        try:
+            session.pop_alerts()
+            handle.prioritize_files([0] * file_count)
+            await wait_alert(session, "file_prio_alert", {"file_error_alert"}, timeout=20)
+            await flush_handle(session, handle)
+        except Exception as error:
+            write_log(
+                "WARNING", storage, "TORRENT", file.username,
+                "Could not confirm priority shutdown before native handle removal: "
+                + sanitize_sensitive_urls(str(error))[:160],
+            )
+        await remove_handle(session, handle, delete_files=True)
+
     async def remove_task_root(task_root: Path) -> None:
         """Keep the task reservation until every native and local staging byte is gone."""
         while task_root.exists():
@@ -315,7 +330,7 @@ async def download_torrent_tasks(
                     finally:
                         if handle is not None:
                             await shield_cleanup(
-                                remove_handle(session, handle, delete_files=True)
+                                abort_handle(session, handle, int(torrent_files.num_files()))
                             )
 
                 if not local_path.exists() and size == 0:
@@ -572,7 +587,7 @@ async def download_torrent_tasks(
                     for worker in workers:
                         if not worker.done():
                             worker.cancel()
-                refresh()
+                refresh("Downloading and uploading selected torrent files")
                 yield progress
                 await sleep(.2)
             await gather(*workers, return_exceptions=True)
