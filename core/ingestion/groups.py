@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
-from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, cancel_ingestion_upload, drain_task
+from core.config import TRANSFER_PATH
+from core.ingestion.queue import upload_manager, drain_task
+from core.ingestion.task_models import FileTask, FileTaskStatus, TASK_TRANSITIONS, TERMINAL_TASK_STATUSES
 from core.utils import sanitize_sensitive_urls
 
 
@@ -127,24 +129,154 @@ async def drain_group_members(tasks: list[Task]) -> None:
         await drain_task(task)
 
 
-@asynccontextmanager
-async def group_file_slot(group_id: str, item: dict, username: str, size: int | None,
-                          *, shared_unknown: bool = False):
-    ticket = None
-    try:
-        item.update(status="waiting_slot", message="Waiting for disk space",
-                    download_speed=0, upload_speed=0, download_eta=None, upload_eta=None)
-        ticket = await enqueue_ingestion_upload(
-            str(item.get("name") or "File"), username, size=size,
-            ticket_id=member_ticket_id(group_id, int(item["file_index"])),
-            shared_unknown=shared_unknown,
+def ensure_group_parent(group_id: str, *, username: str, source_type: str,
+                        name: str, destination_directory: str,
+                        metadata: dict | None = None):
+    """Create one process-local parent record; it never receives a disk ticket."""
+    parent = upload_manager.get_parent_job(group_id)
+    if parent is None:
+        parent = upload_manager.register_parent_job(
+            group_id, username=username, source_type=source_type,
+            name=name, destination_directory=destination_directory,
+            metadata=metadata or {},
         )
-        if ticket.inherited:
-            raise RuntimeError("Grouped imports must not inherit a parent disk reservation")
-        async with ingestion_upload_slot(ticket):
+    return parent
+
+
+async def register_group_file_task(
+        group_id: str, item: dict, *, username: str, source_type: str,
+        destination_directory: str, estimated_size: int | None = None,
+        peak_staging_requirement: int | None = None, root=None,
+        source_metadata: dict | None = None,
+) -> FileTask:
+    """Register a deferred per-file child before it competes for disk capacity."""
+    task_id = member_ticket_id(group_id, int(item["file_index"]))
+    task = upload_manager.get_file_task(task_id)
+    if task is None:
+        task = await upload_manager.register_file_task(
+            task_id=task_id, parent_source_job_id=group_id,
+            username=username, source_type=source_type,
+            original_filename=str(item.get("name") or "File").split("/")[-1],
+            destination_directory=destination_directory,
+            estimated_size=estimated_size,
+            peak_staging_requirement=peak_staging_requirement,
+            root=root,
+            source_metadata={"file_index": int(item["file_index"]), **(source_metadata or {})},
+            defer_admission=True,
+        )
+    item["_task_id"] = task_id
+    return task
+
+
+def sync_group_file_task(item: dict) -> None:
+    """Project the existing per-file progress row into canonical task/parent state."""
+    task_id = str(item.get("_task_id") or "")
+    task = upload_manager.get_file_task(task_id) if task_id else None
+    if task is None:
+        return
+    item_status = str(item.get("status") or "")
+    target = {
+        "connecting": FileTaskStatus.DOWNLOADING,
+        "downloading": FileTaskStatus.DOWNLOADING,
+        "downloaded": FileTaskStatus.PROCESSING,
+        "waiting_upload": FileTaskStatus.PROCESSING,
+        "uploading": FileTaskStatus.UPLOADING,
+        "completed": FileTaskStatus.COMPLETED,
+        "error": FileTaskStatus.FAILED,
+        "failed": FileTaskStatus.FAILED,
+        "cancelled": FileTaskStatus.CANCELLED,
+        "skipped": FileTaskStatus.SKIPPED,
+    }.get(item_status)
+    if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
+        task.transition(
+            target,
+            error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
+            error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
+            message=str(item.get("message") or ""),
+        )
+    transferred = max(
+        0, int(item.get("download_transfer") or 0),
+        int(item.get("upload_transfer") or item.get("transfer") or 0),
+    )
+    total = max(
+        0, int(item.get("download_total") or 0),
+        int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
+    )
+    task.update_progress(transferred, total, str(item.get("message") or ""))
+    upload_manager._refresh_parent(task.parent_source_job_id)
+
+
+@asynccontextmanager
+async def group_file_slot(
+        group_id: str, item: dict, username: str, size: int | None,
+        *, shared_unknown: bool = True, source_type: str = "unknown",
+        destination_directory: str = "", root=None,
+        peak_staging_requirement: int | None = None,
+        source_metadata: dict | None = None,
+):
+    """Admit one grouped child through the canonical process-wide UploadManager."""
+    parent = upload_manager.get_parent_job(group_id)
+    if parent is None:
+        parent = ensure_group_parent(
+            group_id, username=username, source_type=source_type,
+            name=str(item.get("name") or source_type),
+            destination_directory=destination_directory,
+        )
+    task = await register_group_file_task(
+        group_id, item, username=username, source_type=source_type,
+        destination_directory=destination_directory,
+        estimated_size=size, peak_staging_requirement=peak_staging_requirement,
+        root=root, source_metadata=source_metadata,
+    )
+    task_id = task.task_id
+    item.update(status="waiting_slot", message="Waiting for disk space",
+                download_speed=0, upload_speed=0, download_eta=None, upload_eta=None)
+    if task.status == FileTaskStatus.PENDING:
+        await upload_manager.enqueue_file_task(
+            task_id, estimated_size=size,
+            peak_staging_requirement=peak_staging_requirement if peak_staging_requirement is not None else size,
+            root=root, shared_unknown=shared_unknown, unknown_size=size is None,
+        )
+    elif task.status == FileTaskStatus.WAITING_FOR_DISK_CAPACITY and task_id not in upload_manager._task_tickets:
+        await upload_manager.enqueue_file_task(
+            task_id, estimated_size=size,
+            peak_staging_requirement=peak_staging_requirement if peak_staging_requirement is not None else size,
+            root=root, shared_unknown=shared_unknown, unknown_size=size is None,
+        )
+    try:
+        async with upload_manager.admit_file_task(task_id) as managed_task:
             item.update(status="connecting", message="Preparing to download")
-            yield
-    finally:
-        if ticket is not None and not ticket.closed:
-            cleanup = create_task(cancel_ingestion_upload(ticket))
-            await drain_task(cleanup)
+            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Preparing source download")
+            yield managed_task
+            sync_group_file_task(item)
+            if managed_task.status not in TERMINAL_TASK_STATUSES:
+                current = str(item.get("status") or "")
+                if current in {"completed"}:
+                    managed_task.transition(FileTaskStatus.COMPLETED, message="Completed")
+                elif current in {"skipped"}:
+                    managed_task.transition(FileTaskStatus.SKIPPED, message=str(item.get("message") or "Skipped"))
+                elif current in {"cancelled"}:
+                    managed_task.transition(FileTaskStatus.CANCELLED, message=str(item.get("message") or "Cancelled"))
+                elif current in {"error", "failed"}:
+                    managed_task.transition(
+                        FileTaskStatus.FAILED, error=str(item.get("message") or "Import failed"),
+                        error_type="GroupedImportFailed", message=str(item.get("message") or "Import failed"),
+                    )
+                else:
+                    managed_task.transition(
+                        FileTaskStatus.FAILED, error="Grouped worker exited without a terminal state",
+                        error_type="IncompleteTask", message="Import failed",
+                    )
+    except CancelledError:
+        if task.status not in TERMINAL_TASK_STATUSES:
+            task.transition(FileTaskStatus.CANCELLED, message="Cancelled")
+            upload_manager._refresh_parent(group_id)
+        item.update(status="cancelled", message="Cancelled")
+        raise
+    except Exception as error:
+        if task.status not in TERMINAL_TASK_STATUSES:
+            await upload_manager.fail_file_task(
+                task_id, error=str(error), error_type=type(error).__name__,
+                message="Grouped file import failed",
+            )
+        raise
