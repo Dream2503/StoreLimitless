@@ -764,6 +764,7 @@ class UploadManager:
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
             task.transition(FileTaskStatus.CANCELLED, message=message)
+            self._task_tickets.pop(task_id, None)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
         self._refresh_parent(task.parent_source_job_id)
 
