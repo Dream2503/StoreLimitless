@@ -40,7 +40,7 @@ _tickets: dict[str, IngestionUploadTicket] = {}
 # A blocked head task gets priority after this bounded bypass window.
 MAX_BYPASS_WAIT_SECONDS: float | None = 30.0
 # Prevent one account from occupying every active staging lease.
-MAX_ACTIVE_PER_USER = 2
+MAX_ACTIVE_PER_USER = 3
 INSTANCE_ID = uuid4().hex
 _MIB = 1024 ** 2
 _GIB = 1024 ** 3
