@@ -822,14 +822,12 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
             result = request_group_cancel(group_job_id, file_index)
             task_id = member_ticket_id(group_job_id, file_index)
             managed_task = upload_manager.get_file_task(task_id)
+            if result == "unavailable":
+                raise HTTPException(status_code=409, detail="File is finalizing or no longer active; refresh its status")
             if (managed_task is not None and managed_task.status.value not in {
                 "completed", "failed", "cancelled", "skipped",
             } and result not in {"completed", "error", "failed", "skipped"}):
                 await upload_manager.cancel_file_task(task_id, message="Cancelled by you")
-                if result == "unavailable":
-                    result = "cancelled"
-            if result == "unavailable":
-                raise HTTPException(status_code=409, detail="File is finalizing or no longer active; refresh its status")
         return JSONResponse({"batch_id": batch_id, "item_index": item_index,
                              "item_status": result, "status": "uploading", "continued": True})
 
