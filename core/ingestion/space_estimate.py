@@ -161,7 +161,6 @@ def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> 
 
 
 async def estimate_link_space(link: str, username: str,
-                              selected_torrent: set[int] | None,
                               selected_http: set[int] | None,
                               selected_videos: dict[int, str] | None) -> int | None:
     parsed = urlparse(link)
