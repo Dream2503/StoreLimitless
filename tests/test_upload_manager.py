@@ -382,6 +382,29 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(record[5].completed_tasks == 1 for record in records))
         self.assertEqual(len(queue._active_leases), 0)
 
+
+    async def test_completed_http_directory_record_is_skipped_without_admission(self):
+        parent_id = "http-directory-skip"
+        parent = ensure_group_parent(
+            parent_id, username="alice", source_type="http_directory",
+            name="Remote folder", destination_directory="/home",
+        )
+        item = {
+            "file_index": 4, "name": "Remote folder/movie.mkv",
+            "status": "completed", "message": "Already uploaded; skipped",
+            "size": 128 * queue._MIB, "total": 128 * queue._MIB,
+            "download_transfer": 128 * queue._MIB, "upload_transfer": 128 * queue._MIB,
+        }
+        task = await register_group_file_task(
+            parent_id, item, username="alice", source_type="http_directory",
+            destination_directory="/home", estimated_size=128 * queue._MIB,
+            root=queue.TRANSFER_PATH / "http-directory" / "skip",
+        )
+        sync_group_file_task(item)
+        self.assertEqual(task.status, FileTaskStatus.SKIPPED)
+        self.assertEqual(parent.skipped_tasks, 1)
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(task.task_id))
+
     async def test_grouped_file_cancellation_releases_its_global_lease(self):
         parent_id = "cancel-group"
         ensure_group_parent(
@@ -433,6 +456,9 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
             await queue.run_staging_thread(write_payload)
             self.assertGreaterEqual(lease.budget, 2 * queue._MIB)
+            # The yt-dlp progress hook reserves room for a coexisting merged output.
+            await queue.run_staging_thread(queue.guard_media_progress)
+            self.assertGreaterEqual(lease.budget, 18 * queue._MIB)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue._active_leases)
 
