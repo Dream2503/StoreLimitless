@@ -151,8 +151,9 @@ async def cancel_group_file_tasks(
             if task.status == FileTaskStatus.COMPLETED:
                 preserve.add(task_id)
             continue
-        if result == "completed" and member is not None and member.task is not None:
-            await drain_task(member.task)
+        if result == "completed":
+            if member is not None and member.task is not None:
+                await drain_task(member.task)
             if task.status == FileTaskStatus.COMPLETED:
                 preserve.add(task_id)
             continue
