@@ -448,8 +448,15 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 parent_id, item, "alice", 24 * queue._MIB,
                 source_type="youtube", destination_directory="/home", root=root,
             ):
+                root.mkdir(parents=True, exist_ok=True)
+                payload = root / "partial.mp4"
+                payload.write_bytes(b"partial")
                 entered.set()
-                await asyncio.Event().wait()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    payload.unlink(missing_ok=True)
+                    root.rmdir()
 
         active = asyncio.create_task(worker())
         await asyncio.wait_for(entered.wait(), timeout=2)
@@ -460,6 +467,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue.upload_manager.get_file_task(task_id).status, FileTaskStatus.CANCELLED)
         self.assertNotIn(task_id, queue._active_leases)
         self.assertNotIn(task_id, queue.upload_manager._task_tickets)
+        self.assertFalse(root.exists())
 
     async def test_unknown_size_guarded_writer_grows_before_next_write(self):
         root = queue.TRANSFER_PATH / "youtube" / "unknown-growth"
