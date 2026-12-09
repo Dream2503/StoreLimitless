@@ -7,7 +7,7 @@ growth until producers and staging cleanup have finished.
 from __future__ import annotations
 
 import os
-from asyncio import Task, CancelledError, TimeoutError as AsyncTimeoutError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop
+from asyncio import Task, CancelledError, TimeoutError as AsyncTimeoutError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop, run_coroutine_threadsafe
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
@@ -135,6 +135,7 @@ class DiskLease:
 
 
 _held: ContextVar[DiskLease | None] = ContextVar("disk_upload_lease", default=None)
+_staging_loop: ContextVar[object | None] = ContextVar("disk_staging_loop", default=None)
 
 
 @dataclass(slots=True)
@@ -199,18 +200,22 @@ def guard_reserved_space() -> None:
 
 
 def guard_media_progress(*, merging: bool = False) -> None:
-    """Keep room for media muxing (input and output coexist temporarily)."""
+    """Grow the current media task's lease before downloads or muxing need more space."""
     lease = _held.get()
     guard_disk_space()
     if lease is None:
         return
     with lease.guard:
         used = _allocated(lease.root, logical=True)
-        # Reserve an additional copy plus modest mux/container overhead.
+        # Separate streams and a merged output can coexist. Keep the same
+        # conservative peak estimate, but grow through the global scheduler
+        # instead of failing merely because the initial estimate was low.
         needed = used + max(16 * _MIB, used // 20)
-        if used + needed > lease.budget:
-            raise OSError("Media download exceeds reserved disk capacity including merge workspace")
-        guard_disk_space(needed)
+        required_total = used + needed
+        current_budget = lease.budget
+    if required_total > current_budget:
+        grow_staging_reservation_sync(required_total)
+    guard_disk_space(needed)
 
 
 class ReservationSizeChanged(OSError):
@@ -246,16 +251,7 @@ async def require_staging_size(size: int | None) -> None:
                   f"Resolved unknown size ticket={lease.ticket_id} reserved_bytes={budget}")
 
 
-async def grow_staging_reservation(required_total: int) -> int:
-    """Atomically grow the current task's reservation before writing more bytes.
-
-    The caller supplies the peak total staging requirement, including temporary
-    copies/mux workspace. This waits for globally available capacity and never
-    permits the writer to exceed its granted lease.
-    """
-    lease = _held.get()
-    if lease is None:
-        raise RuntimeError("Reservation growth requires an active upload task")
+async def _grow_lease_reservation(lease: DiskLease, required_total: int) -> int:
     required_total = max(0, int(required_total))
     if required_total <= lease.budget:
         return lease.budget
@@ -271,6 +267,8 @@ async def grow_staging_reservation(required_total: int) -> int:
             additional = required_total - lease.budget
             if additional <= available:
                 lease.budget = required_total
+                _unknown_active.discard(lease.ticket_id)
+                _shared_unknown_active.discard(lease.ticket_id)
                 _wakeup.set()
                 return lease.budget
         try:
@@ -278,6 +276,24 @@ async def grow_staging_reservation(required_total: int) -> int:
         except AsyncTimeoutError:
             pass
         _wakeup.clear()
+
+
+async def grow_staging_reservation(required_total: int) -> int:
+    """Grow the active file task's reservation before allocating more staging bytes."""
+    lease = _held.get()
+    if lease is None:
+        raise RuntimeError("Reservation growth requires an active upload task")
+    return await _grow_lease_reservation(lease, required_total)
+
+
+def grow_staging_reservation_sync(required_total: int) -> int:
+    """Thread-safe reservation growth for synchronous yt-dlp/FFmpeg hooks."""
+    lease = _held.get()
+    loop = _staging_loop.get()
+    if lease is None or loop is None or getattr(loop, "is_closed", lambda: True)():
+        raise RuntimeError("Synchronous reservation growth requires an active async file task")
+    future = run_coroutine_threadsafe(_grow_lease_reservation(lease, required_total), loop)
+    return future.result()
 
 
 def guarded_write(destination, data: bytes):
@@ -306,6 +322,8 @@ class GuardedWriter:
 
 async def run_staging_thread(func, *args, **kwargs):
     """Do not release a reservation while a cancelled thread can still write."""
+    loop = get_running_loop()
+    token = _staging_loop.set(loop)
     worker = create_task(to_thread(func, *args, **kwargs))
     try:
         return await shield(worker)
@@ -313,6 +331,8 @@ async def run_staging_thread(func, *args, **kwargs):
         stop_staging()
         await drain_task(worker)
         raise
+    finally:
+        _staging_loop.reset(token)
 
 
 async def drain_task(worker: Task) -> None:
