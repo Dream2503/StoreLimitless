@@ -18,6 +18,8 @@ from threading import Event, RLock
 from time import time
 from uuid import uuid4
 
+from core.ingestion.task_models import FileTask, FileTaskStatus, ParentSourceJob, TERMINAL_TASK_STATUSES
+
 from core.config import TRANSFER_PATH, IS_ANDROID
 from filelock import FileLock
 from core.storage import Database
@@ -645,20 +647,221 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
                       f"Released disk reservation ticket={ticket.ticket_id}")
 
 class UploadManager:
-    """Single public abstraction for process-wide upload admission and disk reservations.
+    """Single process-wide authority for file tasks, parent jobs, and disk admission."""
 
-    The manager deliberately reuses this module's sole scheduler and lease
-    registry. It does not create a second queue or scheduler.
-    """
+    def __init__(self) -> None:
+        # Transient orchestration records intentionally live only in this process.
+        self._file_tasks: dict[str, FileTask] = {}
+        self._parent_jobs: dict[str, ParentSourceJob] = {}
+        self._task_tickets: dict[str, IngestionUploadTicket] = {}
 
     async def register_task(self, label: str = "upload", username: str = "", *,
                             size: int | None = None, task_id: str | None = None,
                             root: Path | None = None, shared_unknown: bool = False,
                             exclusive: bool = False) -> IngestionUploadTicket:
+        """Legacy ticket registration retained for source adapters during migration."""
         return await enqueue_ingestion_upload(label, username, size=size,
                                               ticket_id=task_id, root=root,
                                               shared_unknown=shared_unknown,
                                               exclusive=exclusive)
+
+    def register_parent_job(self, job_id: str, *, user_id: str = "", username: str = "",
+                            source_type: str = "unknown", name: str = "",
+                            destination_directory: str = "",
+                            metadata: dict[str, object] | None = None) -> ParentSourceJob:
+        if not job_id or job_id in self._parent_jobs:
+            raise ValueError("Parent source-job ID must be non-empty and unique")
+        parent = ParentSourceJob(
+            job_id=job_id, user_id=user_id, username=username,
+            source_type=str(source_type or "unknown"),
+            name=str(name)[:500], destination_directory=str(destination_directory),
+            metadata=dict(metadata or {}),
+        )
+        self._parent_jobs[job_id] = parent
+        return parent
+
+    async def register_file_task(self, *, task_id: str | None = None,
+                                 parent_source_job_id: str = "", user_id: str = "",
+                                 username: str = "", source_type: str = "unknown",
+                                 original_filename: str = "",
+                                 destination_directory: str = "",
+                                 estimated_size: int | None = None,
+                                 peak_staging_requirement: int | None = None,
+                                 root: Path | None = None,
+                                 source_metadata: dict[str, object] | None = None,
+                                 shared_unknown: bool = False,
+                                 exclusive: bool = False) -> FileTask:
+        """Register one canonical file task and its matching global disk ticket."""
+        identifier = task_id or uuid4().hex
+        if identifier in self._file_tasks:
+            raise RuntimeError("Duplicate file-task ID")
+        parent = self._parent_jobs.get(parent_source_job_id) if parent_source_job_id else None
+        if parent_source_job_id and parent is None:
+            raise KeyError(f"Unknown parent source job: {parent_source_job_id}")
+        if parent is not None and parent.username and username and parent.username != username:
+            raise PermissionError("File task owner does not match parent source job")
+        peak = peak_staging_requirement
+        if peak is None:
+            peak = estimated_size
+        if peak is not None:
+            peak = max(0, int(peak))
+        estimated = None if estimated_size is None else max(0, int(estimated_size))
+        ticket = await self.register_task(
+            original_filename or "upload", username, size=peak, task_id=identifier,
+            root=root, shared_unknown=shared_unknown, exclusive=exclusive,
+        )
+        task = FileTask(
+            task_id=identifier, parent_source_job_id=parent_source_job_id,
+            user_id=user_id, username=username, source_type=str(source_type or "unknown"),
+            original_filename=str(original_filename)[:500],
+            destination_directory=str(destination_directory),
+            estimated_size=estimated, peak_staging_requirement=peak,
+            status=FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+            queue_position=1, message="Waiting for disk capacity",
+            metadata=dict(source_metadata or {}),
+        )
+        self._file_tasks[identifier] = task
+        self._task_tickets[identifier] = ticket
+        if parent is not None:
+            parent.task_ids.append(identifier)
+            parent.total_tasks = len(parent.task_ids)
+        return task
+
+    def get_file_task(self, task_id: str) -> FileTask | None:
+        return self._file_tasks.get(task_id)
+
+    def get_parent_job(self, job_id: str) -> ParentSourceJob | None:
+        return self._parent_jobs.get(job_id)
+
+    def transition_task(self, task_id: str, status: FileTaskStatus | str, *,
+                        error: str = "", error_type: str = "",
+                        message: str = "") -> FileTask:
+        task = self._require_task(task_id)
+        task.transition(status, error=error, error_type=error_type, message=message)
+        self._refresh_parent(task.parent_source_job_id)
+        return task
+
+    def update_task_progress(self, task_id: str, transferred: int,
+                             total: int | None = None, message: str = "") -> FileTask:
+        task = self._require_task(task_id)
+        task.update_progress(transferred, total, message)
+        self._refresh_parent(task.parent_source_job_id)
+        return task
+
+    async def cancel_file_task(self, task_id: str, *, message: str = "Cancelled") -> None:
+        task = self._require_task(task_id)
+        if task.status in TERMINAL_TASK_STATUSES:
+            return
+        task.cancellation_requested = True
+        ticket = self._task_tickets.get(task_id)
+        lease = _active_leases.get(task_id)
+        if lease is not None:
+            lease.stop.set()
+            task.transition(FileTaskStatus.CANCELLED, message=message)
+        else:
+            if ticket is not None:
+                await cancel_ingestion_upload(ticket)
+            task.transition(FileTaskStatus.CANCELLED, message=message)
+        task.current_reserved_bytes = lease.budget if lease is not None else 0
+        self._refresh_parent(task.parent_source_job_id)
+
+    def _require_task(self, task_id: str) -> FileTask:
+        task = self._file_tasks.get(task_id)
+        if task is None:
+            raise KeyError(f"Unknown file task: {task_id}")
+        return task
+
+    def _refresh_parent(self, parent_id: str) -> None:
+        parent = self._parent_jobs.get(parent_id) if parent_id else None
+        if parent is None:
+            return
+        children = [self._file_tasks[item] for item in parent.task_ids if item in self._file_tasks]
+        parent.total_tasks = len(children)
+        parent.completed_tasks = sum(item.status == FileTaskStatus.COMPLETED for item in children)
+        parent.failed_tasks = sum(item.status == FileTaskStatus.FAILED for item in children)
+        parent.cancelled_tasks = sum(item.status == FileTaskStatus.CANCELLED for item in children)
+        parent.skipped_tasks = sum(item.status == FileTaskStatus.SKIPPED for item in children)
+        parent.progress_bytes = sum(item.progress_bytes for item in children)
+        parent.progress_total = sum(
+            item.progress_total or item.estimated_size or 0 for item in children
+        )
+        if any(item.started_at is not None for item in children) and parent.started_at is None:
+            parent.started_at = next(item.started_at for item in children if item.started_at is not None)
+        if children and all(item.status in TERMINAL_TASK_STATUSES for item in children):
+            parent.status = (
+                "failed" if parent.failed_tasks else
+                "cancelled" if parent.cancelled_tasks == len(children) else
+                "completed"
+            )
+            parent.completed_at = parent.completed_at or __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            )
+        elif any(item.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}
+                 for item in children):
+            parent.status = "active"
+        elif children:
+            parent.status = "waiting"
+
+    @asynccontextmanager
+    async def admit_file_task(self, task_id: str) -> AsyncIterator[FileTask]:
+        task = self._require_task(task_id)
+        ticket = self._task_tickets.get(task_id)
+        if ticket is None:
+            raise RuntimeError("File task has no disk admission ticket")
+        try:
+            async with ingestion_upload_slot(ticket):
+                task.current_reserved_bytes = disk_lease_budget()
+                if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
+                    task.transition(FileTaskStatus.ADMITTED, message="Admitted")
+                self._refresh_parent(task.parent_source_job_id)
+                yield task
+        finally:
+            task.current_reserved_bytes = 0
+            if task.status not in TERMINAL_TASK_STATUSES:
+                # The source owns the precise terminal state; leaving its context
+                # without one is a failed/incomplete execution, never a success.
+                task.transition(FileTaskStatus.FAILED, error="Task exited without a terminal status",
+                                error_type="IncompleteTask", message="Task failed")
+            self._task_tickets.pop(task_id, None)
+            self._refresh_parent(task.parent_source_job_id)
+
+    async def snapshot(self, *, username: str | None = None) -> dict[str, object]:
+        """Return a point-in-time task/parent snapshot with freshly calculated ranks."""
+        positions = await queue_positions()
+        active: list[dict[str, object]] = []
+        waiting: list[dict[str, object]] = []
+        tasks: list[dict[str, object]] = []
+        for task in self._file_tasks.values():
+            if username is not None and task.username != username:
+                continue
+            ticket = self._task_tickets.get(task.task_id)
+            task.queue_position = positions.get(task.task_id, 0)
+            lease = _active_leases.get(task.task_id)
+            task.current_reserved_bytes = lease.budget if lease is not None else 0
+            value = task.to_dict()
+            tasks.append(value)
+            if task.status in TERMINAL_TASK_STATUSES:
+                continue
+            if lease is not None or task.status in {
+                FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
+                FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
+            }:
+                active.append(value)
+            else:
+                waiting.append(value)
+        parents = [
+            parent.to_dict() for parent in self._parent_jobs.values()
+            if username is None or parent.username == username
+        ]
+        return {
+            "active_tasks": active,
+            "waiting_tasks": waiting,
+            "tasks": tasks,
+            "parent_jobs": parents,
+            "captured_at": __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            ).isoformat(),
+        }
 
     def admit(self, ticket: IngestionUploadTicket) -> AbstractAsyncContextManager[None]:
         return ingestion_upload_slot(ticket)
