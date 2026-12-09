@@ -339,7 +339,7 @@ Required maintenance procedure:
 - The `UploadManager` facade and legacy module-level ticket functions must share the same scheduler and lease registry. Never introduce a second queue, scheduler, disk budget, or source-specific admission authority.
 - A staging reservation represents peak simultaneous disk usage, including temporary copies and mux/merge workspace. Producers must request reservation growth before writing beyond the granted budget; guarded writers remain the final fail-closed safety check.
 - Keep task admission process-local and within the single-backend-process/shared-transfer-filesystem boundary. The filesystem ownership lock and scheduler lifecycle remain authoritative.
-- Admission fairness is size-aware, limits each account to two active staging leases, permits smaller fitting tasks to bypass a blocked head for at most 30 seconds, and then prioritizes the aged head. Changes to these constants or policy require deterministic unit tests and matching README updates.
+- Admission fairness is size-aware, limits each account to three active staging leases, permits smaller fitting tasks to bypass a blocked head for at most 30 seconds, and then prioritizes the aged head. Changes to these constants or policy require deterministic unit tests and matching README updates.
 - Do not migrate ingestion source callers as part of the foundational manager phase unless the implementation prompt explicitly asks for that migration. Preserve the legacy ticket API until each source is migrated in its own phase.
 
 
