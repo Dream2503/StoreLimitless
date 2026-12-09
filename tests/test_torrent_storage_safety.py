@@ -5,6 +5,7 @@ No tracker, peer, or public network is involved.
 """
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import time
 import unittest
@@ -34,10 +35,15 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 (bundle / name).write_bytes(payload)
 
             storage = lt.file_storage()
-            lt.add_files(storage, str(seed_root))
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
             piece_length = 16 * 1024
             creator = lt.create_torrent(storage, piece_length)
-            lt.set_piece_hashes(creator, str(seed_root))
+            all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
+            for piece in range((len(all_payload) + piece_length - 1) // piece_length):
+                start = piece * piece_length
+                data = all_payload[start:start + piece_length]
+                creator.set_hash(piece, lt.sha1_hash(hashlib.sha1(data).digest()))
             info = lt.torrent_info(lt.bencode(creator.generate()))
             files = info.files()
             index_by_name = {
@@ -50,7 +56,6 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             selected_size = int(files.file_size(selected_index))
             first_piece = selected_offset // piece_length
             last_piece = (selected_offset + selected_size - 1) // piece_length
-            all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
 
             session = lt.session({
                 "listen_interfaces": "127.0.0.1:0",
