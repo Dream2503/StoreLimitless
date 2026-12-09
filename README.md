@@ -1,7 +1,7 @@
 # StoreLimitless
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
-metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, one-source-at-a-time remote imports, browsable folder-tree selection for torrent and HTTP directory files, resumable downloads, seekable HTTP
+metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, globally scheduled remote imports, browsable folder-tree selection for torrent and HTTP directory files, resumable downloads, seekable HTTP
 streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
@@ -479,8 +479,39 @@ in the canonical task while preserving the existing worker cancellation and API 
 reservation that has not entered its writer can be released immediately; once a writer has entered,
 the reservation remains held until in-flight work drains and cleanup finishes.
 
-HTTP directory groups, torrent, Google Drive, YouTube, and playlist sources remain on their existing
-compatibility admission paths and are intentionally not migrated in this phase.
+### HTTP directory, Google Drive, and YouTube file tasks
+
+HTTP directory submissions, Google Drive folder submissions, YouTube playlists, and single-file
+Google Drive/YouTube imports now use the canonical `upload_manager` task model. Each source submission
+has one in-memory `ParentSourceJob`; every selected file is a separate child `FileTask` with its own
+global ticket, staging root, reservation, lifecycle, progress, and cancellation boundary. Parent jobs
+only aggregate their children and never reserve disk.
+
+HTTP directory workers probe each file independently and compete with browser uploads, direct HTTP,
+Drive, and YouTube work in the same queue. Directory aggregate size is not an admission criterion.
+The existing completed-file check remains strict: a file is skipped only when its active database
+record matches the exact destination directory, filename, and probed size and has every expected
+non-empty Discord chunk reference. Missing/incomplete records are retried from byte zero. If actual
+response headers reveal a different size, the child releases its old lease and requeues the same
+logical task before writing payload bytes.
+
+Google Drive folders register each selected file independently. Existing public-link authentication
+policy, metadata probing, gdown transfer progress, and storage commit remain intact. Guarded gdown
+writes grow the current task's reservation through the global scheduler when a probe is missing or
+underestimates the file size. Staging files are removed before the child releases its lease.
+
+Each YouTube playlist video is an independent task, as is a single-video import. The existing yt-dlp,
+FFmpeg, and Android native muxing pipeline is preserved. Peak estimates account for separate input
+streams and merge output; media progress hooks grow the lease through the scheduler when estimates
+change, and the completed workspace is checked against the reservation before Discord upload.
+Unknown-size imports use guarded shared-unknown admission and grow before guarded writes or subsequent
+media work. The staging directory is unique to each video and is removed before its task completes.
+
+Existing upload-batch payloads and per-file progress rows remain the UI projection. Group cancellation
+cancels the corresponding child worker and its manager task; an active reservation remains held until
+the download/processing thread drains and its temporary files are cleaned. Torrent ingestion remains
+on its existing compatibility path and is explicitly deferred to Phase 6.
+
 
 ### Browser file upload
 
