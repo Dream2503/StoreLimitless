@@ -77,11 +77,6 @@ def max_staging_file_size(overhead: int = 0) -> int:
     return low
 
 
-def max_torrent_file_size(piece_length: int) -> int:
-    """Largest torrent file that fits, including boundary-piece overhead."""
-    return max_staging_file_size(max(0, int(piece_length)) * 2)
-
-
 def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
                    active_count: int, *, shared_unknown_ids: set[str] | None = None,
                    unknown_active: bool = False,
@@ -158,19 +153,6 @@ class IngestionUploadTicket:
 def staging_root(fallback: Path) -> Path:
     lease = _held.get()
     return lease.root if lease is not None else fallback
-
-
-def is_exclusive_ingestion() -> bool:
-    lease = _held.get()
-    return bool(lease is not None and lease.exclusive)
-
-
-def disk_lease_budget() -> int:
-    """Return the current ingestion lease's reserved staging-byte budget."""
-    lease = _held.get()
-    if lease is None:
-        raise RuntimeError("Torrent staging has no disk reservation")
-    return max(0, int(lease.budget))
 
 
 def stop_staging() -> None:
