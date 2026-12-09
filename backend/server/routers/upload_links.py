@@ -31,12 +31,12 @@ from core.ingestion.groups import request_group_cancel, cancel_group_file_tasks
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
-from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
-                                  queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged,
-                                  reservation_bytes, max_staging_file_size,
-                                  upload_manager)
+from core.ingestion.queue import (
+    queue_positions, is_active_ticket, guard_disk_space, drain_task,
+    ReservationSizeChanged, max_staging_file_size, upload_manager,
+)
 from core.ingestion.task_models import FileTaskStatus
-from core.ingestion.space_estimate import estimate_link_space, estimate_torrent_space
+from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
@@ -415,9 +415,8 @@ async def upload_link(
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
     async def run_upload_job() -> None:
-        ticket = None
         try:
-            if is_playlist or is_google_drive_folder_url(link):
+            if is_magnet or is_playlist or is_google_drive_folder_url(link):
                 await run_import()
                 return
             # A trailing slash can be a directory index or a direct object.
@@ -482,26 +481,10 @@ async def upload_link(
                     defer_admission=True,
                 )
 
-            exclusive_torrent = False
-            if is_magnet:
-                torrent_space = await estimate_torrent_space(link, selected_torrent_files)
-                size = int(torrent_space["required_bytes"])
-                per_file_peak = int(torrent_space["per_file_peak_bytes"])
-                usable_capacity = int(torrent_space["usable_capacity_bytes"])
-                if reservation_bytes(per_file_peak) > usable_capacity:
-                    raise OSError(
-                        "The selected torrent contains an individual file larger than this server's "
-                        f"usable staging capacity ({usable_capacity} bytes). Deselect that file or use a larger backend."
-                    )
-                exclusive_torrent = bool(torrent_space["exclusive"])
-                if exclusive_torrent:
-                    # The exclusive worker uses the largest-file peak for admission
-                    # validation, then receives the full available lease budget
-                    # for its internal rolling file window.
-                    size = per_file_peak
-            else:
-                size = await estimate_link_space(link, user.username, selected_torrent_files,
-                                                 selected_http_files, selected_playlist_videos)
+            size = await estimate_link_space(
+                link, user.username, selected_torrent_files,
+                selected_http_files, selected_playlist_videos,
+            )
             if is_managed_media_file:
                 task_root = managed_media_task_root
                 if task_root is None:
@@ -637,39 +620,7 @@ async def upload_link(
                         )
                 return
 
-            for attempt in range(3):
-                latest = await get_upload_job_metadata(job_id)
-                if not latest or latest.get("cancelled") or latest.get("failed"):
-                    return
-                message = (
-                    "Waiting for exclusive torrent slot"
-                    if exclusive_torrent else
-                    "Waiting for disk space" if size is not None else
-                    "Waiting for disk space (source size unknown)"
-                )
-                display_total = int(torrent_space["required_bytes"]) if is_magnet else (size or 0)
-                await MemoryManager.set(job_id, Progress(file.name, message, display_total))
-                ticket = await enqueue_ingestion_upload(
-                    file.name, user.username, size=size, ticket_id=job_id,
-                    shared_unknown=not is_magnet and not is_youtube
-                    and (parsed_link.hostname or "").lower().removeprefix("www.") != "drive.google.com",
-                    exclusive=exclusive_torrent,
-                )
-                try:
-                    async with ingestion_upload_slot(ticket):
-                        await run_import(http_checked=http_checked, verify_reserved_size=not is_magnet and not is_youtube)
-                    break
-                except ReservationSizeChanged as error:
-                    if attempt == 2 or error.size == size:
-                        raise
-                    size = error.size
-                    write_log("INFO", Database, "UPLOAD QUEUE", user.username,
-                              f"Requeueing direct import job_id={job_id}; {error}")
-        except CancelledError:
-            latest = await get_upload_job_metadata(job_id)
-            if latest and not latest.get("cancelled") and not latest.get("failed"):
-                await MemoryManager.set(job_id, Progress(file.name, "Upload failed: disk reservation interrupted", 0))
-            raise
+            raise RuntimeError("Unsupported link ingestion source")
         except CancelledError:
             await cancel_group_file_tasks(job_id, message="Source upload cancelled")
             managed_task = upload_manager.get_file_task(job_id)
@@ -678,6 +629,9 @@ async def upload_link(
                 FileTaskStatus.FAILED, FileTaskStatus.SKIPPED,
             }:
                 await upload_manager.cancel_file_task(job_id, message="Source upload cancelled")
+            latest = await get_upload_job_metadata(job_id)
+            if latest and not latest.get("cancelled") and not latest.get("failed"):
+                await MemoryManager.set(job_id, Progress(file.name, "Upload cancelled while source cleanup drained", 0))
             raise
         except Exception as error:
             latest = await get_upload_job_metadata(job_id)
@@ -692,9 +646,7 @@ async def upload_link(
                         job_id, error=failure_message,
                         error_type=type(error).__name__, message=failure_message,
                     )
-        finally:
-            if ticket is not None:
-                await cancel_ingestion_upload(ticket)
+
 
     async def run_import(
             http_listing=None, http_checked: bool = False,
