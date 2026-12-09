@@ -14,9 +14,9 @@ from yt_dlp import YoutubeDL
 from core.config import IS_ANDROID
 from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
-from core.ingestion.sources import torrent_metadata_discovery, is_google_drive_folder_url, canonical_youtube_video
+from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
-from core.ingestion.queue import reservation_bytes, usable_disk_capacity
+
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
 
@@ -158,49 +158,6 @@ def _youtube_size(link: str, username: str, selected: dict[int, str] | None) -> 
                 raise YoutubeAuthenticationError.for_challenge(username) from None
             return None
     return peak or None
-
-
-async def estimate_torrent_space(link: str, selected_torrent: set[int] | None) -> dict[str, int]:
-    """Return aggregate and peak per-file staging requirements from verified metadata."""
-    info, _ = await torrent_metadata_discovery().resolve(link)
-    files = info.files()
-    count = int(files.num_files())
-    padding_check = getattr(files, "pad_file_at", None)
-    indices = set(range(count)) if selected_torrent is None else set(selected_torrent)
-    if not indices or any(index < 0 or index >= count for index in indices):
-        raise ValueError("Invalid torrent selection")
-    selected = [
-        index for index in sorted(indices)
-        if not callable(padding_check) or not padding_check(index)
-    ]
-    if not selected:
-        raise ValueError("No uploadable torrent files selected")
-    sizes = {index: max(0, int(files.file_size(index))) for index in selected}
-    total_size = sum(
-        max(0, int(files.file_size(index)))
-        for index in range(count)
-        if not callable(padding_check) or not padding_check(index)
-    )
-    selected_size = sum(sizes.values())
-    piece_length = max(1, int(info.piece_length()))
-    required_total = min(total_size, selected_size + 2 * piece_length * len(selected))
-    largest_file = max(sizes.values(), default=0)
-    per_file_peak = largest_file + 2 * piece_length
-    usable_capacity = usable_disk_capacity()
-    if reservation_bytes(per_file_peak) > usable_capacity:
-        raise OSError(
-            f"Selected torrent contains an individual file requiring "
-            f"{reservation_bytes(per_file_peak)} bytes of staging space, but this server's "
-            f"usable disk capacity is {usable_capacity} bytes"
-        )
-    return {
-        "required_bytes": required_total,
-        "largest_file_bytes": largest_file,
-        "piece_length": piece_length,
-        "per_file_peak_bytes": per_file_peak,
-        "usable_capacity_bytes": usable_capacity,
-        "exclusive": int(reservation_bytes(required_total) > usable_capacity),
-    }
 
 
 async def estimate_link_space(link: str, username: str,
