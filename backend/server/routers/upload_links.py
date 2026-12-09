@@ -33,7 +33,9 @@ from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube
 from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged,
-                                  reservation_bytes, usable_disk_capacity, max_staging_file_size)
+                                  reservation_bytes, usable_disk_capacity, max_staging_file_size,
+                                  upload_manager)
+from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.space_estimate import estimate_link_space, estimate_torrent_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -452,6 +454,19 @@ async def upload_link(
                     return
                 if selected_http_files is not None:
                     raise ValueError("The selected HTTP directory is no longer available")
+            is_direct_http_file = (
+                not is_magnet and not is_youtube and not is_playlist
+                and not is_drive_folder
+            )
+            if is_direct_http_file:
+                await upload_manager.register_file_task(
+                    task_id=job_id, username=user.username, source_type="http",
+                    original_filename=file.name,
+                    destination_directory=str(directory_obj.path),
+                    source_metadata={"source_host": source_host, "batch_id": batch_id},
+                    defer_admission=True,
+                )
+
             exclusive_torrent = False
             if is_magnet:
                 torrent_space = await estimate_torrent_space(link, selected_torrent_files)
@@ -474,7 +489,69 @@ async def upload_link(
                                                  selected_http_files, selected_playlist_videos)
             latest = await get_upload_job_metadata(job_id)
             if not latest or latest.get("cancelled") or latest.get("failed"):
+                if is_direct_http_file:
+                    managed_task = upload_manager.get_file_task(job_id)
+                    if managed_task and latest and latest.get("cancelled"):
+                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
                 return
+
+            if is_direct_http_file:
+                shared_unknown = size is None
+                await upload_manager.enqueue_file_task(
+                    job_id, estimated_size=size, peak_staging_requirement=size,
+                    shared_unknown=shared_unknown,
+                )
+                for attempt in range(3):
+                    latest = await get_upload_job_metadata(job_id)
+                    if not latest or latest.get("cancelled") or latest.get("failed"):
+                        managed_task = upload_manager.get_file_task(job_id)
+                        if managed_task and latest and latest.get("cancelled"):
+                            managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                        return
+                    try:
+                        async with upload_manager.admit_file_task(job_id) as managed_task:
+                            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Downloading direct HTTP source")
+                            await run_import(
+                                http_checked=http_checked,
+                                verify_reserved_size=True,
+                            )
+                            latest = await get_upload_job_metadata(job_id)
+                            try:
+                                final_progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
+                                final_message = str(final_progress.message or "")
+                            except KeyError:
+                                final_message = "Upload failed: final status unavailable"
+                            final_status = resolve_upload_job_status(final_message, latest or {})
+                            if final_status == "completed":
+                                managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                            elif final_status == "cancelled" or (latest and latest.get("cancelled")):
+                                managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                            else:
+                                managed_task.transition(
+                                    FileTaskStatus.FAILED, error=final_message,
+                                    error_type="DirectHTTPUploadFailed",
+                                    message=final_message or "Direct HTTP upload failed",
+                                )
+                            managed_task.update_progress(
+                                max(0, int(getattr(final_progress, "transfer", 0) or 0)) if "final_progress" in locals() else 0,
+                                max(0, int(getattr(final_progress, "total", 0) or 0)) if "final_progress" in locals() else (size or 0),
+                                final_message,
+                            )
+                        break
+                    except ReservationSizeChanged as error:
+                        if attempt == 2 or error.size == size:
+                            raise
+                        size = error.size
+                        write_log(
+                            "INFO", Database, "UPLOAD QUEUE", user.username,
+                            f"Requeueing direct HTTP file task job_id={job_id}; {error}",
+                        )
+                        await upload_manager.retry_file_task(
+                            job_id, estimated_size=size,
+                            peak_staging_requirement=size,
+                        )
+                return
+
             for attempt in range(3):
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
@@ -511,7 +588,16 @@ async def upload_link(
         except Exception as error:
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled"):
-                await MemoryManager.set(job_id, Progress(file.name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+                failure_message = f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}"
+                await MemoryManager.set(job_id, Progress(file.name, failure_message, 0))
+                managed_task = upload_manager.get_file_task(job_id)
+                if managed_task and managed_task.status not in {
+                    FileTaskStatus.CANCELLED, FileTaskStatus.COMPLETED, FileTaskStatus.FAILED,
+                }:
+                    managed_task.transition(
+                        FileTaskStatus.FAILED, error=failure_message,
+                        error_type=type(error).__name__, message=failure_message,
+                    )
         finally:
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
@@ -598,6 +684,26 @@ async def upload_link(
                                 await update_upload_batch(batch_id, user.username, **batch_updates)
 
                     await MemoryManager.set(job_id, progress)
+                    managed_task = upload_manager.get_file_task(job_id)
+                    if managed_task is not None:
+                        stage = str(progress.message or "").casefold()
+                        if any(token in stage for token in ("uploading file", "uploading to storage")):
+                            managed_task.transition(FileTaskStatus.UPLOADING, message=str(progress.message or "Uploading"))
+                        elif "merg" in stage:
+                            managed_task.transition(FileTaskStatus.PROCESSING, message=str(progress.message or "Processing"))
+                        transferred = max(
+                            0,
+                            int(getattr(progress, "download_transfer", 0) or 0),
+                            int(progress.transfer or 0),
+                        )
+                        total = max(
+                            0,
+                            int(getattr(progress, "download_total", 0) or 0),
+                            int(progress.total or 0),
+                        )
+                        upload_manager.update_task_progress(
+                            job_id, transferred, total, str(progress.message or ""),
+                        )
 
             # The storage worker, not the browser's polling loop, owns successful completion.
             # This avoids leaving a finished link/torrent batch stuck at 95% when a proxy
