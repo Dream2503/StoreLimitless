@@ -1733,8 +1733,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             except Exception as error:
                                 cleanup_error = error
                                 # The remote file is already durable. Keep it marked
-                                # complete, but do not advance a sequential torrent while
-                                # its local copy still consumes the one-file disk budget.
+                                # complete, but do not admit replacements while its local copy
+                                # still consumes reserved staging capacity.
                                 write_log(
                                     "WARNING", storage, "TORRENT", file.username,
                                     f"Could not release completed local file {models[index].name}: "
