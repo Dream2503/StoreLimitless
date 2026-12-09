@@ -417,11 +417,10 @@ async def _schedule() -> None:
                                 active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
                         blocked_ids = {tid for tid, _ in waiting
                                        if not eligible_for_user(tid, active_by_user)}
-                        if aged_head:
-                            # Do not let newer tasks bypass an aged head, even if
-                            # that means waiting for active reservations to drain.
+                        if aged_head and waiting[0][0] not in blocked_ids:
+                            # Do not let newer tasks bypass an aged, eligible head.
+                            # Per-account limits still apply to prevent monopolization.
                             waiting = waiting[:1]
-                            blocked_ids.discard(waiting[0][0])
                         candidate = choose_fitting(
                             waiting, available, len(active),
                             blocked_ids=blocked_ids,
