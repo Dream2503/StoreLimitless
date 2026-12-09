@@ -164,11 +164,28 @@ async def link_upload(
 
             # Closing the parent link generator must close the torrent generator too,
             # otherwise its finally block may not pause/remove the libtorrent handle.
+            last_progress = None
             async with aclosing(download_torrent(file, link, selected_torrent_files)) as torrent_stream:
                 async for progress_value in torrent_stream:
+                    last_progress = progress_value
                     yield progress_value
 
-            write_log("INFO", storage, "DOWNLOAD", user.username, f"Torrent download and upload complete ({sanitize_sensitive_urls(link)})")
+            torrent_items = getattr(last_progress, "torrent_items", []) if last_progress is not None else []
+            failed_items = sum(item.get("status") == "error" for item in torrent_items)
+            completed_items = sum(item.get("status") == "completed" for item in torrent_items)
+            terminal_message = str(getattr(last_progress, "message", "") or "")
+            if failed_items or terminal_message.lower().startswith(("upload failed", "download failed")):
+                write_log(
+                    "WARNING", storage, "DOWNLOAD", user.username,
+                    f"Torrent import ended with failures: completed={completed_items}; failed={failed_items} "
+                    f"({sanitize_sensitive_urls(link)})",
+                )
+            elif last_progress is None:
+                write_log("WARNING", storage, "DOWNLOAD", user.username,
+                          f"Torrent stream ended without a final progress update ({sanitize_sensitive_urls(link)})")
+            else:
+                write_log("INFO", storage, "DOWNLOAD", user.username,
+                          f"Torrent download and upload complete ({sanitize_sensitive_urls(link)})")
             return
 
         else:
