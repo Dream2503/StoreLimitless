@@ -304,6 +304,26 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.estimated_size, 80 * queue._MIB)
         self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
 
+
+    async def test_hundred_browser_files_are_one_hundred_global_tasks(self):
+        parent = queue.upload_manager.register_parent_job(
+            "hundred-file-batch", username="alice", source_type="browser_batch",
+        )
+        task_ids = []
+        for index in range(100):
+            task = await queue.upload_manager.register_file_task(
+                task_id=f"browser-file-{index}", parent_source_job_id=parent.job_id,
+                username="alice", source_type="browser",
+                original_filename=f"file-{index}.bin",
+                estimated_size=8 * queue._MIB,
+            )
+            task_ids.append(task.task_id)
+        self.assertEqual(parent.total_tasks, 100)
+        self.assertEqual(len(queue._tickets), 100)
+        self.assertEqual(len(set(task_ids)), 100)
+        self.assertTrue(all(task_id in queue.upload_manager._task_tickets for task_id in task_ids))
+        self.assertLessEqual(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
+
     async def test_deferred_direct_http_task_is_enqueued_after_size_probe(self):
         task = await queue.upload_manager.register_file_task(
             task_id="http-deferred", username="alice", source_type="http",
