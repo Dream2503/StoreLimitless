@@ -155,6 +155,14 @@ def staging_root(fallback: Path) -> Path:
     return lease.root if lease is not None else fallback
 
 
+def disk_lease_budget() -> int:
+    """Return the current process-local file-task lease budget."""
+    lease = _held.get()
+    if lease is None:
+        raise RuntimeError("The current file task has no active disk reservation")
+    return max(0, int(lease.budget))
+
+
 def stop_staging() -> None:
     lease = _held.get()
     if lease is not None:
