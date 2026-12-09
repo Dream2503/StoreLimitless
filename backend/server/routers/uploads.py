@@ -225,9 +225,23 @@ async def upload_file(
             await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
+    parent_job_id = ""
+    if batch_id:
+        parent_job = upload_manager.get_parent_job(batch_id)
+        if parent_job is None:
+            batch_metadata = await get_upload_batch_metadata(batch_id)
+            parent_job = upload_manager.register_parent_job(
+                batch_id, username=user.username, source_type="browser_batch",
+                name=str((batch_metadata or {}).get("name") or "Browser upload batch"),
+                destination_directory=str(directory_obj.path),
+                metadata={"item_count": len((batch_metadata or {}).get("items", []))},
+            )
+        parent_job_id = batch_id
+
     try:
         await upload_manager.register_file_task(
-            task_id=job_id, username=user.username, source_type="browser",
+            task_id=job_id, parent_source_job_id=parent_job_id,
+            username=user.username, source_type="browser",
             original_filename=file_name, destination_directory=str(directory_obj.path),
             estimated_size=file_size, peak_staging_requirement=file_size,
             root=file_path.parent,
