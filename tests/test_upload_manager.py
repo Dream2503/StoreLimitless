@@ -439,10 +439,12 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_three_torrent_files_are_admitted_concurrently_when_capacity_allows(self):
+        self.disk = DiskUsage(200 * queue._GIB, 0, 200 * queue._GIB)
         parent_id = "torrent-three-active"
         ensure_group_parent(
             parent_id, username="alice", source_type="torrent",
             name="Three-file torrent", destination_directory="/home",
+            metadata={"torrent_size": 1024 * queue._GIB},
         )
         release = asyncio.Event()
         entered: set[int] = set()
@@ -450,10 +452,10 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def hold(index: int, size: int):
             item = {"file_index": index, "name": f"file-{index}.bin", "status": "queued"}
             async with group_file_slot(
-                parent_id, item, "alice", size * queue._MIB,
+                parent_id, item, "alice", size * queue._GIB,
                 source_type="torrent", destination_directory="/home",
                 root=queue.TRANSFER_PATH / "torrent-three-active" / f"file-{index}",
-                peak_staging_requirement=size * queue._MIB + 2 * 16 * queue._MIB,
+                peak_staging_requirement=size * queue._GIB + 2 * 16 * queue._MIB,
             ):
                 entered.add(index)
                 await release.wait()
@@ -500,27 +502,29 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         parent = ensure_group_parent(
             parent_id, username="alice", source_type="torrent",
             name="Large aggregate torrent", destination_directory="/home",
+            metadata={"torrent_size": 1024 * queue._GIB},
         )
         tasks = []
-        for index, size in enumerate((30, 50, 80)):
+        for index, size in enumerate((30, 50, 80, 300)):
             item = {
                 "file_index": index, "name": f"file-{index}.bin",
-                "size": size * queue._MIB, "status": "queued",
+                "size": size * queue._GIB, "status": "queued",
             }
             task = await register_group_file_task(
                 parent_id, item, username="alice", source_type="torrent",
                 destination_directory="/home",
-                estimated_size=size * queue._MIB,
-                peak_staging_requirement=size * queue._MIB + 2 * 16 * queue._MIB,
+                estimated_size=size * queue._GIB,
+                peak_staging_requirement=size * queue._GIB + 2 * 16 * queue._MIB,
                 root=queue.TRANSFER_PATH / "torrent-tasks" / parent_id / f"file-{index}",
             )
             tasks.append(task)
-        self.assertEqual(len(parent.task_ids), 3)
+        self.assertEqual(len(parent.task_ids), 4)
         self.assertEqual(len({task.task_id for task in tasks}), 3)
         self.assertEqual({task.parent_source_job_id for task in tasks}, {parent_id})
         self.assertTrue(all(task.source_type == "torrent" for task in tasks))
         self.assertFalse(queue.upload_manager.has_file_task_ticket(parent_id))
         self.assertTrue(all(task.status == FileTaskStatus.PENDING for task in tasks))
+        self.assertLess(queue.max_staging_file_size(2 * 16 * queue._MIB), 300 * queue._GIB)
 
     async def test_torrent_parent_cancellation_cancels_every_waiting_file_task(self):
         parent_id = "torrent-cancel-parent"
