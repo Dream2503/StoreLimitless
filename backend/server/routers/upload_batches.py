@@ -34,6 +34,7 @@ from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
+from core.ingestion.queue import upload_manager
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
@@ -140,6 +141,12 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
         directory=str(directory_obj.path),
         items=items,
     )
+    if kind == "file":
+        upload_manager.register_parent_job(
+            batch_id, username=user.username, source_type="browser_batch",
+            name=name, destination_directory=str(directory_obj.path),
+            metadata={"item_count": len(items)},
+        )
     return JSONResponse({"batch_id": batch_id, "status": "queued"})
 
 
