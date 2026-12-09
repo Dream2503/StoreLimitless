@@ -572,21 +572,17 @@ multi-file and nested-folder uploads remain batch operations. Public HTTP direct
 
 Torrent metadata inspection is tracked in the upload tray. Before payload downloading starts, `GET /auth/torrent-preview` resolves one magnet and
 returns its file list. When metadata is ready, the tray exposes **Select files and start**. Every file is selected by default; deselect unwanted files.
-The picker shows names relative to the torrent root, without repeating the root directory name. Selected torrent files are written into temporary staging.
-As each contiguous 10 MiB range (10 MiB by default) becomes fully piece-verified, the shared growing-file uploader sends that range to the
-Discord while libtorrent continues downloading the rest of the file. After every part is acknowledged and the file record is saved, StoreLimitless
-disables further downloads for that file and removes its local staging file, reclaiming disk space while the remaining torrent files continue.
-Admission checks the largest selected file's staging peak (including piece-boundary and allocation overhead)
-against usable backend capacity, not just the aggregate torrent size. The preview and upload tray report the
-maximum supported individual-file size. If the aggregate selected payload exceeds usable capacity, the torrent
-waits for existing upload leases to drain, then holds an exclusive disk lease for the currently available staging
-budget. It fills a size-aware active window with as many selected files as fit, gives those files download priority,
-and leaves the remaining files queued at priority zero. As each active file is fully uploaded, saved to PostgreSQL,
-flushed from libtorrent and removed from staging, its reservation is released and the next queued file(s) that fit
-are admitted. Downloads and Discord chunk uploads overlap across the active window; the existing shared 48-slot
-chunk-upload limit is unchanged. This is a rolling byte-budgeted window, not a fixed file-count limit. An individual
-file that cannot fit is rejected. A file is not released early if upload or database finalization fails; the job's
-final teardown handles remaining staging data. The upload tray reports download and upload bytes independently.
+The picker shows names relative to the torrent root, without repeating the root directory name. Each selected file becomes an individual global
+`FileTask` with its own staging root and reservation for the full file size plus two piece-boundary allowances. Aggregate torrent size never controls
+admission; files larger than the usable staging capacity are rejected individually.
+
+A shared native libtorrent session is retained for the submission, but handles for the same info-hash are serialized. Only the admitted file receives
+priority 4; all other files remain at priority zero. File-priority changes are asynchronous and are confirmed with `file_prio_alert`. Because a piece
+can cross file boundaries, bytes belonging to an unselected neighbor may occupy libtorrent's native part-file. The part-file is contained inside the
+admitted file task's staging root and charged to its reservation. Verified file data is flushed before upload, the native handle is removed before the
+staged file is read, and the complete task root is deleted before its reservation is released. Upload of a completed file can overlap the next native
+file download. Cancellation disables priorities, removes native storage, and drains cleanup before releasing the task reservation. The tray continues
+to report per-file download and upload progress separately.
 
 The server chooses the downloader from the URL host or URI scheme:
 
