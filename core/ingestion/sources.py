@@ -1387,6 +1387,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
     from core.torrent.window import metadata_parameters
     from core.torrent.pipeline import ReadyParts, Part
     from core.utils import read_chunk
+    from backend.database.state_store import MemoryManager
 
     storage = Discord
     base_directory = await Directory.get(file.username, did=file.directory_id)
@@ -1411,6 +1412,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
             paths = {}
             trackers = {}
             first_saved_id = None
+            metadata_changed = False
 
             async def wait_alert(success, failure=None, timeout=30):
                 deadline = monotonic() + timeout
@@ -1663,7 +1665,8 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             if local_path.is_file() and not local_path.is_symlink() and local_path.resolve().is_relative_to(temp_dir):
                                 model.description = await describe_local(local_path, model.name, model.type, model.size)
                                 model.metadata_checked = True
-                            await model.save()
+                            await model.save(mark_metadata_dirty=False)
+                            metadata_changed = True
 
                             # The file is now fully uploaded, every Discord reference is
                             # acknowledged, and its database record is durable. Stop asking
@@ -1784,6 +1787,11 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     await wait_alert("torrent_deleted_alert", "torrent_delete_failed_alert")
                 if temp_dir.exists():
                     await to_thread(rmtree, temp_dir)
+                # Every child file updated its individual process-cache entry.
+                # Refresh aggregate directory counters only once for this torrent,
+                # including when the import stops after a partial successful upload.
+                if metadata_changed:
+                    MemoryManager.mark_metadata_dirty(file.username)
 
             progress.message = f"Upload Complete: {len(items)} torrent file(s)"
 
