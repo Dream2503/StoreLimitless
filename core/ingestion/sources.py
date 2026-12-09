@@ -1503,28 +1503,77 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     if callable(symlink) and symlink(index):
                         raise ValueError("Torrent symlinks are not supported")
                 padding = getattr(files, "pad_file_at", None)
-                selected = sorted(index for index in selected if not callable(padding) or not padding(index))
-                if not selected:
+                requested_selected = sorted(index for index in selected if not callable(padding) or not padding(index))
+                if not requested_selected:
                     raise ValueError("No uploadable torrent files selected")
                 piece_length = int(info.piece_length())
                 chunk_size = int(storage.MAX_SIZE)
                 capacity = max(1, int(storage.MAX_PARALLEL_UPLOADS))
+
+                # Resolve destination directories before starting libtorrent so
+                # completed records can be matched without downloading their bytes.
+                directory_parts = {
+                    index: tuple(safe_torrent_component(part) for part in all_paths[index][:-1])
+                    for index in requested_selected
+                }
+                directories = await Directory.ensure_many(
+                    file.username,
+                    base_directory,
+                    list(directory_parts.values()),
+                )
+                completed_existing: set[int] = set()
+                selected = []
+                for index in requested_selected:
+                    parts = tuple(safe_torrent_component(part) for part in all_paths[index])
+                    directory_path = str(base_directory.path.joinpath(*directory_parts[index]))
+                    directory = directories.get(directory_path)
+                    if directory is None or directory.id is None:
+                        raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
+                    size = int(files.file_size(index))
+                    existing = await File.get(
+                        file.username, did=directory.id, name=parts[-1], load_links=True,
+                    )
+                    expected_existing_parts = (size + chunk_size - 1) // chunk_size
+                    is_complete = (
+                        existing is not None
+                        and existing.id is not None
+                        and existing.size == size
+                        and existing.links_loaded
+                        and len(existing.links) == expected_existing_parts
+                        and all(isinstance(reference, str) and reference for reference in existing.links)
+                    )
+                    if is_complete:
+                        completed_existing.add(index)
+                        write_log(
+                            "INFO", storage, "TORRENT", file.username,
+                            f"Skipping already-uploaded torrent file {parts[-1]} "
+                            f"(directory_id={directory.id}, size={size}, file_id={existing.id})",
+                        )
+                    else:
+                        selected.append(index)
+
                 ranges = []
-                temp_dir.mkdir(parents=True, exist_ok=False)
-                for index in selected:
+                for index in requested_selected:
                     parts = all_paths[index]
                     size = int(files.file_size(index))
-                    ranges.append((index, int(files.file_offset(index)), size))
-                    paths[index] = temp_dir.joinpath(*parts)
-                    items.append({"file_index": index, "name": "/".join(parts), "path": "/".join(parts),
-                                  "size": size, "total": size, "transfer": 0,
-                                  "download_total": size, "download_transfer": 0,
-                                  "download_complete": False, "upload_total": size, "upload_transfer": 0,
-                                  "download_speed": 0.0, "upload_speed": 0.0,
-                                  "download_eta": None, "upload_eta": None,
-                                  "status": "downloading", "message": "Waiting for verified pieces"})
+                    already_uploaded = index in completed_existing
+                    items.append({
+                        "file_index": index, "name": "/".join(parts), "path": "/".join(parts),
+                        "size": size, "total": size, "transfer": size if already_uploaded else 0,
+                        "download_total": size, "download_transfer": size if already_uploaded else 0,
+                        "download_complete": already_uploaded, "upload_total": size,
+                        "upload_transfer": size if already_uploaded else 0,
+                        "download_speed": 0.0, "upload_speed": 0.0,
+                        "download_eta": None, "upload_eta": None,
+                        "status": "completed" if already_uploaded else "downloading",
+                        "message": "Already uploaded; skipped" if already_uploaded else "Waiting for verified pieces",
+                    })
                     trackers[index] = (TransferRateTracker(), TransferRateTracker())
-                    results[index] = {}
+                    if not already_uploaded:
+                        ranges.append((index, int(files.file_offset(index)), size))
+                        paths[index] = temp_dir.joinpath(*parts)
+                        results[index] = {}
+
                 by_index = {int(item["file_index"]): item for item in items}
                 sequential_upload = is_exclusive_ingestion()
                 window_active: set[int] = set()
@@ -1534,6 +1583,16 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                 progress.total = sum(int(item["size"]) for item in items)
                 progress.download_total = progress.total
                 refresh()
+                if not selected:
+                    progress.download_active = False
+                    progress.message = f"All {len(completed_existing)} selected torrent file(s) were already uploaded"
+                    write_log(
+                        "INFO", storage, "TORRENT", file.username,
+                        f"Torrent retry skipped all {len(completed_existing)} already-uploaded files",
+                    )
+                    return
+
+                temp_dir.mkdir(parents=True, exist_ok=False)
                 # The parent reservation includes selected torrent pieces and
                 # boundary/padding overhead before the native handle starts.
                 guard_disk_space()
@@ -1591,15 +1650,6 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         handle.connect_peer(peer)
                     except (RuntimeError, TypeError, ValueError):
                         pass
-                directory_parts = {
-                    index: tuple(safe_torrent_component(part) for part in all_paths[index][:-1])
-                    for index in selected
-                }
-                directories = await Directory.ensure_many(
-                    file.username,
-                    base_directory,
-                    list(directory_parts.values()),
-                )
                 for index in selected:
                     parts = tuple(safe_torrent_component(part) for part in all_paths[index])
                     directory_path = str(base_directory.path.joinpath(*directory_parts[index]))
