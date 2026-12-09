@@ -142,6 +142,24 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*workers)
         self.assertTrue(entered[2].is_set())
 
+    async def test_cancelling_active_worker_releases_after_context_cleanup(self):
+        ticket = await queue.upload_manager.register_task("active-cancel", "alice", size=32 * queue._MIB)
+        entered = asyncio.Event()
+        never = asyncio.Event()
+
+        async def hold():
+            async with queue.upload_manager.admit(ticket):
+                entered.set()
+                await never.wait()
+
+        worker = asyncio.create_task(hold())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        worker.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertNotIn(ticket.ticket_id, await queue.upload_manager.queue_positions())
+        self.assertNotIn(ticket.ticket_id, queue._active_leases)
+
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
         first = await queue.upload_manager.register_task("large", "alice", size=480 * queue._MIB)
