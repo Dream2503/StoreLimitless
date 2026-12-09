@@ -810,8 +810,10 @@ class UploadManager:
             else:
                 parent.status = "completed"
             parent.completed_at = parent.completed_at or datetime.now(timezone.utc)
-        elif any(item.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}
-                 for item in children):
+        elif any(item.status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
+            FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
+        } for item in children):
             parent.status = "active"
         elif children:
             parent.status = "waiting"
