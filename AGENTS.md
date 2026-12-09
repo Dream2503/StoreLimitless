@@ -317,6 +317,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-10:** HTTP directory, Google Drive, and YouTube ingestion now use one canonical file task and global disk ticket per child file. Source submissions create parent-only grouping records; child workers use the same admission queue as browser/direct HTTP uploads. HTTP directories admit individual files rather than aggregate directory size, preserve exact completed-record skipping and size-corrected retries, and clean each task's staging root before release. Google Drive folder files use guarded gdown writes that grow unknown/underestimated reservations. YouTube single videos and playlist entries use per-video roots, conservative input/merge peak estimates, scheduler-backed media reservation growth, and a final workspace-budget check before upload. Existing folder selection, authentication, media pipelines, batch progress, and cancellation remain intact; torrent is not migrated.
 - **2026-12-10:** HTTP directory imports now allow multiple files to download, stage and upload concurrently under independent per-file leases. The global scheduler bounds their combined staging usage to currently available dynamic capacity and admits waiting members as completed members release leases. The preview still validates the maximum individual-file size. Workers prefer an HTTP header/range size probe and may use a positive listing size as a provisional reservation when that probe is unavailable; actual response headers are validated before staging, and mismatched or unknown lengths are requeued safely. A retry skips an HTTP member only when its active database record matches the exact destination directory, filename and actual size and contains every expected non-empty Discord chunk reference; missing or incomplete records restart from byte zero. Torrent and HTTP directory selection share a navigable folder-tree picker with folder-level select/deselect and individual file selection; submitted source indexes remain unchanged.
 
 - **2026-12-09:** Torrent admission compares the largest selected file's staging peak (including piece-boundary and allocation overhead) with usable backend capacity, not just the aggregate torrent size. When the selected aggregate exceeds capacity but each individual file fits, the torrent waits for active upload leases to drain, then receives an exclusive lease for the currently available staging budget. It admits as many files as fit using per-file reservations that include torrent-piece boundary overhead, sets admitted files to libtorrent priority 4 and keeps queued files at priority 0. Verified parts are uploaded only for files in the active window. After each file's durable upload/database finalization, libtorrent flushes its cache and closes open file handles before the local staging file is deleted and its reservation released; the window is then refilled from the waiting files. This is a rolling byte-budgeted window, not a fixed file-count limit. Oversized individual files are rejected before payload downloading; the preview reports the maximum supported individual-file size.
@@ -327,36 +328,13 @@ Required maintenance procedure:
 
 - **2026-12-09:** Torrent uploads now follow the storage contract used by ordinary uploads: each part returns and persists only a durable Discord `channel_id/message_id` reference. The active torrent scheduler and the windowed torrent helper no longer unpack or retain temporary CDN attachment URLs; those URLs are resolved from Discord messages at read time.
 
-
 - **2026-12-08:** Video metadata descriptions now include encoded dimensions (for example, `1920 × 1080 px · 02:10:30`) when FFprobe can identify them. Local uploads probe the staged file; remote-only saves use the bounded Discord range reader and loopback FFprobe. The video skeleton and player initialize from the stored dimensions and share the same aspect-aware inline sizing. `scripts.tools.backfill_video_dimensions` inspects existing video records through bounded Discord ranges and updates only `files.description`; it accepts an external local `env.py`, supports `--dry-run`, and never downloads complete video files.
-
 
 - **2026-12-08:** Video previews now use a 16:9 player-shaped skeleton while file metadata, playback resume state, and stream URL are prepared, then keep the overlay visible until the playback engine confirms its first decoded/rendered frame. The standalone skeleton uses the same full-width aspect ratio, inline-height rule, and top-aligned placement as the real player so the preview does not jump when the player mounts. Browser playback uses `requestVideoFrameCallback` when available, Movi uses its decoded `frame` event, and Android Media3 exposes its existing `onRenderedFirstFrame` callback through the native state event. Existing stream URLs, range requests, player controls, playback, and resume behavior remain unchanged.
 
-
 - **2026-12-08:** Refined text-preview skeleton line lengths to use smooth, layered variation rather than a repeating narrow range or abrupt random jumps, keeping the placeholder visually varied but more like natural source text.
 
-
 - **2026-12-08:** Text-file previews now show an editor-shaped skeleton while file metadata, resume state, and the authenticated text stream load. The placeholder uses the stored `N lines` description for its logical row count and varied deterministic line widths; it does not change the underlying full-response text download or editor behavior. Skeleton rows are capped at 5,000 for UI safety.
-
-
-- **2026-12-08:** Removed the numeric item count beside the Favorites heading in both the loaded section and its skeleton preview; the favorite file/folder counters remain available for loading behavior.
-
-
-- **2026-12-08:** Favorites on Home now use the standard file-table presentation for both loaded content and skeleton previews, including the column header row, favorite star, per-file options menu, and the divider above the Favorites section.
-
-
-- **2026-12-07:** Phase Fourteen adds process-memory regression coverage for idempotent initialization, keyed-lock concurrency, independent lock keys, TTL expiry, volatile restart behavior, and cleanup shutdown. GitHub Actions on `main` passed backend compilation and all 11 process-memory tests, and the frontend production build passed. The existing frontend lint command currently fails with 28 errors across legacy components/hooks (plus 2 warnings); lint remains a visible failing check rather than being suppressed. Database integration, full upload/download orchestration, browser behavior, and native platform/device tests remain separate environment-dependent validation tasks.
-
-
-- **2026-12-07:** Dashboard bootstrap now returns Home plus its immediate active children instead of serializing every active descendant. Nested listings hydrate lazily by path while retaining the existing directory IDs, file `directory_id` foreign keys, and `/home/...` routes. IndexedDB records track whether each directory's own listing is loaded; parent-provided child counts remain available for skeletons, and deep links fetch only their required ancestor chain. Global search uses `/auth/search`; storage analysis loads the complete tree only when opened. A normal browser reload automatically performs the soft refresh and rebuilds the complete tree from PostgreSQL; no manual refresh buttons are exposed.
-
-
-- **2026-12-08:** Added PostgreSQL-maintained account-wide favorite file/folder counters to `users`. Login seeds an account-scoped sessionStorage snapshot for the Favorites skeleton; `/auth/tree` returns current counters and all active favorite records separately from its intentionally shallow Home listing. PostgreSQL triggers maintain counts across favorite-tag changes, trash/restore, inserts, and permanent deletion. This user expects code changes to be committed and pushed directly to `main` by default without another confirmation.
-- **2026-12-08:** Removed the manual soft-refresh and hard-refresh controls from the dashboard menu and compact Android header. A normal browser page load/reload now hydrates the account-scoped IndexedDB snapshot, then automatically runs the soft-refresh path against `/auth/tree?refresh=true`. The previous listing remains available until PostgreSQL returns successfully; sessionStorage counts continue to supply the loading skeleton. Android's existing pull-to-refresh continues to use the same soft-refresh behavior.
-
-
-- **2026-12-09:** Torrent imports now resolve every selected file's destination directory hierarchy in one PostgreSQL statement. Missing directories are inserted in parent-first order, trashed matches are restored in the same statement, and returned rows are populated into the account-scoped process cache without invalidating/rebuilding the complete metadata snapshot per directory. Keep this bulk path idempotent and preserve PostgreSQL directory counter triggers.
 
 
 ## Upload Manager implementation constraints
@@ -368,6 +346,19 @@ Required maintenance procedure:
 - Admission fairness is size-aware, limits each account to two active staging leases, permits smaller fitting tasks to bypass a blocked head for at most 30 seconds, and then prioritizes the aged head. Changes to these constants or policy require deterministic unit tests and matching README updates.
 - Do not migrate ingestion source callers as part of the foundational manager phase unless the implementation prompt explicitly asks for that migration. Preserve the legacy ticket API until each source is migrated in its own phase.
 
+
+
+
+## Grouped source task migration constraints
+
+- HTTP directory, Google Drive folder, and YouTube playlist submissions have one `ParentSourceJob` per source submission and one independent canonical `FileTask` per selected child. The parent is aggregation only and never owns a disk ticket.
+- Single-file Google Drive and YouTube imports also register one parent and one child task. Existing HTTP directory/folder selection, YouTube selection, authentication, progress payloads, and upload-batch compatibility must remain unchanged.
+- `core/ingestion/groups.py` owns grouped child registration and the `group_file_slot` adapter. It must delegate all disk admission, reservation growth, queue positions, and release to `upload_manager`; `start_group_member` is only a worker/cancellation registry, not a disk scheduler.
+- Give every child a unique staging root inside `TRANSFER_PATH`. Keep that root inside the manager's admission lifetime and remove staged files before the context exits. Cancellation must drain native/threaded writers before releasing the lease.
+- HTTP directory retries skip only a complete active database record matching exact destination directory, filename, actual source size, and all expected non-empty Discord references. Incomplete/missing records restart at byte zero. Size mismatches must requeue the same child task before payload writes; directory aggregate size must never be used for admission.
+- Google Drive folder/single-file imports preserve the public-link authentication policy and gdown progress behavior. Use `GuardedWriter` for staged bytes; guarded writes must grow the active task reservation through the global scheduler before writing beyond its current budget.
+- YouTube single videos and playlist entries remain separate tasks. Peak staging includes coexisting media inputs and merge output. The yt-dlp/FFmpeg/Android mux pipeline must remain unchanged; media hooks use scheduler-backed reservation growth and generated workspace is checked against the task budget before remote upload. Unknown sizes must fail closed or grow safely, never bypass the manager.
+- Torrent is explicitly excluded from this phase and remains on its existing compatibility admission path until the separately scoped Phase 6 migration.
 
 ## Standardized upload file-task constraints
 
@@ -388,4 +379,4 @@ Required maintenance procedure:
 - If a direct HTTP source reveals a larger size before payload writing, release the old lease and requeue the same logical task through `upload_manager.retry_file_task`. Preserve the bounded retry count and do not stage payload bytes before the corrected reservation is granted.
 - Keep browser chunk ingress and staging cleanup inside the manager admission lifetime. Drain in-flight writes, stop the producer, and remove temporary artifacts before the reservation context exits.
 - Route cancellation through `upload_manager.cancel_file_task` as well as the existing upload-worker cancellation path. A scheduler-granted lease that has not entered a writer context can be released immediately; an entered writer's reservation must remain held until its heartbeat/worker and cleanup drain.
-- Do not migrate HTTP directory groups, torrent, Google Drive, YouTube, or playlist imports in this phase. Their existing paths remain on compatibility admission until their explicitly scoped migration phases.
+- Torrent ingestion remains on its existing compatibility admission path until Phase 6. HTTP directory, Google Drive folder/single-file, and YouTube playlist/single-video imports use canonical child FileTasks and parent-only source-job records.
