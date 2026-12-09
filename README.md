@@ -465,7 +465,9 @@ Torrent metadata inspection is tracked in the upload tray. Before payload downlo
 returns its file list. When metadata is ready, the tray exposes **Select files and start**. Every file is selected by default; deselect unwanted files.
 The picker shows names relative to the torrent root, without repeating the root directory name. Selected torrent files are written into temporary staging.
 As each contiguous 10 MiB range (10 MiB by default) becomes fully piece-verified, the shared growing-file uploader sends that range to the
-Discord while libtorrent continues downloading the rest of the file. The upload tray reports download and upload bytes independently.
+Discord while libtorrent continues downloading the rest of the file. After every part is acknowledged and the file record is saved, StoreLimitless
+disables further downloads for that file and removes its local staging file, reclaiming disk space while the remaining torrent files continue. Files
+are retained for retry/final cleanup if upload or database finalization fails. The upload tray reports download and upload bytes independently.
 
 The server chooses the downloader from the URL host or URI scheme:
 
