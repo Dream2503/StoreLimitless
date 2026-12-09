@@ -376,7 +376,9 @@ async def _schedule() -> None:
                                       f"smallest_known_required_bytes={min((reservation_bytes(size) for _, size in waiting if size is not None), default=0)}")
                         break
                     ticket = _waiting[candidate]
-                    budget = available if ticket.size is None else reservation_bytes(ticket.size)
+                    # Exclusive torrents own the entire currently available
+                    # staging budget; their internal file window sub-allocates it.
+                    budget = available if ticket.exclusive or ticket.size is None else reservation_bytes(ticket.size)
                     lease = DiskLease(ticket.ticket_id, ticket.root, budget, exclusive=ticket.exclusive)
                     # Track unknown status separately; its real budget remains usable.
                     _active_leases[candidate] = lease
