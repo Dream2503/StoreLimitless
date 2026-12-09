@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.ingestion import queue
+from core.ingestion.task_models import FileTask, FileTaskStatus
 
 DiskUsage = namedtuple("DiskUsage", "total used free")
 
@@ -40,6 +41,30 @@ class UploadManagerPolicyTests(unittest.TestCase):
             queue._tickets.pop(ticket.ticket_id, None)
 
 
+
+class FileTaskModelTests(unittest.TestCase):
+    def test_lifecycle_transitions_are_explicit(self):
+        task = FileTask("lifecycle")
+        task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        task.transition(FileTaskStatus.ADMITTED)
+        task.transition(FileTaskStatus.DOWNLOADING)
+        task.transition(FileTaskStatus.PROCESSING)
+        task.transition(FileTaskStatus.UPLOADING)
+        task.transition(FileTaskStatus.COMPLETED)
+        self.assertIsNotNone(task.started_at)
+        self.assertIsNotNone(task.completed_at)
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        with self.assertRaises(ValueError):
+            task.transition(FileTaskStatus.DOWNLOADING)
+
+    def test_failure_records_structured_error_information(self):
+        task = FileTask("failed")
+        task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        task.transition(FileTaskStatus.FAILED, error="Source unavailable", error_type="HTTPError")
+        self.assertEqual(task.error, "Source unavailable")
+        self.assertEqual(task.error_type, "HTTPError")
+        self.assertIsNotNone(task.completed_at)
+
 class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -52,6 +77,9 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         queue._tickets.clear()
         queue._unknown_active.clear()
         queue._shared_unknown_active.clear()
+        queue.upload_manager._file_tasks.clear()
+        queue.upload_manager._parent_jobs.clear()
+        queue.upload_manager._task_tickets.clear()
         queue._scheduler = None
         queue._scheduler_stopping = False
         queue._admission = asyncio.Lock()
@@ -159,6 +187,62 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await worker
         self.assertNotIn(ticket.ticket_id, await queue.upload_manager.queue_positions())
         self.assertNotIn(ticket.ticket_id, queue._active_leases)
+
+
+    async def test_file_task_registration_parent_progress_and_snapshot(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-1", user_id="user-1", username="alice",
+            source_type="http_directory", name="Folder import",
+            destination_directory="/home",
+        )
+        first = await queue.upload_manager.register_file_task(
+            task_id="file-1", parent_source_job_id=parent.job_id,
+            user_id="user-1", username="alice", source_type="http",
+            original_filename="one.bin", destination_directory="/home",
+            estimated_size=900 * queue._MIB,
+            peak_staging_requirement=900 * queue._MIB,
+            source_metadata={"url_host": "example.test", "custom": {"index": 1}},
+        )
+        second = None
+        async with queue.upload_manager.admit_file_task(first.task_id):
+            queue.upload_manager.transition_task(first.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.update_task_progress(first.task_id, 450 * queue._MIB, 900 * queue._MIB)
+            second = await queue.upload_manager.register_file_task(
+                task_id="file-2", parent_source_job_id=parent.job_id,
+                user_id="user-1", username="alice", source_type="http",
+                original_filename="two.bin", destination_directory="/home",
+                estimated_size=700 * queue._MIB,
+                peak_staging_requirement=700 * queue._MIB,
+                source_metadata={"url_host": "example.test"},
+            )
+            snapshot = await queue.upload_manager.snapshot(username="alice")
+            self.assertEqual([item["task_id"] for item in snapshot["active_tasks"]], ["file-1"])
+            self.assertEqual([item["task_id"] for item in snapshot["waiting_tasks"]], ["file-2"])
+            self.assertGreater(snapshot["waiting_tasks"][0]["queue_position"], 0)
+            self.assertEqual(snapshot["active_tasks"][0]["current_reserved_bytes"],
+                             queue.reservation_bytes(900 * queue._MIB))
+            self.assertEqual(first.metadata["custom"]["index"], 1)
+            self.assertEqual(parent.total_tasks, 2)
+            self.assertEqual(parent.progress_bytes, 450 * queue._MIB)
+            queue.upload_manager.transition_task(first.task_id, FileTaskStatus.COMPLETED)
+        await queue.upload_manager.cancel_file_task(second.task_id)
+        self.assertEqual(parent.completed_tasks, 1)
+        self.assertEqual(parent.cancelled_tasks, 1)
+        self.assertEqual(parent.status, "completed_with_skips")
+
+    async def test_parent_job_requires_existing_parent_and_matching_owner(self):
+        with self.assertRaises(KeyError):
+            await queue.upload_manager.register_file_task(
+                task_id="orphan", parent_source_job_id="missing",
+                username="alice", original_filename="orphan.bin",
+            )
+        queue.upload_manager.register_parent_job("owned", username="alice")
+        with self.assertRaises(PermissionError):
+            await queue.upload_manager.register_file_task(
+                task_id="foreign", parent_source_job_id="owned",
+                username="bob", original_filename="foreign.bin",
+            )
+
 
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
