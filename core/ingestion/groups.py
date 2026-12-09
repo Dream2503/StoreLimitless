@@ -121,6 +121,26 @@ def skip_pending_members(group_id: str, message: str) -> None:
             _cancel(member, "skipped", message)
 
 
+async def cancel_group_file_tasks(
+        group_id: str, *, preserve_task_ids: set[str] | None = None,
+        message: str = "Parent source job cancelled",
+) -> None:
+    """Cancel every nonterminal grouped worker and its canonical disk ticket."""
+    parent = upload_manager.get_parent_job(group_id)
+    if parent is None:
+        return
+    preserve = preserve_task_ids or set()
+    for task_id in list(parent.task_ids):
+        if task_id in preserve:
+            continue
+        task = upload_manager.get_file_task(task_id)
+        if task is None or task.status in TERMINAL_TASK_STATUSES:
+            continue
+        file_index = int(task.metadata.get("file_index", 0))
+        request_group_cancel(group_id, file_index)
+        await upload_manager.cancel_file_task(task_id, message=message)
+
+
 async def drain_group_members(tasks: list[Task]) -> None:
     for task in tasks:
         if not task.done() and not getattr(task, "cancelling", lambda: 0)():
