@@ -406,6 +406,42 @@ recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH`
 
 ## Upload and storage flow
 
+### Central file-task model and queue snapshots
+
+The process-wide `upload_manager` exposes one canonical `FileTask` representation in
+`core/ingestion/task_models.py`. Each record carries a stable task ID, optional parent source-job ID,
+account identity, source type, original filename, destination directory, estimated size, peak staging
+requirement, current reservation, lifecycle timestamps, cancellation/error details, progress, and an
+extensible source-specific `metadata` dictionary. These records are transient Python objects and are
+discarded when the backend process restarts. Completed file metadata and Discord references continue
+to be committed to PostgreSQL through the existing transfer path.
+
+A source can register a parent grouping with `upload_manager.register_parent_job(...)`, then register
+each file independently with `await upload_manager.register_file_task(...)`. The returned task ID is
+also the ID of its single global disk-admission ticket. Use `async with upload_manager.admit_file_task(task_id)`
+to enter admission. Update the task's stage with `transition_task(task_id, status)` and byte progress with
+`update_task_progress(task_id, transferred, total)`. Request cancellation with
+`await upload_manager.cancel_file_task(task_id)`; active reservations remain visible and held until the
+writer exits its admission context and cleanup completes.
+
+The lifecycle is explicit: `pending -> waiting_for_disk_capacity -> admitted -> downloading / processing / uploading`,
+then one terminal state: `completed`, `failed`, `cancelled`, or `skipped`. Sources may move between
+the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
+or transitioned to another state. Invalid transitions raise `ValueError`. Parent jobs aggregate child
+counts, byte progress, and outcomes; mixed successful and skipped/cancelled children produce
+`completed_with_skips`, while mixed successes and failures produce `completed_with_errors`.
+
+`await upload_manager.snapshot(username=None)` returns one in-memory snapshot with `active_tasks`,
+`waiting_tasks`, all non-expired task records, parent jobs, dynamic queue ranks, current reservation
+bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
+work), not an estimated wait duration. Pass an account username to scope the snapshot. This internal
+snapshot API does not alter the existing `/auth/upload-batches` response; current tray clients keep
+their existing contract until a coordinated API/frontend migration.
+
+The task registry is orchestration state only. It does not persist to Redis or SQLite and does not
+replace PostgreSQL as the authority for durable file metadata. Parent jobs group tasks for display and
+aggregate progress; they are never disk-admission units.
+
 ### Browser file upload
 
 The browser upload implementation is split between `frontend/src/pages/dashboard/components/UploadModal.jsx`, the upload routes, process-local state upload-state
