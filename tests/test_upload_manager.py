@@ -434,6 +434,43 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(queue.upload_manager.has_file_task_ticket(task.task_id))
 
 
+
+    async def test_three_torrent_files_are_admitted_concurrently_when_capacity_allows(self):
+        parent_id = "torrent-three-active"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="Three-file torrent", destination_directory="/home",
+        )
+        release = asyncio.Event()
+        entered: set[int] = set()
+
+        async def hold(index: int, size: int):
+            item = {"file_index": index, "name": f"file-{index}.bin", "status": "queued"}
+            async with group_file_slot(
+                parent_id, item, "alice", size * queue._MIB,
+                source_type="torrent", destination_directory="/home",
+                root=queue.TRANSFER_PATH / "torrent-three-active" / f"file-{index}",
+                peak_staging_requirement=size * queue._MIB + 2 * 16 * queue._MIB,
+            ):
+                entered.add(index)
+                await release.wait()
+
+        workers = [
+            asyncio.create_task(hold(0, 30)),
+            asyncio.create_task(hold(1, 50)),
+            asyncio.create_task(hold(2, 80)),
+        ]
+        try:
+            for _ in range(100):
+                if len(entered) == 3:
+                    break
+                await asyncio.sleep(.01)
+            self.assertEqual(entered, {0, 1, 2})
+            self.assertEqual(len(queue._active_leases), 3)
+        finally:
+            release.set()
+            await asyncio.gather(*workers, return_exceptions=True)
+
     async def test_parent_group_cancellation_cancels_all_waiting_children(self):
         parent_id = "cancel-all-group"
         ensure_group_parent(
