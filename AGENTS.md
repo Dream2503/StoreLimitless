@@ -378,3 +378,14 @@ Required maintenance procedure:
 - Use `upload_manager.snapshot()` for the canonical in-memory queue snapshot. Queue positions are dynamic ranks, not ETAs. Preserve account ownership filtering and do not expose one user's tasks in another user's snapshot.
 - Do not change the existing upload-batch HTTP response or frontend contract during task-model introduction. Coordinate that migration as a separate phase.
 - PostgreSQL remains authoritative for durable file metadata and ordered Discord references. The in-memory task model is orchestration state only.
+
+
+## Browser and direct HTTP task migration constraints
+
+- Normal browser uploads and single-file direct HTTP imports must create one canonical `FileTask` per file through `upload_manager`. Use the existing upload job ID as the stable file-task ID so the existing status and queue-position endpoints continue to line up with global disk tickets.
+- Browser batch IDs are parent source-job IDs only. Never register a browser batch as one disk reservation; every browser child file must have its own manager ticket. Keep the existing browser endpoints, chunk protocol, batch payloads, and frontend tray response compatible.
+- Direct HTTP file imports must first identify and exclude HTTP directory listings, then create a deferred file-task record while the source size is probed. Enqueue the task individually once its size/peak requirement is known; unknown sizes must use the manager's guarded shared-unknown reservation.
+- If a direct HTTP source reveals a larger size before payload writing, release the old lease and requeue the same logical task through `upload_manager.retry_file_task`. Preserve the bounded retry count and do not stage payload bytes before the corrected reservation is granted.
+- Keep browser chunk ingress and staging cleanup inside the manager admission lifetime. Drain in-flight writes, stop the producer, and remove temporary artifacts before the reservation context exits.
+- Route cancellation through `upload_manager.cancel_file_task` as well as the existing upload-worker cancellation path. A scheduler-granted lease that has not entered a writer context can be released immediately; an entered writer's reservation must remain held until its heartbeat/worker and cleanup drain.
+- Do not migrate HTTP directory groups, torrent, Google Drive, YouTube, or playlist imports in this phase. Their existing paths remain on compatibility admission until their explicitly scoped migration phases.
