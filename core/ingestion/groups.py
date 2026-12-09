@@ -134,7 +134,11 @@ async def cancel_group_file_tasks(
         if task_id in preserve:
             continue
         task = upload_manager.get_file_task(task_id)
-        if task is None or task.status in TERMINAL_TASK_STATUSES:
+        if task is None:
+            continue
+        if task.status in TERMINAL_TASK_STATUSES:
+            if task.status in {FileTaskStatus.COMPLETED, FileTaskStatus.SKIPPED}:
+                preserve.add(task_id)
             continue
         file_index = int(task.metadata.get("file_index", 0))
         result = request_group_cancel(group_id, file_index)
