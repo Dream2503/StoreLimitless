@@ -166,7 +166,7 @@ async def link_upload(
             # Closing the parent link generator must close the torrent generator too,
             # otherwise its finally block may not pause/remove the libtorrent handle.
             last_progress = None
-            async with aclosing(download_torrent(file, link, selected_torrent_files)) as torrent_stream:
+            async with aclosing(download_torrent(file, link, selected_torrent_files, group_id=group_id)) as torrent_stream:
                 async for progress_value in torrent_stream:
                     last_progress = progress_value
                     yield progress_value
