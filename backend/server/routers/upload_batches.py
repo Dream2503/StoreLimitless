@@ -1068,6 +1068,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
         if current_child and current_child not in child_ids:
             child_ids.append(current_child)
 
+        preserve_manager_tasks: set[str] = set()
         for child_id in reversed(child_ids):
             child_meta = await get_upload_job_metadata(child_id)
 
@@ -1081,6 +1082,12 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             except KeyError:
                 continue
 
+            if child_status == "completed" and child_id == current_child:
+                parent = upload_manager.get_parent_job(batch_id)
+                current_index = int(metadata.get("current_index") or 0)
+                if parent is not None and 0 <= current_index < len(parent.task_ids):
+                    preserve_manager_tasks.add(parent.task_ids[current_index])
+                continue
             if child_status != "uploading":
                 continue
 
@@ -1098,7 +1105,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             status="cancelled",
             message="Upload task cancelled and removed",
         )
-        await _cancel_manager_batch_tasks(batch_id)
+        await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
 
     # Do not remove staging data or job metadata while a cancelled worker is
     # still unwinding. Clear Uploads can skip this batch and retry after cleanup.
