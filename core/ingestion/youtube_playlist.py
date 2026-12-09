@@ -261,7 +261,7 @@ async def download_youtube_playlist(
                             continue
                         else:
                             phase = "Media processing" if "merging" in stage.casefold() else "YouTube download"
-                            item.update(status="downloading",
+                            item.update(status="processing" if "merging" in stage.casefold() else "downloading",
                                         download_transfer=current.download_transfer,
                                         download_total=current.download_total,
                                         download_stage_transfer=current.transfer,
