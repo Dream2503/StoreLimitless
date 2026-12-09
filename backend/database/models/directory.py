@@ -3,6 +3,7 @@ Directory model and persistence operations. A directory is represented by a path
 cached in MemoryManager.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
@@ -95,6 +96,129 @@ class Directory(StoreLimitlessModel):
                 connection.rollback()
                 write_log("ERROR", Database, "SAVE DIRECTORY", self.username, f"Failed to save directory: {e}")
                 raise
+
+    @classmethod
+    async def ensure_many(
+        cls,
+        username: str,
+        base_directory: "Directory",
+        relative_paths: Sequence[Sequence[str]],
+    ) -> dict[str, "Directory"]:
+        """Ensure a set of descendant paths using one PostgreSQL statement.
+
+        All missing path prefixes are inserted together, trashed matches are
+        restored together, and the resulting rows are added to the process cache.
+        """
+        if base_directory.id is None or base_directory.username != username:
+            raise ValueError("A valid owned base directory is required")
+
+        requested_paths: set[str] = set()
+        for relative_parts in relative_paths:
+            current = base_directory.path
+            for component in relative_parts:
+                if component in {"", ".", ".."} or "/" in component or "\\" in component:
+                    raise ValueError(f"Invalid directory path component: {component!r}")
+                current = current / component
+                requested_paths.add(str(current))
+
+        resolved: dict[str, Directory] = {str(base_directory.path): base_directory}
+        if not requested_paths:
+            return resolved
+
+        ordered_paths = sorted(
+            requested_paths,
+            key=lambda value: (value.count("/"), value.casefold()),
+        )
+        now = datetime.now(timezone.utc)
+
+        def ensure_rows() -> list[dict]:
+            with POOL.connection() as connection:
+                try:
+                    rows = connection.execute(
+                        """
+                        WITH requested(path) AS MATERIALIZED (
+                            SELECT DISTINCT unnest(%s::text[])
+                        ),
+                        restored AS (
+                            UPDATE public.directories AS directory
+                            SET deleted_at = NULL,
+                                modified_at = %s
+                            FROM requested
+                            WHERE directory.username = %s
+                              AND directory.path = requested.path
+                              AND directory.deleted_at IS NOT NULL
+                            RETURNING directory.id, directory.path, directory.modified_at,
+                                      directory.deleted_at, directory.directory_count,
+                                      directory.file_count, directory.public_slug,
+                                      directory.username, directory.tags
+                        ),
+                        inserted AS (
+                            INSERT INTO public.directories
+                                (path, modified_at, deleted_at, username)
+                            SELECT requested.path, %s, NULL, %s
+                            FROM requested
+                            WHERE NOT EXISTS (
+                                SELECT 1
+                                FROM public.directories AS existing
+                                WHERE existing.username = %s
+                                  AND existing.path = requested.path
+                            )
+                            ORDER BY length(requested.path) - length(replace(requested.path, '/', '')),
+                                     requested.path
+                            ON CONFLICT ON CONSTRAINT unique_directory_path DO NOTHING
+                            RETURNING id, path, modified_at, deleted_at, directory_count,
+                                      file_count, public_slug, username, tags
+                        ),
+                        existing AS (
+                            SELECT directory.id, directory.path, directory.modified_at,
+                                   directory.deleted_at, directory.directory_count,
+                                   directory.file_count, directory.public_slug,
+                                   directory.username, directory.tags
+                            FROM public.directories AS directory
+                            JOIN requested ON requested.path = directory.path
+                            WHERE directory.username = %s
+                              AND NOT EXISTS (SELECT 1 FROM restored WHERE restored.id = directory.id)
+                              AND NOT EXISTS (SELECT 1 FROM inserted WHERE inserted.id = directory.id)
+                        )
+                        SELECT * FROM restored
+                        UNION ALL
+                        SELECT * FROM inserted
+                        UNION ALL
+                        SELECT * FROM existing;
+                        """,
+                        (ordered_paths, now, username, now, username, username, username),
+                    ).fetchall()
+                    connection.commit()
+                    return [dict(row) for row in rows]
+                except Exception:
+                    connection.rollback()
+                    raise
+
+        rows = await to_thread(ensure_rows)
+        for row in rows:
+            tags = list(row.get("tags") or [])
+            directory = cls(
+                id=int(row["id"]),
+                path=Path(str(row["path"])),
+                modified_at=row["modified_at"],
+                deleted_at=row["deleted_at"],
+                directory_count=int(row.get("directory_count") or 0),
+                file_count=int(row.get("file_count") or 0),
+                public_slug=str(row.get("public_slug") or ""),
+                username=str(row["username"]),
+                tags=tags,
+                favorite="favorite" in tags,
+            )
+            resolved[str(directory.path)] = directory
+            await MemoryManager.set(f"user:{username}:directories", directory)
+
+        missing = requested_paths.difference(resolved)
+        if missing:
+            raise RuntimeError(
+                "PostgreSQL did not resolve all requested directories: "
+                + ", ".join(sorted(missing)[:5])
+            )
+        return resolved
 
     @classmethod
     async def get(
