@@ -12,7 +12,7 @@ from core.ingestion import queue
 from core.ingestion.task_models import FileTask, FileTaskStatus
 from core.ingestion.groups import (
     ensure_group_parent, register_group_file_task, group_file_slot,
-    sync_group_file_task, member_ticket_id,
+    sync_group_file_task, member_ticket_id, cancel_group_file_tasks,
 )
 
 DiskUsage = namedtuple("DiskUsage", "total used free")
@@ -432,6 +432,27 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.SKIPPED)
         self.assertEqual(parent.skipped_tasks, 1)
         self.assertFalse(queue.upload_manager.has_file_task_ticket(task.task_id))
+
+
+    async def test_parent_group_cancellation_cancels_all_waiting_children(self):
+        parent_id = "cancel-all-group"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="google_drive_folder",
+            name="Drive folder", destination_directory="/home",
+        )
+        tasks = []
+        for index in range(3):
+            item = {"file_index": index, "name": f"file-{index}.bin", "status": "queued"}
+            task = await register_group_file_task(
+                parent_id, item, username="alice", source_type="google_drive_folder",
+                destination_directory="/home",
+                root=queue.TRANSFER_PATH / "drive" / f"child-{index}",
+            )
+            tasks.append(task)
+        await cancel_group_file_tasks(parent_id)
+        self.assertTrue(all(task.status == FileTaskStatus.CANCELLED for task in tasks))
+        self.assertTrue(all(not queue.upload_manager.has_file_task_ticket(task.task_id) for task in tasks))
+        self.assertEqual(queue.upload_manager.get_parent_job(parent_id).cancelled_tasks, 3)
 
     async def test_grouped_file_cancellation_releases_its_global_lease(self):
         parent_id = "cancel-group"
