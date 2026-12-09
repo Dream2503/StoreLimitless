@@ -16,7 +16,7 @@ DiskUsage = namedtuple("DiskUsage", "total used free")
 class UploadManagerPolicyTests(unittest.TestCase):
     def test_reservation_includes_peak_overhead(self):
         self.assertEqual(queue.reservation_bytes(0), 16 * queue._MIB)
-        self.assertEqual(queue.reservation_bytes(100 * queue._MIB), 101 * queue._MIB)
+        self.assertEqual(queue.reservation_bytes(100 * queue._MIB), 116 * queue._MIB)
 
     def test_size_aware_admission_prefers_oldest_fitting_task(self):
         waiting = [("large", 400 * queue._MIB), ("small", 20 * queue._MIB)]
