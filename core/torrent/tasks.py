@@ -291,6 +291,8 @@ async def download_torrent_tasks(
                 # This lock serializes native handle ownership only; disk admission
                 # remains entirely with Upload Manager and file tasks may upload
                 # while the next admitted file downloads.
+                item.update(status="processing", message="Waiting for shared native torrent session")
+                sync_group_file_task(item)
                 async with native_lock:
                     handle = None
                     try:
@@ -322,6 +324,8 @@ async def download_torrent_tasks(
                         if actual_priorities != priorities:
                             raise RuntimeError("libtorrent did not apply the admitted file priority")
 
+                        item.update(status="downloading", message="Downloading selected torrent file")
+                        sync_group_file_task(item)
                         handle.resume()
                         for peer in peer_hints:
                             try:
