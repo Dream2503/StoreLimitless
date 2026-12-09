@@ -775,6 +775,8 @@ async def upload_link(
                     await MemoryManager.set(job_id, progress)
                     managed_task = upload_manager.get_file_task(job_id)
                     if managed_task is not None:
+                        if progress.name:
+                            managed_task.original_filename = str(progress.name).replace("\\", "/").rsplit("/", 1)[-1][:500]
                         stage = str(progress.message or "").casefold()
                         if any(token in stage for token in ("uploading file", "uploading to storage")):
                             managed_task.transition(FileTaskStatus.UPLOADING, message=str(progress.message or "Uploading"))
