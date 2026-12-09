@@ -564,9 +564,10 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
                                    root: Path | None = None,
                                    shared_unknown: bool = False,
-                                   exclusive: bool = False) -> IngestionUploadTicket:
+                                   exclusive: bool = False,
+                                   independent: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
-    if inherited is not None:
+    if inherited is not None and not independent:
         return IngestionUploadTicket(inherited.ticket_id, claimed=True, inherited=True)
     if not disk_scheduler_running():
         raise RuntimeError("Disk scheduler is unavailable; restart the backend")
@@ -707,9 +708,10 @@ class UploadManager:
         if peak is not None:
             peak = max(0, int(peak))
         estimated = None if estimated_size is None else max(0, int(estimated_size))
-        ticket = await self.register_task(
-            original_filename or "upload", username, size=peak, task_id=identifier,
+        ticket = await enqueue_ingestion_upload(
+            original_filename or "upload", username, size=peak, ticket_id=identifier,
             root=root, shared_unknown=shared_unknown, exclusive=exclusive,
+            independent=True,
         )
         task = FileTask(
             task_id=identifier, parent_source_job_id=parent_source_job_id,
