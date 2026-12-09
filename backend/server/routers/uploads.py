@@ -84,6 +84,7 @@ from .upload_batches import (
     cancel_upload_batch,
     cancel_upload_batch_item,
     _cancel_upload_batch_item_locked,
+    _ensure_browser_batch_file_tasks,
     _delete_upload_batch,
     _delete_upload_batch_locked,
     dismiss_upload_batch,
@@ -142,6 +143,8 @@ async def upload_file(
 
     file_name = perform_validation(file_name, "file_name")
 
+    batch: dict[str, object] | None = None
+    active_item_index = 0
     if batch_id:
         batch = await get_upload_batch_metadata(batch_id)
 
@@ -165,7 +168,23 @@ async def upload_file(
     if directory_obj is None:
         raise HTTPException(status_code=404, detail="Directory not found")
 
-    job_id: str = str(uuid4())
+    parent_job_id = ""
+    if batch_id:
+        batch_items_raw = batch.get("items") if batch else []
+        batch_items = [
+            dict(item) if isinstance(item, dict) else {"name": str(item), "size": 0, "directory": str(directory_obj.path)}
+            for item in batch_items_raw
+        ] if isinstance(batch_items_raw, list) else []
+        parent = await _ensure_browser_batch_file_tasks(
+            batch_id, user.username, str((batch or {}).get("name") or "Browser upload batch"),
+            str(directory_obj.path), batch_items,
+        )
+        if len(parent.task_ids) <= active_item_index:
+            raise HTTPException(status_code=409, detail="The selected browser file has no registered upload task")
+        job_id = parent.task_ids[active_item_index]
+        parent_job_id = batch_id
+    else:
+        job_id = str(uuid4())
     file_path: Path = TRANSFER_PATH / user.username / job_id / file_name
     file: File = File(
         directory_id=cast("int", directory_obj.id),
@@ -225,28 +244,27 @@ async def upload_file(
             await MemoryManager.delete(job_id, "Progress")
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
-    parent_job_id = ""
-    if batch_id:
-        parent_job = upload_manager.get_parent_job(batch_id)
-        if parent_job is None:
-            batch_metadata = await get_upload_batch_metadata(batch_id)
-            parent_job = upload_manager.register_parent_job(
-                batch_id, username=user.username, source_type="browser_batch",
-                name=str((batch_metadata or {}).get("name") or "Browser upload batch"),
-                destination_directory=str(directory_obj.path),
-                metadata={"item_count": len((batch_metadata or {}).get("items", []))},
-            )
-        parent_job_id = batch_id
-
     try:
-        await upload_manager.register_file_task(
-            task_id=job_id, parent_source_job_id=parent_job_id,
-            username=user.username, source_type="browser",
-            original_filename=file_name, destination_directory=str(directory_obj.path),
-            estimated_size=file_size, peak_staging_requirement=file_size,
-            root=file_path.parent,
-            source_metadata={"batch_id": batch_id, "upload_kind": "browser"},
-        )
+        managed_task = upload_manager.get_file_task(job_id)
+        if managed_task is None:
+            await upload_manager.register_file_task(
+                task_id=job_id, parent_source_job_id=parent_job_id,
+                username=user.username, source_type="browser",
+                original_filename=file_name, destination_directory=str(directory_obj.path),
+                estimated_size=file_size, peak_staging_requirement=file_size,
+                root=file_path.parent,
+                source_metadata={"batch_id": batch_id, "upload_kind": "browser",
+                                 "batch_item_index": active_item_index},
+            )
+        elif managed_task.status == FileTaskStatus.PENDING:
+            await upload_manager.enqueue_file_task(
+                job_id, estimated_size=file_size,
+                peak_staging_requirement=file_size, root=file_path.parent,
+            )
+        elif managed_task.status in {FileTaskStatus.FAILED, FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED, FileTaskStatus.COMPLETED}:
+            raise HTTPException(status_code=409, detail="This browser file task is already terminal")
+        elif managed_task.estimated_size is not None and managed_task.estimated_size != file_size:
+            raise HTTPException(status_code=409, detail="File size changed after the batch was registered")
     except Exception as error:
         await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         await cleanup_upload_artifacts(job_id)
