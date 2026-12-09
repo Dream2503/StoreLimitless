@@ -10,6 +10,10 @@ from unittest.mock import patch
 
 from core.ingestion import queue
 from core.ingestion.task_models import FileTask, FileTaskStatus
+from core.ingestion.groups import (
+    ensure_group_parent, register_group_file_task, group_file_slot,
+    sync_group_file_task, member_ticket_id,
+)
 
 DiskUsage = namedtuple("DiskUsage", "total used free")
 
@@ -323,6 +327,109 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(task_ids)), 100)
         self.assertTrue(all(task_id in queue.upload_manager._task_tickets for task_id in task_ids))
         self.assertLessEqual(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
+
+
+    async def test_http_drive_and_youtube_children_share_one_global_queue(self):
+        self.disk = DiskUsage(700 * queue._MIB, 0, 700 * queue._MIB)
+        sources = ("http_directory", "google_drive_folder", "youtube")
+        records = []
+        for index, source_type in enumerate(sources):
+            group_id = f"mixed-{source_type}"
+            parent = ensure_group_parent(
+                group_id, username=f"user-{index}", source_type=source_type,
+                name=source_type, destination_directory="/home",
+            )
+            item = {
+                "file_index": 0, "name": f"{source_type}.bin",
+                "status": "queued", "download_transfer": 0,
+                "download_total": 350 * queue._MIB,
+                "upload_transfer": 0, "upload_total": 350 * queue._MIB,
+            }
+            root = queue.TRANSFER_PATH / source_type / member_ticket_id(group_id, 0)
+            await register_group_file_task(
+                group_id, item, username=f"user-{index}", source_type=source_type,
+                destination_directory="/home", estimated_size=None, root=root,
+            )
+            records.append((group_id, item, source_type, f"user-{index}", root, parent))
+
+        async def run_child(record):
+            group_id, item, source_type, username, root, _parent = record
+            async with group_file_slot(
+                group_id, item, username, 350 * queue._MIB,
+                source_type=source_type, destination_directory="/home", root=root,
+                shared_unknown=False,
+            ) as task:
+                task.transition(FileTaskStatus.DOWNLOADING)
+                item.update(status="completed", download_transfer=350 * queue._MIB,
+                            upload_transfer=350 * queue._MIB)
+                sync_group_file_task(item)
+
+        first = asyncio.create_task(run_child(records[0]))
+        await asyncio.sleep(0.05)
+        second = asyncio.create_task(run_child(records[1]))
+        third = asyncio.create_task(run_child(records[2]))
+        await asyncio.sleep(0.05)
+        snapshot = await queue.upload_manager.snapshot()
+        self.assertEqual(len(snapshot["active_tasks"]), 1)
+        self.assertEqual(len(snapshot["waiting_tasks"]), 2)
+        await first
+        await asyncio.gather(second, third)
+        self.assertTrue(all(record[5].completed_tasks == 1 for record in records))
+        self.assertEqual(len(queue._active_leases), 0)
+
+    async def test_grouped_file_cancellation_releases_its_global_lease(self):
+        parent_id = "cancel-group"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="youtube_playlist",
+            name="playlist", destination_directory="/home",
+        )
+        item = {"file_index": 0, "name": "video.mp4", "status": "queued"}
+        root = queue.TRANSFER_PATH / "youtube" / member_ticket_id(parent_id, 0)
+        entered = asyncio.Event()
+
+        async def worker():
+            async with group_file_slot(
+                parent_id, item, "alice", 24 * queue._MIB,
+                source_type="youtube", destination_directory="/home", root=root,
+            ):
+                entered.set()
+                await asyncio.Event().wait()
+
+        active = asyncio.create_task(worker())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        task_id = member_ticket_id(parent_id, 0)
+        active.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await active
+        self.assertEqual(queue.upload_manager.get_file_task(task_id).status, FileTaskStatus.CANCELLED)
+        self.assertNotIn(task_id, queue._active_leases)
+        self.assertNotIn(task_id, queue.upload_manager._task_tickets)
+
+    async def test_unknown_size_guarded_writer_grows_before_next_write(self):
+        root = queue.TRANSFER_PATH / "youtube" / "unknown-growth"
+        task = await queue.upload_manager.register_file_task(
+            task_id="unknown-growth", username="alice", source_type="youtube",
+            original_filename="unknown.mp4", root=root,
+                defer_admission=True,
+        )
+        await queue.upload_manager.enqueue_file_task(
+            task.task_id, estimated_size=None, peak_staging_requirement=None,
+            root=root, shared_unknown=True, unknown_size=True,
+        )
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            lease = queue._active_leases[task.task_id]
+            lease.budget = queue._MIB
+            root.mkdir(parents=True, exist_ok=True)
+
+            def write_payload():
+                with (root / "payload.bin").open("wb", buffering=0) as output:
+                    queue.guarded_write(output, b"x" * (2 * queue._MIB))
+
+            await queue.run_staging_thread(write_payload)
+            self.assertGreaterEqual(lease.budget, 2 * queue._MIB)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+        self.assertNotIn(task.task_id, queue._active_leases)
 
     async def test_deferred_direct_http_task_is_enqueued_after_size_probe(self):
         task = await queue.upload_manager.register_file_task(
