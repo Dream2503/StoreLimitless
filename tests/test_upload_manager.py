@@ -352,7 +352,9 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             records.append((group_id, item, source_type, f"user-{index}", root, parent))
 
-        async def run_child(record):
+        release_first = asyncio.Event()
+
+        async def run_child(record, hold=None):
             group_id, item, source_type, username, root, _parent = record
             async with group_file_slot(
                 group_id, item, username, 300 * queue._MIB,
@@ -360,11 +362,13 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 shared_unknown=False,
             ) as task:
                 task.transition(FileTaskStatus.DOWNLOADING)
+                if hold is not None:
+                    await hold.wait()
                 item.update(status="completed", download_transfer=300 * queue._MIB,
                             upload_transfer=300 * queue._MIB)
                 sync_group_file_task(item)
 
-        first = asyncio.create_task(run_child(records[0]))
+        first = asyncio.create_task(run_child(records[0], release_first))
         await asyncio.sleep(0.05)
         second = asyncio.create_task(run_child(records[1]))
         third = asyncio.create_task(run_child(records[2]))
@@ -372,6 +376,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await queue.upload_manager.snapshot()
         self.assertEqual(len(snapshot["active_tasks"]), 1)
         self.assertEqual(len(snapshot["waiting_tasks"]), 2)
+        release_first.set()
         await first
         await asyncio.gather(second, third)
         self.assertTrue(all(record[5].completed_tasks == 1 for record in records))
