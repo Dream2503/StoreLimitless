@@ -330,7 +330,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_http_drive_and_youtube_children_share_one_global_queue(self):
-        self.disk = DiskUsage(460 * queue._MIB, 0, 460 * queue._MIB)
+        self.disk = DiskUsage(1126 * queue._MIB, 0, 1126 * queue._MIB)
         sources = ("http_directory", "google_drive_folder", "youtube")
         records = []
         for index, source_type in enumerate(sources):
@@ -342,8 +342,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             item = {
                 "file_index": 0, "name": f"{source_type}.bin",
                 "status": "queued", "download_transfer": 0,
-                "download_total": 200 * queue._MIB,
-                "upload_transfer": 0, "upload_total": 200 * queue._MIB,
+                "download_total": 300 * queue._MIB,
+                "upload_transfer": 0, "upload_total": 300 * queue._MIB,
             }
             root = queue.TRANSFER_PATH / source_type / member_ticket_id(group_id, 0)
             await register_group_file_task(
@@ -355,13 +355,13 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def run_child(record):
             group_id, item, source_type, username, root, _parent = record
             async with group_file_slot(
-                group_id, item, username, 200 * queue._MIB,
+                group_id, item, username, 300 * queue._MIB,
                 source_type=source_type, destination_directory="/home", root=root,
                 shared_unknown=False,
             ) as task:
                 task.transition(FileTaskStatus.DOWNLOADING)
-                item.update(status="completed", download_transfer=200 * queue._MIB,
-                            upload_transfer=200 * queue._MIB)
+                item.update(status="completed", download_transfer=300 * queue._MIB,
+                            upload_transfer=300 * queue._MIB)
                 sync_group_file_task(item)
 
         first = asyncio.create_task(run_child(records[0]))
