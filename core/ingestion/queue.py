@@ -800,6 +800,7 @@ class UploadManager:
             raise RuntimeError("Cannot resize a file task after its writer has entered")
         await cancel_ingestion_upload(ticket)
         self._task_tickets.pop(task_id, None)
+        task.current_reserved_bytes = 0
         return await self.enqueue_file_task(
             task_id, estimated_size=estimated_size,
             peak_staging_requirement=peak_staging_requirement,
