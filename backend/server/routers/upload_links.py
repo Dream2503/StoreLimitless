@@ -454,9 +454,13 @@ async def upload_link(
                     return
                 if selected_http_files is not None:
                     raise ValueError("The selected HTTP directory is no longer available")
+            is_google_drive_file = (
+                not is_drive_folder
+                and (parsed_link.hostname or "").lower().removeprefix("www.") == "drive.google.com"
+            )
             is_direct_http_file = (
                 not is_magnet and not is_youtube and not is_playlist
-                and not is_drive_folder
+                and not is_drive_folder and not is_google_drive_file
             )
             if is_direct_http_file:
                 await upload_manager.register_file_task(
