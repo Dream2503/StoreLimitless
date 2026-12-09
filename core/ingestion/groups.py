@@ -200,6 +200,9 @@ def sync_group_file_task(item: dict) -> None:
     task = upload_manager.get_file_task(task_id) if task_id else None
     if task is None:
         return
+    resolved_name = str(item.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if resolved_name:
+        task.original_filename = resolved_name[:500]
     item_status = str(item.get("status") or "")
     target = {
         "connecting": FileTaskStatus.DOWNLOADING,
