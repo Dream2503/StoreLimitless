@@ -323,6 +323,8 @@ Required maintenance procedure:
 
 - **2026-12-09:** Torrent imports release each selected file's local staging copy only after every chunk upload is acknowledged and its database record is saved. After changing a file priority, the scheduler polls libtorrent until the requested priority is observable (up to 15 seconds) before flushing its cache and unlinking the staged file; it applies the same wait when enabling the next file. This avoids treating a not-yet-visible priority update as a cleanup failure. Cleanup failures still fail closed for sequential staging, while the already-saved remote file remains completed. The outer transfer logger now inspects terminal torrent progress and reports partial failures instead of unconditionally logging that the entire torrent completed.
 
+- **2026-12-10:** Re-submitting a torrent to the same destination skips only files whose active database record matches the exact destination directory, filename and size and contains the complete expected set of non-empty Discord chunk references. Skipped files are excluded from libtorrent priorities, download work and rolling-window reservations. Files without such a complete match are downloaded and uploaded from the beginning; partial in-flight torrent chunk progress is intentionally not resumed. The remaining files continue through the existing byte-budgeted rolling staging window.
+
 - **2026-12-09:** Torrent uploads now follow the storage contract used by ordinary uploads: each part returns and persists only a durable Discord `channel_id/message_id` reference. The active torrent scheduler and the windowed torrent helper no longer unpack or retain temporary CDN attachment URLs; those URLs are resolved from Discord messages at read time.
 
 
