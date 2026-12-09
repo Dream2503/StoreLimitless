@@ -628,7 +628,7 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
         for item in child_items
         if isinstance(item, dict) and item.get("file_index") is not None
     }
-    if getattr(progress, "ingestion_type", "") in {"google_drive_folder", "http_directory", "youtube_playlist"} and child_items:
+    if getattr(progress, "ingestion_type", "") in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"} and child_items:
         items = [
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in child_items if isinstance(item, dict)
@@ -1185,7 +1185,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                         # Ingestion jobs publish authoritative file-level outcomes from the
                         # server. Preserve those successes/failures instead of overwriting them
                         # with a generic parent-level cancellation/error snapshot.
-                        if ingestion_type in {"google_drive_folder", "http_directory", "youtube_playlist"}:
+                        if ingestion_type in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}:
                             for item in items:
                                 if child_status == "cancelled" and item.get("status") not in {"completed", "error", "failed"}:
                                     item["status"] = "cancelled"
@@ -1221,7 +1221,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # Rebuild the tray items from MemoryManager on every batch poll so a frontend reload
                 # or hot-module replacement cannot strand the tray at its last browser PATCH.
                 child_items = getattr(child_progress, "torrent_items", []) or []
-                if ingestion_type in {"google_drive_folder", "http_directory", "youtube_playlist"}:
+                if ingestion_type in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}:
                     folder_items = [
                         {key: value for key, value in child_item.items() if not key.startswith("_")}
                         for child_item in child_items if isinstance(child_item, dict)
@@ -1240,7 +1240,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                     # This import creates real files under the folder tree, not a file for the URL itself.
                     if current_name and 0 <= current_index < len(items):
                         current_name = str(child_progress.name or current_name)
-                if child_items and str(metadata.get("kind") or "") == "link" and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist"}:
+                if child_items and str(metadata.get("kind") or "") == "link" and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}:
                     child_by_index = {
                         int(child_item["file_index"]): child_item
                         for child_item in child_items
@@ -1316,7 +1316,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
         if (
                 str(metadata.get("kind") or "") == "link"
-                and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist"}
+                and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}
                 and current_name
                 and 0 <= current_index < len(items)
         ):
@@ -1449,7 +1449,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             current_upload_eta = None
 
         queue_position = positions.get(current_job_id)
-        if ingestion_type in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_job_id:
+        if ingestion_type in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"} and current_job_id:
             items = [
                 dict(item, queue_position=positions.get(member_ticket_id(current_job_id, int(item["file_index"]))))
                 if item.get("file_index") is not None else item
