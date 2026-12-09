@@ -1582,9 +1582,9 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         raise RuntimeError("Could not apply selected torrent file priorities")
                     await sleep(.05)
 
-                # Start the one native handle before creating virtual folders.
-                # Oversized aggregate torrents download one selected file at a
-                # time so completed-file deletion bounds local staging usage.
+                # Start one native handle with multiple admitted files. The
+                # exclusive lease's byte budget, not a fixed file count, bounds
+                # local staging while completed files replenish the window.
                 handle.resume()
                 for peer in peer_hints:
                     try:
