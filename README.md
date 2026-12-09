@@ -436,16 +436,15 @@ The lifecycle transition contract is explicit:
 | `uploading` | `processing`, `completed`, `failed`, `cancelled` |
 | `completed`, `failed`, `cancelled`, `skipped` | No further transitions (terminal) |
 
-Sources may move between the downloading, processing, and uploading stages as appropriate.
-the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
+Sources may move between the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
 or transitioned to another state. Invalid transitions raise `ValueError`. Parent jobs aggregate child
 counts, byte progress, and outcomes; mixed successful and skipped/cancelled children produce
 `completed_with_skips`, while mixed successes and failures produce `completed_with_errors`.
 
-`await upload_manager.snapshot(username=None)` returns one in-memory snapshot with `active_tasks`,
-`waiting_tasks`, all non-expired task records, parent jobs, dynamic queue ranks, current reservation
+`await upload_manager.snapshot(username=None, user_id=None)` returns one in-memory snapshot with `active_tasks`,
+`waiting_tasks`, all registered task records, parent jobs, dynamic queue ranks, current reservation
 bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
-work), not an estimated wait duration. Pass an account username to scope the snapshot. This internal
+work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot. This internal
 snapshot API does not alter the existing `/auth/upload-batches` response; current tray clients keep
 their existing contract until a coordinated API/frontend migration.
 
