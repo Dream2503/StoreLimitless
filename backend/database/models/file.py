@@ -188,8 +188,7 @@ class File(StoreLimitlessModel):
             )
             # PostgreSQL already committed. Retry cache hydration on the next
             # metadata read instead of telling the caller to upload twice.
-            if mark_metadata_dirty:
-                MemoryManager.mark_metadata_dirty(self.username)
+            MemoryManager.mark_metadata_dirty(self.username)
 
     @classmethod
     async def get(
