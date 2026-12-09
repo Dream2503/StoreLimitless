@@ -32,8 +32,9 @@ from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
-                                  queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
-from core.ingestion.space_estimate import estimate_link_space
+                                  queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged,
+                                  reservation_bytes, usable_disk_capacity)
+from core.ingestion.space_estimate import estimate_link_space, estimate_torrent_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
@@ -424,8 +425,26 @@ async def upload_link(
                     return
                 if selected_http_files is not None:
                     raise ValueError("The selected HTTP directory is no longer available")
-            size = await estimate_link_space(link, user.username, selected_torrent_files,
-                                             selected_http_files, selected_playlist_videos)
+            exclusive_torrent = False
+            if is_magnet:
+                torrent_space = await estimate_torrent_space(link, selected_torrent_files)
+                size = int(torrent_space["required_bytes"])
+                per_file_peak = int(torrent_space["per_file_peak_bytes"])
+                usable_capacity = int(torrent_space["usable_capacity_bytes"])
+                if reservation_bytes(per_file_peak) > usable_capacity:
+                    raise OSError(
+                        "The selected torrent contains an individual file larger than this server's "
+                        f"usable staging capacity ({usable_capacity} bytes). Deselect that file or use a larger backend."
+                    )
+                exclusive_torrent = bool(torrent_space["exclusive"])
+                if exclusive_torrent:
+                    # Reserve only the largest selected file's peak footprint.
+                    # The torrent worker downloads, uploads and deletes files
+                    # sequentially while holding an exclusive queue lease.
+                    size = per_file_peak
+            else:
+                size = await estimate_link_space(link, user.username, selected_torrent_files,
+                                                 selected_http_files, selected_playlist_videos)
             latest = await get_upload_job_metadata(job_id)
             if not latest or latest.get("cancelled") or latest.get("failed"):
                 return
@@ -433,12 +452,19 @@ async def upload_link(
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
                     return
-                message = "Waiting for disk space" if size is not None else "Waiting for disk space (source size unknown)"
-                await MemoryManager.set(job_id, Progress(file.name, message, size or 0))
+                message = (
+                    "Waiting for exclusive torrent slot"
+                    if exclusive_torrent else
+                    "Waiting for disk space" if size is not None else
+                    "Waiting for disk space (source size unknown)"
+                )
+                display_total = int(torrent_space["required_bytes"]) if is_magnet else (size or 0)
+                await MemoryManager.set(job_id, Progress(file.name, message, display_total))
                 ticket = await enqueue_ingestion_upload(
                     file.name, user.username, size=size, ticket_id=job_id,
                     shared_unknown=not is_magnet and not is_youtube
                     and (parsed_link.hostname or "").lower().removeprefix("www.") != "drive.google.com",
+                    exclusive=exclusive_torrent,
                 )
                 try:
                     async with ingestion_upload_slot(ticket):
