@@ -742,16 +742,19 @@ class UploadManager:
                                 peak_staging_requirement: int | None = None,
                                 root: Path | None = None,
                                 shared_unknown: bool = False,
-                                exclusive: bool = False) -> FileTask:
+                                exclusive: bool = False,
+                                unknown_size: bool = False) -> FileTask:
         """Queue or re-queue a file task after its source size is known or corrected."""
         task = self._require_task(task_id)
         if task_id in self._task_tickets:
             raise RuntimeError("File task already has a disk admission ticket")
         if task.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
             raise RuntimeError(f"Cannot enqueue file task in state {task.status.value}")
-        estimated = task.estimated_size if estimated_size is None else max(0, int(estimated_size))
-        peak = peak_staging_requirement
-        if peak is None:
+        estimated = None if unknown_size else (
+            task.estimated_size if estimated_size is None else max(0, int(estimated_size))
+        )
+        peak = None if unknown_size else peak_staging_requirement
+        if peak is None and not unknown_size:
             peak = estimated
         peak = None if peak is None else max(0, int(peak))
         ticket = await enqueue_ingestion_upload(
@@ -770,7 +773,7 @@ class UploadManager:
         self._refresh_parent(task.parent_source_job_id)
         return task
 
-    async def retry_file_task(self, task_id: str, *, estimated_size: int,
+    async def retry_file_task(self, task_id: str, *, estimated_size: int | None,
                               peak_staging_requirement: int | None = None,
                               root: Path | None = None,
                               shared_unknown: bool = False) -> FileTask:
@@ -781,7 +784,8 @@ class UploadManager:
         return await self.enqueue_file_task(
             task_id, estimated_size=estimated_size,
             peak_staging_requirement=peak_staging_requirement,
-            root=root, shared_unknown=shared_unknown,
+            root=root, shared_unknown=shared_unknown or estimated_size is None,
+            unknown_size=estimated_size is None,
         )
 
     def get_file_task(self, task_id: str) -> FileTask | None:
