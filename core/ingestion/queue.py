@@ -840,6 +840,10 @@ class UploadManager:
     def get_parent_job(self, job_id: str) -> ParentSourceJob | None:
         return self._parent_jobs.get(job_id)
 
+    def has_file_task_ticket(self, task_id: str) -> bool:
+        """Return whether a canonical task currently owns a queued/admitted ticket."""
+        return task_id in self._task_tickets
+
     def transition_task(self, task_id: str, status: FileTaskStatus | str, *,
                         error: str = "", error_type: str = "",
                         message: str = "") -> FileTask:
