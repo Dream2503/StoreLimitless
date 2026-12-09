@@ -111,7 +111,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 for piece in pieces:
                     start = piece * piece_length
                     end = min(start + piece_length, len(all_payload))
-                    handle.add_piece(piece, all_payload[start:end])
+                    handle.add_piece(piece, all_payload[start:end], lt.torrent_handle.overwrite_existing)
 
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
