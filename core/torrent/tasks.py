@@ -161,7 +161,18 @@ async def download_torrent_tasks(
         try:
             await asyncio.shield(cleanup_task)
         except CancelledError:
-            await cleanup_task
+            # Repeated cancellation must not release a disk lease while native
+            # handles or staging files are still being drained.
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except CancelledError:
+                    continue
+            if cleanup_task.cancelled():
+                raise RuntimeError("Torrent cleanup was unexpectedly cancelled")
+            cleanup_error = cleanup_task.exception()
+            if cleanup_error is not None:
+                raise cleanup_error
             raise
 
     async def flush_handle(session, handle) -> None:
@@ -210,7 +221,6 @@ async def download_torrent_tasks(
             chunk_size: int,
             file_paths: dict[int, tuple[str, ...]],
             directories: dict[str, Directory],
-            parent_root: Path,
             session,
             native_lock: asyncio.Lock,
     ) -> None:
@@ -511,7 +521,7 @@ async def download_torrent_tasks(
             items.append(item)
             trackers[index] = (TransferRateTracker(), TransferRateTracker())
             peak = size + 2 * piece_length
-            task = await register_group_file_task(
+            await register_group_file_task(
                 parent_id,
                 item,
                 username=file.username,
@@ -576,7 +586,6 @@ async def download_torrent_tasks(
                         chunk_size=chunk_size,
                         file_paths=file_paths,
                         directories=directories,
-                        parent_root=parent_root,
                         session=session,
                         native_lock=native_lock,
                     ),
