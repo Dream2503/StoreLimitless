@@ -342,10 +342,11 @@ async def _capacity(active: list[tuple[str, dict]]) -> tuple[int, int]:
 
 async def available_disk_capacity() -> int:
     """Return currently unreserved staging capacity after sampling real free space."""
-    active = [(tid, {"root": str(lease.root), "budget": lease.budget})
-              for tid, lease in _active_leases.items()]
-    available, _ = await _capacity(active)
-    return available
+    async with _admission:
+        active = [(tid, {"root": str(lease.root), "budget": lease.budget})
+                  for tid, lease in _active_leases.items()]
+        available, _ = await _capacity(active)
+        return available
 
 
 @asynccontextmanager
