@@ -595,6 +595,8 @@ async def upload_link(
                             await run_import(
                                 http_checked=http_checked,
                                 verify_reserved_size=True,
+                                queue_slot_held=True,
+                                staging_directory=TRANSFER_PATH / "reserved-imports" / job_id,
                             )
                             latest = await get_upload_job_metadata(job_id)
                             try:
