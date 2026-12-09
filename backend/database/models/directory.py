@@ -3,6 +3,7 @@ Directory model and persistence operations. A directory is represented by a path
 cached in MemoryManager.
 """
 
+from asyncio import to_thread
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
