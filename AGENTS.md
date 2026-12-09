@@ -317,6 +317,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-09:** Torrent imports now release each selected file's local staging copy immediately after every chunk upload is acknowledged and the corresponding database record is saved. The scheduler sets that file's libtorrent priority to zero, verifies the priority change, removes the staged file, and prunes empty parent directories. Cleanup failures are logged without invalidating the already-saved remote file; final torrent teardown still removes the complete staging directory.
+
 - **2026-12-09:** Torrent uploads now follow the storage contract used by ordinary uploads: each part returns and persists only a durable Discord `channel_id/message_id` reference. The active torrent scheduler and the windowed torrent helper no longer unpack or retain temporary CDN attachment URLs; those URLs are resolved from Discord messages at read time.
 
 
