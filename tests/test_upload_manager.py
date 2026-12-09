@@ -117,6 +117,31 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             available = await queue.upload_manager.capacity()
             self.assertLess(available, queue.usable_disk_capacity())
 
+    async def test_account_cannot_occupy_more_than_two_active_leases(self):
+        tickets = [
+            await queue.upload_manager.register_task(f"member-{index}", "alice", size=32 * queue._MIB)
+            for index in range(3)
+        ]
+        release = asyncio.Event()
+        entered = [asyncio.Event() for _ in tickets]
+
+        async def hold(ticket, signal):
+            async with queue.upload_manager.admit(ticket):
+                signal.set()
+                await release.wait()
+
+        workers = [asyncio.create_task(hold(ticket, entered[index]))
+                   for index, ticket in enumerate(tickets)]
+        try:
+            await asyncio.wait_for(asyncio.gather(entered[0].wait(), entered[1].wait()), timeout=2)
+            await asyncio.sleep(0.1)
+            self.assertFalse(entered[2].is_set())
+            self.assertGreater((await queue.upload_manager.queue_positions())[tickets[2].ticket_id], 0)
+        finally:
+            release.set()
+            await asyncio.gather(*workers)
+        self.assertTrue(entered[2].is_set())
+
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
         first = await queue.upload_manager.register_task("large", "alice", size=480 * queue._MIB)
