@@ -678,8 +678,8 @@ async def upload_link(
                 if managed_task and managed_task.status not in {
                     FileTaskStatus.CANCELLED, FileTaskStatus.COMPLETED, FileTaskStatus.FAILED,
                 }:
-                    managed_task.transition(
-                        FileTaskStatus.FAILED, error=failure_message,
+                    await upload_manager.fail_file_task(
+                        job_id, error=failure_message,
                         error_type=type(error).__name__, message=failure_message,
                     )
         finally:
