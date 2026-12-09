@@ -129,7 +129,7 @@ async def cancel_group_file_tasks(
     parent = upload_manager.get_parent_job(group_id)
     if parent is None:
         return
-    preserve = preserve_task_ids or set()
+    preserve = preserve_task_ids if preserve_task_ids is not None else set()
     for task_id in list(parent.task_ids):
         if task_id in preserve:
             continue
@@ -142,6 +142,15 @@ async def cancel_group_file_tasks(
         if result == "unavailable" and member is not None and member.item.get("_finalizing"):
             # Database save/finalization is already underway. Let it finish rather
             # than turning a durable completed file into a cancelled task.
+            if member.task is not None:
+                await drain_task(member.task)
+            if task.status == FileTaskStatus.COMPLETED:
+                preserve.add(task_id)
+            continue
+        if result == "completed" and member is not None and member.task is not None:
+            await drain_task(member.task)
+            if task.status == FileTaskStatus.COMPLETED:
+                preserve.add(task_id)
             continue
         if result not in _TERMINAL:
             await upload_manager.cancel_file_task(task_id, message=message)
@@ -149,8 +158,14 @@ async def cancel_group_file_tasks(
 
 async def drain_group_members(tasks: list[Task]) -> None:
     for task in tasks:
-        if not task.done() and not getattr(task, "cancelling", lambda: 0)():
-            task.cancel()
+        if task.done() or getattr(task, "cancelling", lambda: 0)():
+            continue
+        member = next((entry for entry in _members.values() if entry.task is task), None)
+        if member is not None and member.item.get("_finalizing"):
+            # A database save already in progress is not cancellable. Keep the
+            # manager lease until it commits and the worker performs staging cleanup.
+            continue
+        task.cancel()
     for task in tasks:
         await drain_task(task)
 
