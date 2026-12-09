@@ -242,7 +242,7 @@ async def group_file_slot(
             peak_staging_requirement=peak_staging_requirement if peak_staging_requirement is not None else size,
             root=root, shared_unknown=shared_unknown, unknown_size=size is None,
         )
-    elif task.status == FileTaskStatus.WAITING_FOR_DISK_CAPACITY and task_id not in upload_manager._task_tickets:
+    elif task.status == FileTaskStatus.WAITING_FOR_DISK_CAPACITY and not upload_manager.has_file_task_ticket(task_id):
         await upload_manager.enqueue_file_task(
             task_id, estimated_size=size,
             peak_staging_requirement=peak_staging_requirement if peak_staging_requirement is not None else size,
@@ -278,8 +278,7 @@ async def group_file_slot(
         raise
     except CancelledError:
         if task.status not in TERMINAL_TASK_STATUSES:
-            task.transition(FileTaskStatus.CANCELLED, message="Cancelled")
-            upload_manager._refresh_parent(group_id)
+            upload_manager.transition_task(task_id, FileTaskStatus.CANCELLED, message="Cancelled")
         item.update(status="cancelled", message="Cancelled")
         raise
     except Exception as error:
