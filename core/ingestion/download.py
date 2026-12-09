@@ -39,6 +39,7 @@ from core.ingestion.queue import (
     enqueue_ingestion_upload,
     ingestion_upload_slot,
     staging_root, stop_staging, run_staging_thread, drain_task, require_staging_size,
+    guard_reserved_space,
 )
 
 
@@ -123,6 +124,10 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
             raise OSError("YouTube download produced no file")
 
         output: Path = max(files, key=lambda path: path.stat().st_size)
+        # yt-dlp/FFmpeg writes natively rather than through GuardedWriter. The
+        # download hooks reserve the stream/merge peak; verify the complete
+        # generated workspace still fits before beginning the Discord upload.
+        guard_reserved_space()
         update_progress_name(file, output.name, progress_state)
         file.size = output.stat().st_size
         file.type = get_file_mime_type(file.name)
