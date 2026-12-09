@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {useLocation, useNavigate} from "react-router-dom";
 import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
@@ -352,6 +352,69 @@ function selectionFileName(source, file) {
     return path;
 }
 
+/**
+ * Convert a flat preview into a navigable directory tree while keeping the
+ * original source indexes as the selection identities sent to the backend.
+ */
+function buildSelectionTree(source) {
+    const root = {
+        name: String(source.name || "Files"),
+        path: "",
+        folders: [],
+        files: [],
+        fileIndexes: [],
+        size: 0,
+    };
+    const nodes = new Map([["", root]]);
+
+    for (const file of source.files || []) {
+        const fileIndex = Number(file.index);
+        const relativePath = selectionFileName(source, file);
+        const parts = normalizePath(relativePath).split("/").filter(Boolean);
+        if (!parts.length) continue;
+
+        let parent = root;
+        const indexes = [root];
+        let path = "";
+        for (const folderName of parts.slice(0, -1)) {
+            path = path ? `${path}/${folderName}` : folderName;
+            let folder = nodes.get(path);
+            if (!folder) {
+                folder = {
+                    name: folderName,
+                    path,
+                    folders: [],
+                    files: [],
+                    fileIndexes: [],
+                    size: 0,
+                };
+                nodes.set(path, folder);
+                parent.folders.push(folder);
+            }
+            parent = folder;
+            indexes.push(folder);
+        }
+
+        parent.files.push(file);
+        for (const node of indexes) {
+            node.fileIndexes.push(fileIndex);
+            node.size += Math.max(0, Number(file.size) || 0);
+        }
+    }
+
+    const sortNode = (node) => {
+        node.folders.sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+        node.files.sort((a, b) => {
+            const aName = String(a.name || selectionFileName(source, a));
+            const bName = String(b.name || selectionFileName(source, b));
+            return aName.localeCompare(bName, undefined, {sensitivity: "base"});
+        });
+        for (const folder of node.folders) sortNode(folder);
+    };
+    sortNode(root);
+    return {root, nodes};
+}
+
 async function runTorrentImport(job, selection, onStarted) {
     const token = getToken();
     if (!token) throw new Error("Your session has expired.");
@@ -450,19 +513,39 @@ async function runTorrentImport(job, selection, onStarted) {
 function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, onToggle, onSetAll, onClose, onNext, onStart}) {
     const dialogRef = useRef(null);
     const startRef = useRef(null);
+    const [currentPath, setCurrentPath] = useState("");
 
     const torrents = job.torrentFiles;
     const torrent = torrents[torrentIndex];
     const key = getTorrentKey(torrent, torrentIndex);
     const selected = new Set(selection[key] || []);
     const isLast = torrentIndex >= torrents.length - 1;
-    const selectedSize = torrent.files.reduce((sum, file) => selected.has(Number(file.index)) ? sum + num(file.size) : sum, 0);
+    const isPlaylist = torrent.sourceType === "youtube-playlist";
+    const isTreeSource = !isPlaylist;
+    const selectionTree = useMemo(
+        () => buildSelectionTree(torrent),
+        [torrent],
+    );
+    const currentNode = selectionTree.nodes.get(currentPath) || selectionTree.root;
+    const selectedSize = torrent.files.reduce(
+        (sum, file) => selected.has(Number(file.index)) ? sum + num(file.size) : sum,
+        0,
+    );
     const nothingSelected = torrents.every((t, i) => !(selection[getTorrentKey(t, i)] || []).length);
     const allSelected = selected.size === torrent.files.length;
     const hasUnknownSize = torrent.files.some(file => selected.has(Number(file.index)) && file.size_known === false);
+    const breadcrumbs = currentPath.split("/").filter(Boolean).map((part, index, parts) => ({
+        name: part,
+        path: parts.slice(0, index + 1).join("/"),
+    }));
+    const sourceLabel = torrent.sourceType === "http-directory"
+        ? "HTTP directory"
+        : torrent.sourceType === "google-drive-folder"
+            ? "Google Drive folder"
+            : isPlaylist ? "YouTube playlist" : "Torrent";
 
-    // Move focus to the first file whenever a new torrent is shown.
     useEffect(() => {
+        setCurrentPath("");
         const firstRow = dialogRef.current?.querySelector(ROW_SELECTOR);
         (firstRow || dialogRef.current)?.focus();
     }, [torrentIndex]);
@@ -478,6 +561,9 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
             return;
         }
         if (event.key === "Enter") {
+            // Let focused file/folder controls activate naturally. Enter on the
+            // dialog itself remains the quick action for starting the import.
+            if (event.target instanceof HTMLElement && event.target.matches(ROW_SELECTOR)) return;
             stop();
             if (!starting) startRef.current?.click();
             return;
@@ -499,16 +585,119 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
         }
     }
 
+    const selectionState = (indexes) => {
+        const count = indexes.reduce((total, index) => total + (selected.has(Number(index)) ? 1 : 0), 0);
+        return {
+            count,
+            checked: indexes.length > 0 && count === indexes.length,
+            mixed: count > 0 && count < indexes.length,
+        };
+    };
+
+    const toggleIndexes = (indexes, checked) => {
+        const next = new Set(selected);
+        for (const index of indexes) {
+            if (checked) next.add(Number(index));
+            else next.delete(Number(index));
+        }
+        onSetAll(key, [...next]);
+    };
+
+    const folderLabel = (folder) => {
+        const state = selectionState(folder.fileIndexes);
+        return (
+            <div key={folder.path} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2.5 transition-colors hover:bg-[#19231c]">
+                <button
+                    type="button"
+                    data-torrent-file-row="true"
+                    role="checkbox"
+                    aria-checked={state.mixed ? "mixed" : state.checked}
+                    aria-label={`${state.checked ? "Deselect" : "Select"} folder ${folder.name}`}
+                    tabIndex={0}
+                    onClick={() => toggleIndexes(folder.fileIndexes, !state.checked)}
+                    className="flex h-8 w-8 items-center justify-center rounded-md text-[#9bbba7] hover:bg-white/5 focus:outline focus:outline-1 focus:outline-[#3ecf8e]/60"
+                >
+                    <Icon
+                        name={state.mixed ? "indeterminate_check_box" : state.checked ? "check_box" : "check_box_outline_blank"}
+                        className={`text-[19px] ${state.checked || state.mixed ? TEXT.success : "text-[#5f7567]"}`}
+                        style={state.checked ? {fontVariationSettings: "'FILL' 1"} : undefined}
+                    />
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setCurrentPath(folder.path)}
+                    className="flex min-w-0 items-center gap-3 rounded-md py-1 text-left focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]/60"
+                    aria-label={`Open folder ${folder.name}`}
+                >
+                    <Icon name="folder" className="text-[20px] text-[#e4bd67]"/>
+                    <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-[#e5eee8]">{folder.name}</span>
+                        <span className="mt-0.5 block text-[11px] text-[#789083]">
+                            {folder.fileIndexes.length} file{folder.fileIndexes.length === 1 ? "" : "s"}
+                        </span>
+                    </span>
+                    <Icon name="chevron_right" className="text-[18px] text-[#668071]"/>
+                </button>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{formatFileSize(folder.size)}</span>
+            </div>
+        );
+    };
+
+    const fileRow = (file) => {
+        const fileIndex = Number(file.index);
+        const checked = selected.has(fileIndex);
+        const label = String(file.name || getFileName(file) || selectionFileName(torrent, file));
+        const sizeLabel = isPlaylist
+            ? (Number(file.duration) > 0
+                ? `${Math.floor(Number(file.duration) / 60)}:${String(Math.floor(Number(file.duration) % 60)).padStart(2, "0")}`
+                : "Duration unknown")
+            : file.size_known === false ? "Size unknown" : formatFileSize(Number(file.size) || 0);
+        return (
+            <button
+                key={fileIndex}
+                type="button"
+                data-torrent-file-row="true"
+                role="checkbox"
+                aria-checked={checked}
+                aria-label={`${checked ? "Deselect" : "Select"} ${label}`}
+                tabIndex={0}
+                onClick={() => onToggle(key, fileIndex)}
+                className={`grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#19231c] focus:outline focus:outline-1 focus:-outline-offset-2 focus:outline-[#3ecf8e]/60 ${checked ? "bg-[#3ecf8e]/[0.04]" : ""}`}
+            >
+                <Icon
+                    name={checked ? "check_box" : "check_box_outline_blank"}
+                    className={`text-[19px] ${checked ? TEXT.success : "text-[#5f7567]"}`}
+                    style={checked ? {fontVariationSettings: "'FILL' 1"} : undefined}
+                />
+                <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon name="draft" className="text-[18px] text-[#829889]"/>
+                    <span className={`min-w-0 flex-1 break-words text-sm ${checked ? "text-[#f3f7f4]" : "text-[#b9c7be]"}`} title={label}>
+                        {label}
+                    </span>
+                </span>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{sizeLabel}</span>
+            </button>
+        );
+    };
+
+    const currentEntries = isTreeSource
+        ? [...currentNode.folders.map((folder) => ({type: "folder", value: folder})),
+            ...currentNode.files.map((file) => ({type: "file", value: file}))]
+        : torrent.files.map((file) => ({type: "file", value: file}));
+
     return <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
         <section ref={dialogRef} tabIndex={-1} onKeyDown={handleKeyDown} role="dialog" aria-modal="true" aria-labelledby="torrent-selection-title"
                  className="flex max-h-[min(88dvh,54rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#303b34] bg-[#111713] shadow-2xl shadow-black/50 outline-none">
             <header className="flex items-start justify-between gap-3 border-b border-[#29362e] px-5 py-4">
                 <div className="min-w-0">
-                    {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">{torrent.sourceType === "http-directory" ? "Directory" : "Torrent"} {torrentIndex + 1} of {torrents.length}</p>}
+                    {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">{sourceLabel} {torrentIndex + 1} of {torrents.length}</p>}
                     <h2 id="torrent-selection-title" className="mt-1 truncate text-base font-medium text-[#e8f0eb]"
                         title={torrent.name}>{torrent.name}</h2>
                     <p className="mt-1 text-xs text-[#8ca296]">
-                        {torrent.sourceType === "youtube-playlist" ? "Choose videos to upload into a folder named after the playlist" : "Choose which files to download"}{torrents.length > 1 ? ". The next source opens when you continue." : "."}
+                        {isTreeSource
+                            ? "Browse folders, select an entire folder, or choose individual files."
+                            : "Choose which videos to import."}
+                        {torrents.length > 1 ? " The next source opens when you continue." : ""}
                     </p>
                 </div>
                 <button type="button" disabled={starting} onClick={onClose} aria-label="Close file selection"
@@ -517,38 +706,53 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                 </button>
             </header>
 
-            <div className="flex items-center justify-between gap-3 border-b border-[#29362e] bg-[#151d18] px-5 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#29362e] bg-[#151d18] px-5 py-2 text-xs">
                 <span className="tabular-nums text-[#8ca296]">
-                    {selected.size} of {torrent.files.length} selected{selected.size && torrent.sourceType !== "youtube-playlist" ? `, ${hasUnknownSize ? "size unknown" : formatFileSize(selectedSize)}` : ""}
+                    {selected.size} of {torrent.files.length} selected
+                    {selected.size && !isPlaylist
+                        ? `, ${hasUnknownSize ? "some sizes unknown" : formatFileSize(selectedSize)}`
+                        : ""}
                 </span>
-                <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((f) => Number(f.index)))}
+                <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((file) => Number(file.index)))}
                         className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
                     {allSelected ? "Clear all" : "Select all"}
                 </button>
             </div>
 
+            {isTreeSource && <nav aria-label="Folder path" className="flex flex-wrap items-center gap-1 border-b border-[#29362e] bg-[#111913] px-4 py-2 text-xs">
+                <button type="button" onClick={() => setCurrentPath("")}
+                        className={`rounded px-2 py-1 ${currentPath ? "text-[#9bbba7] hover:bg-white/5" : "font-medium text-[#e7f2eb]"}`}>
+                    {torrent.name || "Root"}
+                </button>
+                {breadcrumbs.map((crumb) => (
+                    <span key={crumb.path} className="inline-flex min-w-0 items-center gap-1">
+                        <Icon name="chevron_right" className="text-[15px] text-[#5e7567]"/>
+                        <button type="button" onClick={() => setCurrentPath(crumb.path)}
+                                className={`max-w-[180px] truncate rounded px-2 py-1 hover:bg-white/5 ${crumb.path === currentPath ? "font-medium text-[#e7f2eb]" : "text-[#9bbba7]"}`}
+                                title={crumb.name}>
+                            {crumb.name}
+                        </button>
+                    </span>
+                ))}
+            </nav>}
+
             <div className="upload-tray-scrollbar min-h-0 flex-1 divide-y divide-[#222d26] overflow-y-auto">
-                {torrent.files.map((file) => {
-                    const checked = selected.has(Number(file.index));
-                    const name = selectionFileName(torrent, file);
-                    return <div key={`${torrent.link}-${file.index}`} data-torrent-file-row="true" role="checkbox" aria-checked={checked} tabIndex={0}
-                                onClick={() => onToggle(key, file.index)}
-                                className={`group grid cursor-pointer select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-5 py-2.5 transition-colors motion-reduce:transition-none hover:bg-[#19231c] focus:outline focus:outline-1 focus:-outline-offset-2 focus:outline-[#3ecf8e]/60 ${checked ? "bg-[#3ecf8e]/[0.04]" : ""}`}>
-                        <span className="flex min-w-0 items-center gap-3">
-                            <Icon name={checked ? "check_box" : "check_box_outline_blank"}
-                                  className={`text-[19px] ${checked ? TEXT.success : "text-[#5f7567] group-hover:text-[#9bbba7]"}`}
-                                  style={checked ? {fontVariationSettings: "'FILL' 1"} : undefined}/>
-                            <span className={`min-w-0 flex-1 break-words text-sm ${checked ? "text-[#f3f7f4]" : "text-[#b9c7be]"}`}
-                                  title={name}>{name}</span>
-                        </span>
-                        <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{torrent.sourceType === "youtube-playlist" ? (Number(file.duration) > 0 ? `${Math.floor(Number(file.duration) / 60)}:${String(Math.floor(Number(file.duration) % 60)).padStart(2, "0")}` : "Size unknown") : file.size_known === false ? "Size unknown" : formatFileSize(Number(file.size) || 0)}</span>
-                    </div>;
-                })}
+                {currentEntries.length === 0 && (
+                    <p className="px-5 py-10 text-center text-sm text-[#789083]">
+                        {isTreeSource ? "This folder is empty." : "No selectable files."}
+                    </p>
+                )}
+                {currentEntries.map((entry) => entry.type === "folder"
+                    ? folderLabel(entry.value)
+                    : fileRow(entry.value))}
             </div>
 
             {error && <p role="alert" className="border-t border-[#29362e] px-5 py-3 text-xs text-[#ff7278]">{error}</p>}
 
             <footer className="flex items-center justify-between gap-3 border-t border-[#29362e] px-5 py-3.5">
+                <div className="text-[11px] text-[#718477]">
+                    {isTreeSource && currentPath ? `${currentNode.fileIndexes.length} files in this folder` : ""}
+                </div>
                 <div className="ml-auto flex items-center gap-2">
                     <button type="button" disabled={starting} onClick={onClose}
                             className="rounded-md border border-[#713b3d] bg-[#3a1c20] px-3.5 py-2 text-xs font-medium text-[#ff9298] transition-colors hover:border-[#a94a50] hover:bg-[#512329] disabled:cursor-not-allowed disabled:opacity-50">
@@ -556,7 +760,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                     </button>
                     <button ref={startRef} type="button" disabled={starting || (isLast && nothingSelected)} onClick={isLast ? onStart : onNext}
                             className="rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50">
-                        {starting ? "Starting…" : isLast ? "Start download" : "Next source"}
+                        {starting ? "Starting…" : isLast ? "Start import" : "Next source"}
                     </button>
                 </div>
             </footer>
@@ -564,6 +768,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
     </div>;
 }
 
+/* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 /*  One tray row per upload batch                                             */
 
