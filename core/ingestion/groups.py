@@ -138,6 +138,11 @@ async def cancel_group_file_tasks(
             continue
         file_index = int(task.metadata.get("file_index", 0))
         result = request_group_cancel(group_id, file_index)
+        member = _members.get((group_id, file_index))
+        if result == "unavailable" and member is not None and member.item.get("_finalizing"):
+            # Database save/finalization is already underway. Let it finish rather
+            # than turning a durable completed file into a cancelled task.
+            continue
         if result not in _TERMINAL:
             await upload_manager.cancel_file_task(task_id, message=message)
 
