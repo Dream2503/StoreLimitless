@@ -263,9 +263,25 @@ async def upload_file(
             )
         elif managed_task.status in {FileTaskStatus.FAILED, FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED, FileTaskStatus.COMPLETED}:
             raise HTTPException(status_code=409, detail="This browser file task is already terminal")
-        elif managed_task.estimated_size is not None and managed_task.estimated_size != file_size:
-            raise HTTPException(status_code=409, detail="File size changed after the batch was registered")
+        elif managed_task.status == FileTaskStatus.WAITING_FOR_DISK_CAPACITY and managed_task.estimated_size != file_size:
+            await upload_manager.resize_waiting_file_task(
+                job_id, estimated_size=file_size,
+                peak_staging_requirement=file_size, root=file_path.parent,
+            )
+        elif managed_task.status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
+            FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
+        }:
+            raise HTTPException(status_code=409, detail="This browser file task is already running")
     except Exception as error:
+        managed_task = upload_manager.get_file_task(job_id)
+        if managed_task and managed_task.status in {
+            FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+        }:
+            await upload_manager.fail_file_task(
+                job_id, error=str(error), error_type=type(error).__name__,
+                message="Browser upload could not be admitted",
+            )
         await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         await cleanup_upload_artifacts(job_id)
         return JSONResponse({"job_id": job_id})
