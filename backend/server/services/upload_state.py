@@ -21,7 +21,8 @@ from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.transfers.progress import Progress, sample_transfer_rate
-from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task
+from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task, upload_manager
+from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.groups import member_ticket_id
 
 BACKGROUND_UPLOAD_TASKS: set[Task[None]] = set()
@@ -740,6 +741,10 @@ async def cancel_upload_job_state(job_id: str, username: str) -> str:
         if status == "cancelled":
             # Recover if an earlier request was interrupted after persisting
             # cancellation but before signalling its local worker.
+            try:
+                await upload_manager.cancel_file_task(job_id)
+            except KeyError:
+                pass
             cancel_upload_task(job_id)
             return "cancelled"
         if metadata.get("finalizing") or status in {"completed", "error"}:
@@ -755,8 +760,12 @@ async def cancel_upload_job_state(job_id: str, username: str) -> str:
         current.download_eta = None
         current.upload_eta = None
         await MemoryManager.set(job_id, current)
-        # Signal cancellation before releasing the finalize lock, but do not
-        # await worker shutdown under the enclosing batch-operation lock.
+        # Signal both the canonical file task and its tracked worker. An active
+        # lease remains reserved until the writer drains and the admission context exits.
+        try:
+            await upload_manager.cancel_file_task(job_id)
+        except KeyError:
+            pass
         task_was_running = cancel_upload_task(job_id)
 
     if not task_was_running and metadata.get("kind") == "file":
@@ -1527,6 +1536,12 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                 raise CancelledError
             return bool(latest_metadata and latest_metadata.get("paused"))
 
+        managed_task = upload_manager.get_file_task(job_id)
+        if managed_task is not None and managed_task.status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING,
+        }:
+            managed_task.transition(FileTaskStatus.UPLOADING, message="Uploading to storage")
+
         async with aclosing(file_upload(
                 file,
                 file_path,
@@ -1549,6 +1564,12 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
                     progress.download_speed = 0
 
                 await MemoryManager.retry_transient(MemoryManager.set, job_id, progress)
+                if managed_task is not None:
+                    upload_manager.update_task_progress(
+                        job_id, max(0, int(progress.transfer or 0)),
+                        max(0, int(progress.total or download_total or 0)),
+                        str(progress.message or "Uploading to storage"),
+                    )
 
         if producer_task.done() and not producer_task.cancelled():
             producer_error: BaseException | None = producer_task.exception()
