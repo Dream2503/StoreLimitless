@@ -1526,6 +1526,10 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     trackers[index] = (TransferRateTracker(), TransferRateTracker())
                     results[index] = {}
                 by_index = {int(item["file_index"]): item for item in items}
+                sequential_upload = is_exclusive_ingestion()
+                window_active: set[int] = set()
+                window_reservations: dict[int, int] = {}
+                window_waiting: list[int] = []
                 progress.name = torrent_name
                 progress.total = sum(int(item["size"]) for item in items)
                 progress.download_total = progress.total
@@ -1547,11 +1551,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     if value is not None:
                         params.flags &= ~value
                 params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
-                sequential_upload = is_exclusive_ingestion()
                 window_budget = disk_lease_budget() if sequential_upload else 0
-                window_active: set[int] = set()
-                window_reservations: dict[int, int] = {}
-                window_waiting: list[int] = []
                 if sequential_upload:
                     for index in selected:
                         required = reservation_bytes(int(files.file_size(index)) + 2 * piece_length)
@@ -1568,6 +1568,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     for index in range(count)
                 ]
                 params.file_priorities = priorities
+                refresh()
                 handle = session.add_torrent(params)
                 handle.prioritize_files(priorities)
                 deadline = monotonic() + 15
