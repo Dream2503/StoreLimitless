@@ -643,8 +643,11 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
         if metadata.get("username") != user.username:
             raise HTTPException(status_code=404, detail="Upload task not found")
 
-        if metadata.get("status") in {"completed", "error"}:
-            return JSONResponse({"batch_id": batch_id, "status": str(metadata.get("status"))})
+        if metadata.get("status") == "completed":
+            return JSONResponse({"batch_id": batch_id, "status": "completed"})
+        if metadata.get("status") == "error":
+            await _cancel_manager_batch_tasks(batch_id)
+            return JSONResponse({"batch_id": batch_id, "status": "error"})
 
         try:
             metadata = await update_upload_batch(
@@ -1038,6 +1041,9 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
 
     if metadata.get("username") != username:
         raise HTTPException(status_code=404, detail="Upload task not found")
+
+    if metadata.get("status") == "error":
+        await _cancel_manager_batch_tasks(batch_id)
 
     child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
 
