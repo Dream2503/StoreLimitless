@@ -1543,6 +1543,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         expected_parts=expected_existing_parts,
                     )
                     if is_complete:
+                        assert existing is not None
                         completed_existing.add(index)
                         write_log(
                             "INFO", storage, "TORRENT", file.username,
