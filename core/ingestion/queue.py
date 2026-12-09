@@ -303,8 +303,15 @@ def guarded_write(destination, data: bytes):
         return destination.write(data)
     with lease.guard:
         guard_disk_space(len(data))
-        if _allocated(lease.root, logical=True) + len(data) > lease.budget:
-            raise OSError(f"Source exceeded its reserved disk capacity (required={_allocated(lease.root, logical=True) + len(data)} bytes, reserved={lease.budget} bytes)")
+        required = _allocated(lease.root, logical=True) + len(data)
+        if required > lease.budget:
+            # Guarded native/file-like writers can discover a larger source while
+            # streaming. Wait for global capacity before allowing this write.
+            grow_staging_reservation_sync(required)
+        if required > lease.budget:
+            raise OSError(
+                f"Source exceeded its reserved disk capacity (required={required} bytes, reserved={lease.budget} bytes)"
+            )
         return destination.write(data)
 
 
