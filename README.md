@@ -508,9 +508,10 @@ change, and the completed workspace is checked against the reservation before Di
 Unknown-size imports use guarded shared-unknown admission and grow before guarded writes or subsequent
 media work. The staging directory is unique to each video and is removed before its task completes.
 
-Existing upload-batch payloads and per-file progress rows remain the UI projection. Group cancellation
-cancels the corresponding child worker and its manager task; an active reservation remains held until
-the download/processing thread drains and its temporary files are cleaned. Torrent ingestion remains
+Existing upload-batch payloads and per-file progress rows remain the UI projection. Individual
+cancellation stops the matching child; parent-batch cancellation cancels every nonterminal child
+worker and manager task. An active reservation remains held until the download/processing thread
+drains and its temporary files are cleaned. Torrent ingestion remains
 on its existing compatibility path and is explicitly deferred to Phase 6.
 
 
