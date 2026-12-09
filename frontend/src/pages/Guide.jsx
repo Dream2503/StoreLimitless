@@ -33,8 +33,8 @@ const guideContent = {
             },
             {
                 title: "4. Try a remote import",
-                text: "Switch the upload dialog to link mode and submit one supported source URL or one magnet URI per task. Directory and torrent imports can show a file-selection step before the selected content is transferred.",
-                bullets: ["Supported source types include direct HTTP(S) files, public HTTP directory indexes, Google Drive, YouTube, magnet torrents, and additional HTTP(S) URLs.", "A remote-link task is one source at a time. Start another task for another link."],
+                text: "Switch the upload dialog to link mode and submit one supported source URL or one magnet URI per task. Directory and torrent imports open a browsable file selector before the selected content is transferred.",
+                bullets: ["The selector shows nested folders. Select or clear a whole folder, or open it and choose individual files.", "Supported source types include direct HTTP(S) files, public HTTP directory indexes, Google Drive, YouTube, magnet torrents, and additional HTTP(S) URLs.", "HTTP directory files use concurrent transfers within the backend disk-space budget. Completed files are skipped on retry; incomplete files restart from the beginning.", "A remote-link task is one source at a time. Start another task for another link."],
             },
         ],
         note: "A successful import depends on the source being accessible to the server and on the relevant integration being configured. A link that opens in your own browser is not automatically downloadable by the server. Android's folder picker can enumerate up to 5,000 files in a selected folder tree.",
