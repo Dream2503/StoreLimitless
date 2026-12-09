@@ -1053,6 +1053,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             queueIndex: sourceLink.index,
                             sourceType: isTorrentSelection ? "torrent" : isPlaylistSelection ? "youtube-playlist" : isDriveSelection ? "google-drive-folder" : "http-directory",
                             name: String(preview.name || sourceLabel),
+                            max_file_size: isTorrentSelection ? Math.max(0, Number(preview.max_file_size) || 0) : null,
                             files: preview.files.map((item) => ({
                                 index: Number(item.index),
                                 path: String(item.path || item.name || ""),
@@ -1063,9 +1064,12 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 ...(isPlaylistSelection ? {video_id: String(item.video_id || ""), duration: Number(item.duration) || 0} : {}),
                             })),
                         }];
+                        const perFileLimitMessage = isTorrentSelection && Number(preview.max_file_size) > 0
+                            ? ` Each selected file must fit within ${formatFileSize(Number(preview.max_file_size))} of backend staging capacity.`
+                            : "";
                         await publishBatch({
                             status: "queued",
-                            message: `${sourceLabel} listing ready. Select files to begin.`,
+                            message: `${sourceLabel} listing ready. Select files to begin.${perFileLimitMessage}`,
                             current_name: "",
                             torrent_files: previews,
                             items: previews.map((source) => ({
