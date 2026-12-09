@@ -287,6 +287,23 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_parent.total_tasks, 2)
         self.assertEqual(second_parent.total_tasks, 1)
 
+
+    async def test_browser_file_reservation_can_be_resized_before_writer_entry(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="browser-resize", username="alice", source_type="browser",
+            original_filename="resized.bin", estimated_size=32 * queue._MIB,
+        )
+        original_ticket = queue.upload_manager._task_tickets[task.task_id]
+        await queue.upload_manager.resize_waiting_file_task(
+            task.task_id, estimated_size=80 * queue._MIB,
+            peak_staging_requirement=80 * queue._MIB,
+        )
+        replacement = queue.upload_manager._task_tickets[task.task_id]
+        self.assertIsNot(original_ticket, replacement)
+        self.assertEqual(replacement.size, 80 * queue._MIB)
+        self.assertEqual(task.estimated_size, 80 * queue._MIB)
+        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+
     async def test_deferred_direct_http_task_is_enqueued_after_size_probe(self):
         task = await queue.upload_manager.register_file_task(
             task_id="http-deferred", username="alice", source_type="http",
