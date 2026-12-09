@@ -282,8 +282,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 username=parent.username, source_type="browser",
                 original_filename=f"{task_id}.bin", estimated_size=16 * queue._MIB,
             )
-        self.assertEqual(len(queue._waiting), 3)
-        self.assertEqual(len({ticket.ticket_id for ticket in queue._waiting.values()}), 3)
+        self.assertEqual(len(queue._tickets), 3)
+        self.assertEqual(len({ticket.ticket_id for ticket in queue._tickets.values()}), 3)
         self.assertEqual(first_parent.total_tasks, 2)
         self.assertEqual(second_parent.total_tasks, 1)
 
@@ -337,6 +337,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(task.task_id, queue._waiting)
         self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertNotIn(task.task_id, queue._active_leases)
 
     async def test_failed_file_task_releases_active_reservation(self):
         task = await queue.upload_manager.register_file_task(
