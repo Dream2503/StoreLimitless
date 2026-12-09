@@ -27,7 +27,7 @@ from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url
-from core.ingestion.groups import request_group_cancel
+from core.ingestion.groups import request_group_cancel, cancel_group_file_tasks, member_ticket_id
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
@@ -747,12 +747,18 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 item["status"] = "cancelled"
                 item["message"] = "Cancelled or skipped"
 
-        preserve_manager_tasks = set()
+        preserve_manager_tasks: set[str] = set()
         if completed_during_cancel:
-            parent = upload_manager.get_parent_job(batch_id)
-            if parent is not None and 0 <= current_index < len(parent.task_ids):
-                preserve_manager_tasks.add(parent.task_ids[current_index])
+            for parent_id in {batch_id, current_child}:
+                parent = upload_manager.get_parent_job(parent_id) if parent_id else None
+                if parent is not None and 0 <= current_index < len(parent.task_ids):
+                    preserve_manager_tasks.add(parent.task_ids[current_index])
         await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
+        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_child:
+            await cancel_group_file_tasks(
+                current_child, preserve_task_ids=preserve_manager_tasks,
+                message="Parent upload batch cancelled",
+            )
 
         try:
             await update_upload_batch(
@@ -807,7 +813,16 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
         if item_status in {"completed", "error", "failed", "cancelled", "skipped"}:
             result = item_status
         else:
-            result = request_group_cancel(group_job_id, int(item["file_index"]))
+            file_index = int(item["file_index"])
+            result = request_group_cancel(group_job_id, file_index)
+            task_id = member_ticket_id(group_job_id, file_index)
+            managed_task = upload_manager.get_file_task(task_id)
+            if managed_task is not None and managed_task.status.value not in {
+                "completed", "failed", "cancelled", "skipped",
+            }:
+                await upload_manager.cancel_file_task(task_id, message="Cancelled by you")
+                if result == "unavailable":
+                    result = "cancelled"
             if result == "unavailable":
                 raise HTTPException(status_code=409, detail="File is finalizing or no longer active; refresh its status")
         return JSONResponse({"batch_id": batch_id, "item_index": item_index,
@@ -1044,6 +1059,10 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
 
     if metadata.get("status") == "error":
         await _cancel_manager_batch_tasks(batch_id)
+        group_kind = str(metadata.get("ingestion_type") or "")
+        group_job_id = str(metadata.get("current_job_id") or "")
+        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and group_job_id:
+            await cancel_group_file_tasks(group_job_id)
 
     child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
 
@@ -1106,6 +1125,18 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             message="Upload task cancelled and removed",
         )
         await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
+        if str(metadata.get("ingestion_type") or "") in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_child:
+            await cancel_group_file_tasks(
+                current_child, preserve_task_ids=preserve_manager_tasks,
+                message="Parent upload batch cancelled",
+            )
+
+    # Also cover a batch that was marked cancelled before its clear request.
+    current_child = str(metadata.get("current_job_id") or "")
+    if current_child and str(metadata.get("ingestion_type") or "") in {
+        "http_directory", "google_drive_folder", "youtube_playlist",
+    }:
+        await cancel_group_file_tasks(current_child)
 
     # Do not remove staging data or job metadata while a cancelled worker is
     # still unwinding. Clear Uploads can skip this batch and retry after cleanup.
