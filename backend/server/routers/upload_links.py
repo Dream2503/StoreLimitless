@@ -27,7 +27,7 @@ from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url, preview_google_drive_folder
-from core.ingestion.groups import request_group_cancel, cancel_group_file_tasks
+from core.ingestion.groups import cancel_group_file_tasks
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
