@@ -248,32 +248,32 @@ async def download_http_directory(
             item.update(status="connecting", message="Checking required disk space")
             # Listing badges are estimates, sometimes rounded or stale. Only
             # source metadata can establish a bounded disk reservation.
-            size = await probe_size(_http_size, entry.url, entry.referer)
-            if size is not None:
-                remote_file.size = size
+            probed_size = await probe_size(_http_size, entry.url, entry.referer)
+            if probed_size is not None:
+                remote_file.size = probed_size
                 existing = await File.get(
                     file.username,
                     did=int(target_directory.id),
                     name=local_file_name,
                     load_links=True,
                 )
-                expected_parts = (size + int(storage.MAX_SIZE) - 1) // int(storage.MAX_SIZE)
+                expected_parts = (probed_size + int(storage.MAX_SIZE) - 1) // int(storage.MAX_SIZE)
                 if is_completed_torrent_file(
                     existing,
                     directory_id=int(target_directory.id),
                     name=local_file_name,
-                    size=size,
+                    size=probed_size,
                     expected_parts=expected_parts,
                 ):
                     item.update({
-                        "size": size,
-                        "total": size,
-                        "transfer": size,
-                        "download_transfer": size,
-                        "download_total": size,
+                        "size": probed_size,
+                        "total": probed_size,
+                        "transfer": probed_size,
+                        "download_transfer": probed_size,
+                        "download_total": probed_size,
                         "download_complete": True,
-                        "upload_transfer": size,
-                        "upload_total": size,
+                        "upload_transfer": probed_size,
+                        "upload_total": probed_size,
                         "download_speed": 0.0,
                         "download_eta": None,
                         "upload_speed": 0.0,
@@ -284,9 +284,15 @@ async def download_http_directory(
                     write_log(
                         "INFO", storage, "HTTP DIRECTORY", file.username,
                         f"Skipping already-uploaded HTTP directory file index={index} "
-                        f"path={target_path!r} size={size} file_id={existing.id}",
+                        f"path={target_path!r} size={probed_size} file_id={existing.id}",
                     )
                     return
+
+            # The listing size is only a provisional lease when a source-header
+            # probe cannot establish the size. The actual HTTP response is
+            # validated before staging; a mismatch releases this lease and
+            # re-enters the global scheduler with the corrected requirement.
+            size = probed_size if probed_size is not None else max(0, int(entry.size or 0)) or None
 
             for attempt in range(3):
                 item.update(size=size or 0, total=size or 0, download_total=size or 0, upload_total=size or 0)
