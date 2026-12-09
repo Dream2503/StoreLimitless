@@ -103,6 +103,7 @@ async def _ensure_browser_batch_file_tasks(
                 original_filename=item_name, destination_directory=item_directory,
                 estimated_size=item_size if item_size > 0 else None,
                 peak_staging_requirement=item_size if item_size > 0 else None,
+                root=TRANSFER_PATH / username / task_id,
                 defer_admission=item_size <= 0 or item_status in {
                     "completed", "error", "failed", "cancelled", "skipped",
                 },
@@ -113,6 +114,9 @@ async def _ensure_browser_batch_file_tasks(
                     "completed": "completed", "error": "failed", "failed": "failed",
                     "cancelled": "cancelled", "skipped": "skipped",
                 }[item_status]
+                if target == "completed":
+                    task.transition("waiting_for_disk_capacity")
+                    task.transition("admitted")
                 task.transition(target, error=str(item.get("message") or "") if target == "failed" else "")
         except Exception as error:
             # A single oversized or otherwise inadmissible file must not prevent
