@@ -145,6 +145,14 @@ def is_exclusive_ingestion() -> bool:
     return bool(lease is not None and lease.exclusive)
 
 
+def disk_lease_budget() -> int:
+    """Return the current ingestion lease's reserved staging-byte budget."""
+    lease = _held.get()
+    if lease is None:
+        raise RuntimeError("Torrent staging has no disk reservation")
+    return max(0, int(lease.budget))
+
+
 def stop_staging() -> None:
     lease = _held.get()
     if lease is not None:
