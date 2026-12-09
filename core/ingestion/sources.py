@@ -1448,10 +1448,13 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     payload = await to_thread(read_chunk, path, part.offset, part.size)
                     if len(payload) != part.size:
                         raise OSError("Short read from verified torrent part")
-                    reference, url = await storage.upload(payload, f"{model.name}.part{part.number:03d}", progress)
-                if not reference or not url:
-                    raise RuntimeError("Incomplete storage acknowledgement")
-                return str(reference), str(url)
+                    reference = await storage.upload(payload, f"{model.name}.part{part.number:03d}", progress)
+                if not isinstance(reference, str) or not reference:
+                    raise RuntimeError(
+                        f"{storage.NAME} must return a non-empty Discord message reference "
+                        f"for {model.name}.part{part.number:03d}"
+                    )
+                return reference
 
             try:
                 progress.message = "Inspecting torrent metadata"
@@ -1588,7 +1591,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             item = by_index[part.file_index]
                             if part.number in results[part.file_index]:
                                 raise RuntimeError("Duplicate torrent part acknowledgement")
-                            results[part.file_index][part.number] = (reference, url)
+                            results[part.file_index][part.number] = reference
                             item["upload_transfer"] = int(item["upload_transfer"]) + part.size
                             item["transfer"] = item["upload_transfer"]
                             write_log("INFO", storage, "UPLOAD", file.username,

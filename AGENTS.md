@@ -317,6 +317,9 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-09:** Torrent uploads now follow the storage contract used by ordinary uploads: each part returns and persists only a durable Discord `channel_id/message_id` reference. The active torrent scheduler and the windowed torrent helper no longer unpack or retain temporary CDN attachment URLs; those URLs are resolved from Discord messages at read time.
+
+
 - **2026-12-08:** Video metadata descriptions now include encoded dimensions (for example, `1920 × 1080 px · 02:10:30`) when FFprobe can identify them. Local uploads probe the staged file; remote-only saves use the bounded Discord range reader and loopback FFprobe. The video skeleton and player initialize from the stored dimensions and share the same aspect-aware inline sizing. `scripts.tools.backfill_video_dimensions` inspects existing video records through bounded Discord ranges and updates only `files.description`; it accepts an external local `env.py`, supports `--dry-run`, and never downloads complete video files.
 
 
@@ -343,34 +346,3 @@ Required maintenance procedure:
 
 - **2026-12-08:** Added PostgreSQL-maintained account-wide favorite file/folder counters to `users`. Login seeds an account-scoped sessionStorage snapshot for the Favorites skeleton; `/auth/tree` returns current counters and all active favorite records separately from its intentionally shallow Home listing. PostgreSQL triggers maintain counts across favorite-tag changes, trash/restore, inserts, and permanent deletion. This user expects code changes to be committed and pushed directly to `main` by default without another confirmation.
 - **2026-12-08:** Removed the manual soft-refresh and hard-refresh controls from the dashboard menu and compact Android header. A normal browser page load/reload now hydrates the account-scoped IndexedDB snapshot, then automatically runs the soft-refresh path against `/auth/tree?refresh=true`. The previous listing remains available until PostgreSQL returns successfully; sessionStorage counts continue to supply the loading skeleton. Android's existing pull-to-refresh continues to use the same soft-refresh behavior.
-
-
-- **2026-12-07:** Login now returns only the bearer-session payload and a minimal account profile, including the Home directory ID and PostgreSQL-maintained immediate-child counts. The frontend seeds account-scoped sessionStorage counts and the Home path-to-ID index synchronously before dashboard navigation; the dashboard then fetches the authoritative tree, updates IndexedDB/sessionStorage, and reconciles React state. No separate count query is used.
-
-
-- **2026-12-07:** Directory listings are persisted as account-isolated IndexedDB directory and file records with user/directory indexes, schema-version metadata, fetch timestamps, immediate-child counts, and a v2 snapshot compatibility read. Dashboard cache hydration and targeted first-visit directory loading preserve the last successful listing when the network fails. Frontend build and live browser/Android validation pending.
-
-- **2026-12-07:** Android APKs embed `buildTimestampUtc`. Startup update checks compare installed and GitHub APK build timestamps and offer only a strictly newer GitHub build; SHA-256 is download integrity verification only. Legacy installed APKs without the timestamp use Android's package update time as a conservative fallback.
-
-- **2026-12-07:** Clipboard title input no longer inherits the 150px minimum height of the multiline editor. It is explicitly constrained to a compact 40px single-line field in both the new-entry and inline-edit composers.
-
-- **2026-12-07:** Editing a saved clipboard entry now renders the existing composer inside that entry's card in place, replacing its displayed content while editing. It no longer opens a duplicate editor above the saved entries; creating new entries still uses the top composer.
-
-- **2026-12-07:** Removed the mobile Parts · Fewest first / Parts · Most first sort menu choices at the user's request. Parts metadata and the desktop table column remain unchanged; size sorting is retained.
-
-- **2026-12-07:** On mobile file rows, reading progress is placed in the right-aligned action group beside favorite/options controls instead of inside the metadata text line. Desktop progress retains its dedicated table column; zero-progress files still show no tracker.
-
-- **2026-12-07:** Root `build.sh` accepts a lowercase `false` argument. `./build.sh false` is a shorthand for the full `all` build with `BUILD_PUBLISH=0`; app artifacts are validated and retained locally without GitHub release creation or uploads. The separate Vercel deployment in `all` remains enabled.
-
-- **2026-12-07:** Clipboard composer title is a compact, single-line 40px input; the main text editor retains its larger multiline sizing.
-
-- **2026-12-07:** Dashboard progress resets remain optimistic and file/folder favorites use per-item serialized background queues. Rapid favorite toggles update the UI immediately, coalesce intermediate states, and persist the latest requested value without refreshing the directory tree. Failed final writes restore only the affected item. Folder-card action controls appear on hover or keyboard focus-visible, and do not stay open from mouse-click focus.
-- **2026-12-07:** Clipboard entries support an optional title, combined text and multiple attachments, editing, and per-attachment strict-under-10-MB validation (up to 20 attachments per entry). New composite records coexist with legacy text/image/file records; edits preserve the entry ID and creation timestamp, and the account-scoped IndexedDB snapshot is updated after mutations. Frontend build and live browser/Android API validation pending.
-
-- **2026-12-07:** Phase Twelve replaces the Redis-shaped state adapter with direct `MemoryManager` operations over native dictionaries, sets, and `asyncio` locks. Android, Windows, and Linux use the same state implementation; PostgreSQL remains authoritative for account/file metadata, and transient upload/progress state is discarded on process restart. Android's WebView keeps IndexedDB for frontend directory/clipboard caching, preserves the document picker and embedded FastAPI entry point, and clears stale local transfer indicators when the owning app process has restarted. Hosted transfers remain reconciled against the remote backend.
-
-- **2026-12-07:** Phase Thirteen audited the repository's deployment/build inputs. No Redis settings/dependencies, Python lockfile, Dockerfile/Compose deployment, GitHub Actions workflow, Procfile, or separate backend service manifest exists. The existing Vercel frontend and Cloudflare Worker roles are unchanged. `backend/server/app.py` now rejects non-single `WEB_CONCURRENCY` values at startup; keep all backend entry points at one process/worker.
-- **2026-12-08:** Text preview skeleton metadata may include an approximate average characters-per-line hint after the line count. `TextPreviewSkeleton` parses that hint and generates deterministic, normally distributed line widths around the stored average; the approximation marker (`~`) must remain visible when the average is estimated rather than measured from source content.
-
-
-- **2026-12-08:** Text previews now recognize additional plain-text extensions such as `.md5` and `.url`, and use the file's `text/*` MIME type as a fallback when the extension is unknown. Dashboard and Library metadata labels hide the optional approximate characters-per-line hint while retaining the full description for preview skeleton sizing.

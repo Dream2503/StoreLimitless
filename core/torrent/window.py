@@ -281,10 +281,10 @@ async def stream_windowed_file(reader, index, size, chunk_size, send, on_downloa
         part = len(links) + 1
 
         async def upload_current(data, part_number, end_offset):
-            reference, url = await send(part_number, data)
-            if not reference or not url:
-                raise RuntimeError("Incomplete torrent storage acknowledgement")
-            links.append((str(reference), str(url)))
+            reference = await send(part_number, data)
+            if not isinstance(reference, str) or not reference:
+                raise RuntimeError("Torrent storage must return a non-empty Discord message reference")
+            links.append(reference)
             on_ack(end_offset)
 
         upload = asyncio.create_task(upload_current(payload, part, next_offset))
