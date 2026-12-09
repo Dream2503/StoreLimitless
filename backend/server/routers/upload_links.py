@@ -200,6 +200,10 @@ async def upload_link(
     selected_playlist_videos: dict[int, str] | None = None
     is_playlist = is_youtube_playlist(raw_link)
     is_drive_folder = is_google_drive_folder_url(raw_link)
+    is_google_drive_file = (
+        not is_drive_folder
+        and (parsed_link.hostname or "").lower().removeprefix("www.") == "drive.google.com"
+    )
     selected_drive_files: dict[int, tuple[str, str]] | None = None
     if is_drive_folder and playlist_selection is not None:
         if selected_files or selected_videos or playlist_selection.get("selected_videos") is not None:
@@ -462,6 +466,10 @@ async def upload_link(
                 not is_magnet and not is_youtube and not is_playlist
                 and not is_drive_folder and not is_google_drive_file
             )
+            is_managed_media_file = (
+                not is_magnet and not is_playlist and not is_drive_folder
+                and (is_youtube or is_google_drive_file)
+            )
             if is_direct_http_file:
                 await upload_manager.register_file_task(
                     task_id=job_id, username=user.username, source_type="http",
@@ -491,6 +499,88 @@ async def upload_link(
             else:
                 size = await estimate_link_space(link, user.username, selected_torrent_files,
                                                  selected_http_files, selected_playlist_videos)
+            if is_managed_media_file:
+                source_type = "youtube" if is_youtube else "google_drive"
+                task_root = (
+                    TRANSFER_PATH / user.username / "managed-imports" / job_id
+                ).resolve()
+                upload_manager.register_parent_job(
+                    job_id, username=user.username, source_type=source_type,
+                    name=file.name, destination_directory=str(directory_obj.path),
+                    metadata={"source_host": source_host},
+                )
+                await upload_manager.register_file_task(
+                    task_id=job_id, parent_source_job_id=job_id,
+                    username=user.username, source_type=source_type,
+                    original_filename=file.name,
+                    destination_directory=str(directory_obj.path),
+                    estimated_size=size, peak_staging_requirement=size,
+                    root=task_root,
+                    source_metadata={"source_host": source_host, "import_kind": import_kind},
+                    defer_admission=True,
+                )
+                await upload_manager.enqueue_file_task(
+                    job_id, estimated_size=size,
+                    peak_staging_requirement=size,
+                    root=task_root, shared_unknown=size is None,
+                    unknown_size=size is None,
+                )
+                for attempt in range(3):
+                    latest = await get_upload_job_metadata(job_id)
+                    if not latest or latest.get("cancelled") or latest.get("failed"):
+                        managed_task = upload_manager.get_file_task(job_id)
+                        if managed_task and latest and latest.get("cancelled"):
+                            await upload_manager.cancel_file_task(job_id, message="Upload cancelled")
+                        return
+                    try:
+                        async with upload_manager.admit_file_task(job_id) as managed_task:
+                            managed_task.transition(
+                                FileTaskStatus.DOWNLOADING,
+                                message="Downloading YouTube video" if is_youtube else "Downloading Google Drive file",
+                            )
+                            await run_import(
+                                verify_reserved_size=is_google_drive_file,
+                                queue_slot_held=True,
+                                staging_directory=task_root,
+                            )
+                            latest = await get_upload_job_metadata(job_id)
+                            try:
+                                final_progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
+                                final_message = str(final_progress.message or "")
+                            except KeyError:
+                                final_progress = None
+                                final_message = "Upload failed: final status unavailable"
+                            final_status = resolve_upload_job_status(final_message, latest or {})
+                            if final_status == "completed":
+                                managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                            elif final_status == "cancelled" or (latest and latest.get("cancelled")):
+                                managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                            else:
+                                managed_task.transition(
+                                    FileTaskStatus.FAILED, error=final_message,
+                                    error_type="ManagedMediaImportFailed",
+                                    message=final_message or "Media import failed",
+                                )
+                            if final_progress is not None:
+                                managed_task.update_progress(
+                                    max(int(getattr(final_progress, "download_transfer", 0) or 0),
+                                        int(final_progress.transfer or 0)),
+                                    max(int(getattr(final_progress, "download_total", 0) or 0),
+                                        int(final_progress.total or 0)),
+                                    final_message,
+                                )
+                        break
+                    except ReservationSizeChanged as error:
+                        if attempt == 2 or error.size == size:
+                            raise
+                        size = error.size
+                        await upload_manager.retry_file_task(
+                            job_id, estimated_size=size,
+                            peak_staging_requirement=size,
+                            root=task_root, shared_unknown=size is None,
+                        )
+                return
+
             latest = await get_upload_job_metadata(job_id)
             if not latest or latest.get("cancelled") or latest.get("failed"):
                 if is_direct_http_file:
@@ -608,7 +698,11 @@ async def upload_link(
             if ticket is not None:
                 await cancel_ingestion_upload(ticket)
 
-    async def run_import(http_listing=None, http_checked: bool = False, verify_reserved_size: bool = False) -> None:
+    async def run_import(
+            http_listing=None, http_checked: bool = False,
+            verify_reserved_size: bool = False, queue_slot_held: bool = False,
+            staging_directory: Path | None = None,
+    ) -> None:
         """Persist progress while the source URL is imported into storage."""
 
         progress: Progress
@@ -635,7 +729,10 @@ async def upload_link(
             # generator's finally block pauses/removes libtorrent and cancels uploads.
             async with aclosing(link_upload(file, download_link, selected_torrent_files, selected_http_files, selected_playlist_videos,
                                              group_id=job_id, http_listing=http_listing, http_checked=http_checked,
-                                             selected_drive_files=selected_drive_files, verify_reserved_size=verify_reserved_size)) as link_progress:
+                                             selected_drive_files=selected_drive_files,
+                                             verify_reserved_size=verify_reserved_size,
+                                             queue_slot_held=queue_slot_held,
+                                             staging_directory=staging_directory)) as link_progress:
                 async for progress in link_progress:
                     latest_metadata = await get_upload_job_metadata(job_id)
 
