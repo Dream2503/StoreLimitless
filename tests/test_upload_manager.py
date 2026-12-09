@@ -294,7 +294,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             source_metadata={"probe": "pending"},
         )
         self.assertEqual(task.status, FileTaskStatus.PENDING)
-        self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         await queue.upload_manager.enqueue_file_task(
             task.task_id, estimated_size=64 * queue._MIB,
             peak_staging_requirement=64 * queue._MIB,
