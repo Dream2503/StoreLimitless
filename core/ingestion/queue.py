@@ -700,7 +700,10 @@ class UploadManager:
         parent = self._parent_jobs.get(parent_source_job_id) if parent_source_job_id else None
         if parent_source_job_id and parent is None:
             raise KeyError(f"Unknown parent source job: {parent_source_job_id}")
-        if parent is not None and parent.username and username and parent.username != username:
+        if parent is not None and (
+            (parent.username and username and parent.username != username)
+            or (parent.user_id and user_id and parent.user_id != user_id)
+        ):
             raise PermissionError("File task owner does not match parent source job")
         peak = peak_staging_requirement
         if peak is None:
@@ -836,16 +839,17 @@ class UploadManager:
             self._task_tickets.pop(task_id, None)
             self._refresh_parent(task.parent_source_job_id)
 
-    async def snapshot(self, *, username: str | None = None) -> dict[str, object]:
+    async def snapshot(self, *, username: str | None = None,
+                       user_id: str | None = None) -> dict[str, object]:
         """Return a point-in-time task/parent snapshot with freshly calculated ranks."""
         positions = await queue_positions()
         active: list[dict[str, object]] = []
         waiting: list[dict[str, object]] = []
         tasks: list[dict[str, object]] = []
         for task in self._file_tasks.values():
-            if username is not None and task.username != username:
+            if ((username is not None and task.username != username)
+                    or (user_id is not None and task.user_id != user_id)):
                 continue
-            ticket = self._task_tickets.get(task.task_id)
             task.queue_position = positions.get(task.task_id, 0)
             lease = _active_leases.get(task.task_id)
             task.current_reserved_bytes = lease.budget if lease is not None else 0
@@ -860,7 +864,8 @@ class UploadManager:
                 waiting.append(value)
         parents = [
             parent.to_dict() for parent in self._parent_jobs.values()
-            if username is None or parent.username == username
+            if ((username is None or parent.username == username)
+                and (user_id is None or parent.user_id == user_id))
         ]
         return {
             "active_tasks": active,
