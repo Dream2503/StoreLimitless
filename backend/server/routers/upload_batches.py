@@ -306,10 +306,8 @@ async def append_upload_batch(
             str(metadata.get("directory") or "/home"), metadata["items"],
         )
         if any(item.get("status") == "error" for item in metadata["items"] if isinstance(item, dict)):
-            await update_upload_batch(
-                batch_id, user.username, items=metadata["items"],
-                message="Some files could not be admitted; other files remain queued",
-            )
+            metadata["message"] = "Some files could not be admitted; other files remain queued"
+        await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
 
     return JSONResponse({
         "batch_id": batch_id,
