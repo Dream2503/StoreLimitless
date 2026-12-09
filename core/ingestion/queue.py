@@ -97,6 +97,15 @@ def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
     return None
 
 
+
+def eligible_for_user(ticket_id: str, active_by_user: dict[str, int]) -> bool:
+    """Apply the deterministic per-account active lease limit."""
+    ticket = _tickets.get(ticket_id)
+    return ticket is not None and (
+        not ticket.username or active_by_user.get(ticket.username, 0) < MAX_ACTIVE_PER_USER
+    )
+
+
 def _allocated(root: Path, *, logical: bool = False) -> int:
     total = 0
     try:
@@ -406,8 +415,7 @@ async def _schedule() -> None:
                             if active_ticket is not None and active_ticket.username:
                                 active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
                         blocked_ids = {tid for tid, _ in waiting
-                                       if _waiting[tid].username and
-                                       active_by_user.get(_waiting[tid].username, 0) >= MAX_ACTIVE_PER_USER}
+                                       if not eligible_for_user(tid, active_by_user)}
                         if aged_head:
                             # Do not let newer tasks bypass an aged head, even if
                             # that means waiting for active reservations to drain.
