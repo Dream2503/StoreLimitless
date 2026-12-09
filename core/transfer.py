@@ -121,7 +121,8 @@ async def link_upload(
         selected_playlist_videos: dict[int, str] | None = None,
         *, group_id: str | None = None, http_listing=None, http_checked: bool = False,
         selected_drive_files: dict[int, tuple[str, str]] | None = None,
-    verify_reserved_size: bool = False,
+        verify_reserved_size: bool = False, queue_slot_held: bool = False,
+        staging_directory: Path | None = None,
 ) -> AsyncGenerator[Progress]:
     """Import a direct URL, YouTube link, or selected torrent files into Discord storage."""
 
@@ -217,9 +218,17 @@ async def link_upload(
                 downloader = download_unprocessed_link
 
         download_stream = (
-            downloader(file, link, initial_response=initial_response, verify_reserved_size=verify_reserved_size)
+            downloader(
+                file, link, initial_response=initial_response,
+                verify_reserved_size=verify_reserved_size,
+                queue_slot_held=queue_slot_held,
+                staging_directory=staging_directory,
+            )
             if downloader is download_unprocessed_link
-            else downloader(file, link)
+            else downloader(
+                file, link, queue_slot_held=queue_slot_held,
+                staging_directory=staging_directory,
+            )
         )
         try:
             async with aclosing(download_stream) as active_stream:
