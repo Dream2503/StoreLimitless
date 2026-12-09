@@ -827,6 +827,29 @@ class UploadManager:
         self._refresh_parent(task.parent_source_job_id)
         return task
 
+    async def fail_file_task(self, task_id: str, *, error: str,
+                             error_type: str = "UploadFailed",
+                             message: str = "Upload failed") -> None:
+        """Fail a task while preserving any entered writer's reservation until drain."""
+        task = self._require_task(task_id)
+        if task.status in TERMINAL_TASK_STATUSES:
+            return
+        ticket = self._task_tickets.get(task_id)
+        lease = _active_leases.get(task_id)
+        if lease is not None and ticket is not None and ticket.heartbeat is None:
+            await cancel_ingestion_upload(ticket)
+            self._task_tickets.pop(task_id, None)
+            lease = None
+        elif lease is not None:
+            lease.stop.set()
+        elif ticket is not None:
+            await cancel_ingestion_upload(ticket)
+            self._task_tickets.pop(task_id, None)
+        task.transition(FileTaskStatus.FAILED, error=error,
+                        error_type=error_type, message=message)
+        task.current_reserved_bytes = lease.budget if lease is not None else 0
+        self._refresh_parent(task.parent_source_job_id)
+
     async def cancel_file_task(self, task_id: str, *, message: str = "Cancelled") -> None:
         task = self._require_task(task_id)
         if task.status in TERMINAL_TASK_STATUSES:
