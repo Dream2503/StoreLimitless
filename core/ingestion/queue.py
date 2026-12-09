@@ -284,7 +284,8 @@ async def cache_disk_space(size: int):
         if _unknown_active - _shared_unknown_active:
             yield False
             return
-        if any(lease.exclusive for lease in _active_leases.values()):
+        if (any(lease.exclusive for lease in _active_leases.values())
+                or any(ticket.exclusive for ticket in _waiting.values())):
             yield False
             return
         active = [(tid, {"root": str(lease.root), "budget": lease.budget})
