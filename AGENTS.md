@@ -367,3 +367,14 @@ Required maintenance procedure:
 - Keep task admission process-local and within the single-backend-process/shared-transfer-filesystem boundary. The filesystem ownership lock and scheduler lifecycle remain authoritative.
 - Admission fairness is size-aware, limits each account to two active staging leases, permits smaller fitting tasks to bypass a blocked head for at most 30 seconds, and then prioritizes the aged head. Changes to these constants or policy require deterministic unit tests and matching README updates.
 - Do not migrate ingestion source callers as part of the foundational manager phase unless the implementation prompt explicitly asks for that migration. Preserve the legacy ticket API until each source is migrated in its own phase.
+
+
+## Standardized upload file-task constraints
+
+- `core/ingestion/task_models.py` defines the canonical transient `FileTask`, `FileTaskStatus`, transition table, and `ParentSourceJob` models. Keep task state in the process-wide `upload_manager`; do not persist scheduler/task/parent transient state in Redis or SQLite.
+- Every file is an independent admission task. Parent source jobs are grouping and aggregate-progress records only; never admit or reserve disk for a parent as a substitute for its child files.
+- Keep source-specific execution fields in the extensible task `metadata` mapping. Do not add one-off source columns to the common model unless multiple sources genuinely share the field.
+- Use the documented lifecycle transition table. Terminal states are immutable; invalid transitions must fail explicitly. A cancelled active task's reservation remains held and visible until its writer and cleanup leave the admission context.
+- Use `upload_manager.snapshot()` for the canonical in-memory queue snapshot. Queue positions are dynamic ranks, not ETAs. Preserve account ownership filtering and do not expose one user's tasks in another user's snapshot.
+- Do not change the existing upload-batch HTTP response or frontend contract during task-model introduction. Coordinate that migration as a separate phase.
+- PostgreSQL remains authoritative for durable file metadata and ordered Discord references. The in-memory task model is orchestration state only.
