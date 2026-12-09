@@ -454,6 +454,54 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not queue.upload_manager.has_file_task_ticket(task.task_id) for task in tasks))
         self.assertEqual(queue.upload_manager.get_parent_job(parent_id).cancelled_tasks, 3)
 
+
+    async def test_torrent_submission_registers_individual_child_tasks_only(self):
+        parent_id = "torrent-parent-file-tasks"
+        parent = ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="Large aggregate torrent", destination_directory="/home",
+        )
+        tasks = []
+        for index, size in enumerate((30, 50, 80)):
+            item = {
+                "file_index": index, "name": f"file-{index}.bin",
+                "size": size * queue._MIB, "status": "queued",
+            }
+            task = await register_group_file_task(
+                parent_id, item, username="alice", source_type="torrent",
+                destination_directory="/home",
+                estimated_size=size * queue._MIB,
+                peak_staging_requirement=size * queue._MIB + 2 * 16 * queue._MIB,
+                root=queue.TRANSFER_PATH / "torrent-tasks" / parent_id / f"file-{index}",
+            )
+            tasks.append(task)
+        self.assertEqual(len(parent.task_ids), 3)
+        self.assertEqual(len({task.task_id for task in tasks}), 3)
+        self.assertEqual({task.parent_source_job_id for task in tasks}, {parent_id})
+        self.assertTrue(all(task.source_type == "torrent" for task in tasks))
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(parent_id))
+        self.assertTrue(all(task.status == FileTaskStatus.PENDING for task in tasks))
+
+    async def test_torrent_parent_cancellation_cancels_every_waiting_file_task(self):
+        parent_id = "torrent-cancel-parent"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="Torrent", destination_directory="/home",
+        )
+        tasks = []
+        for index in range(3):
+            item = {"file_index": index, "name": f"video-{index}.mkv", "status": "queued"}
+            tasks.append(await register_group_file_task(
+                parent_id, item, username="alice", source_type="torrent",
+                destination_directory="/home",
+                estimated_size=32 * queue._MIB,
+                peak_staging_requirement=32 * queue._MIB + 2 * 16 * queue._MIB,
+                root=queue.TRANSFER_PATH / "torrent-cancel" / f"file-{index}",
+            ))
+        await cancel_group_file_tasks(parent_id)
+        self.assertTrue(all(task.status == FileTaskStatus.CANCELLED for task in tasks))
+        self.assertEqual(queue.upload_manager.get_parent_job(parent_id).cancelled_tasks, 3)
+
     async def test_grouped_file_cancellation_releases_its_global_lease(self):
         parent_id = "cancel-group"
         ensure_group_parent(
