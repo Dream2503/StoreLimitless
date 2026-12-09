@@ -33,7 +33,7 @@ from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube
 from core.transfers.progress import Progress
 from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged,
-                                  reservation_bytes, usable_disk_capacity)
+                                  reservation_bytes, usable_disk_capacity, max_staging_file_size)
 from core.ingestion.space_estimate import estimate_link_space, estimate_torrent_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -144,7 +144,12 @@ async def http_directory_preview(link: str, user: User = Depends(get_current_use
         }
         for index, entry in enumerate(listing.entries)
     ]
-    return JSONResponse({"name": listing.root_name, "source_type": "http-directory", "files": files})
+    return JSONResponse({
+        "name": listing.root_name,
+        "source_type": "http-directory",
+        "max_file_size": max_staging_file_size(),
+        "files": files,
+    })
 
 @router.get("/google-drive-folder-preview")
 async def google_drive_folder_preview(link: str, user: User = Depends(get_current_user)) -> JSONResponse:
@@ -421,6 +426,28 @@ async def upload_link(
                 if response is not None:
                     response.close()
                 if listing is not None:
+                    selected_entries = [
+                        (index, entry)
+                        for index, entry in enumerate(listing.entries)
+                        if selected_http_files is None or index in selected_http_files
+                    ]
+                    if (not selected_entries or selected_http_files is not None
+                            and len(selected_entries) != len(selected_http_files)):
+                        raise ValueError("Invalid HTTP directory selection")
+                    max_file_size = max_staging_file_size()
+                    oversized = [
+                        (entry.relative_parts[-1], int(entry.size or 0))
+                        for _, entry in selected_entries
+                        if int(entry.size or 0) > 0
+                        and reservation_bytes(int(entry.size)) > usable_disk_capacity()
+                    ]
+                    if oversized:
+                        name, size = oversized[0]
+                        raise OSError(
+                            f"HTTP directory contains an individual file ({name}) requiring "
+                            f"{reservation_bytes(size)} bytes, exceeding this server's dynamic "
+                            f"per-file staging limit of {max_file_size} bytes."
+                        )
                     await run_import(http_listing=listing, http_checked=True)
                     return
                 if selected_http_files is not None:
