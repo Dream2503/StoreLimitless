@@ -768,10 +768,13 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
             if source_parent is not None:
                 for index, task_id in enumerate(source_parent.task_ids):
                     task = upload_manager.get_file_task(task_id)
-                    if (index < len(item_states) and task_id in preserve_manager_tasks
-                            and task is not None and task.status.value == "completed"):
-                        item_states[index]["status"] = "completed"
-                        item_states[index]["message"] = "Completed while cancellation was requested"
+                    if (index < len(item_states) and task_id in preserve_manager_tasks and task is not None):
+                        if task.status.value == "completed":
+                            item_states[index]["status"] = "completed"
+                            item_states[index]["message"] = "Completed while cancellation was requested"
+                        elif task.status.value == "skipped":
+                            item_states[index]["status"] = "skipped"
+                            item_states[index]["message"] = task.message or "Already uploaded; skipped"
 
         try:
             await update_upload_batch(
