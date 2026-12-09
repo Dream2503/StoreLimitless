@@ -27,7 +27,7 @@ from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url, preview_google_drive_folder
-from core.ingestion.groups import request_group_cancel
+from core.ingestion.groups import request_group_cancel, cancel_group_file_tasks
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
@@ -461,6 +461,27 @@ async def upload_link(
                     defer_admission=True,
                 )
 
+            managed_media_source_type = "youtube" if is_youtube else "google_drive"
+            managed_media_task_root: Path | None = None
+            if is_managed_media_file:
+                managed_media_task_root = (
+                    TRANSFER_PATH / user.username / "managed-imports" / job_id
+                ).resolve()
+                upload_manager.register_parent_job(
+                    job_id, username=user.username, source_type=managed_media_source_type,
+                    name=file.name, destination_directory=str(directory_obj.path),
+                    metadata={"source_host": source_host},
+                )
+                await upload_manager.register_file_task(
+                    task_id=job_id, parent_source_job_id=job_id,
+                    username=user.username, source_type=managed_media_source_type,
+                    original_filename=file.name,
+                    destination_directory=str(directory_obj.path),
+                    root=managed_media_task_root,
+                    source_metadata={"source_host": source_host, "import_kind": import_kind},
+                    defer_admission=True,
+                )
+
             exclusive_torrent = False
             if is_magnet:
                 torrent_space = await estimate_torrent_space(link, selected_torrent_files)
@@ -482,25 +503,9 @@ async def upload_link(
                 size = await estimate_link_space(link, user.username, selected_torrent_files,
                                                  selected_http_files, selected_playlist_videos)
             if is_managed_media_file:
-                source_type = "youtube" if is_youtube else "google_drive"
-                task_root = (
-                    TRANSFER_PATH / user.username / "managed-imports" / job_id
-                ).resolve()
-                upload_manager.register_parent_job(
-                    job_id, username=user.username, source_type=source_type,
-                    name=file.name, destination_directory=str(directory_obj.path),
-                    metadata={"source_host": source_host},
-                )
-                await upload_manager.register_file_task(
-                    task_id=job_id, parent_source_job_id=job_id,
-                    username=user.username, source_type=source_type,
-                    original_filename=file.name,
-                    destination_directory=str(directory_obj.path),
-                    estimated_size=size, peak_staging_requirement=size,
-                    root=task_root,
-                    source_metadata={"source_host": source_host, "import_kind": import_kind},
-                    defer_admission=True,
-                )
+                task_root = managed_media_task_root
+                if task_root is None:
+                    raise RuntimeError("Managed media task was not registered before its size probe")
                 await upload_manager.enqueue_file_task(
                     job_id, estimated_size=size,
                     peak_staging_requirement=size,
@@ -664,6 +669,15 @@ async def upload_link(
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled") and not latest.get("failed"):
                 await MemoryManager.set(job_id, Progress(file.name, "Upload failed: disk reservation interrupted", 0))
+            raise
+        except CancelledError:
+            await cancel_group_file_tasks(job_id, message="Source upload cancelled")
+            managed_task = upload_manager.get_file_task(job_id)
+            if managed_task is not None and managed_task.status not in {
+                FileTaskStatus.CANCELLED, FileTaskStatus.COMPLETED,
+                FileTaskStatus.FAILED, FileTaskStatus.SKIPPED,
+            }:
+                await upload_manager.cancel_file_task(job_id, message="Source upload cancelled")
             raise
         except Exception as error:
             latest = await get_upload_job_metadata(job_id)
