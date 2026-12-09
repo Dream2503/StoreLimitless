@@ -546,9 +546,12 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
 
     useEffect(() => {
         setCurrentPath("");
+    }, [key]);
+
+    useEffect(() => {
         const firstRow = dialogRef.current?.querySelector(ROW_SELECTOR);
         (firstRow || dialogRef.current)?.focus();
-    }, [torrentIndex]);
+    }, [key, currentPath]);
 
     function handleKeyDown(event) {
         const stop = () => {
@@ -780,7 +783,6 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
     </div>;
 }
 
-/* -------------------------------------------------------------------------- */
 /* -------------------------------------------------------------------------- */
 /*  One tray row per upload batch                                             */
 
