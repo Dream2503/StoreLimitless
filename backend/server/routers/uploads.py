@@ -32,8 +32,9 @@ from core.ingestion.groups import request_group_cancel
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
-from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
-                                  queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
+from core.ingestion.queue import (queue_positions, is_active_ticket, guard_disk_space, drain_task,
+                                  ReservationSizeChanged, upload_manager)
+from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.space_estimate import estimate_link_space
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -225,8 +226,13 @@ async def upload_file(
             raise HTTPException(status_code=409, detail="Upload task was cancelled or removed")
 
     try:
-        ticket = await enqueue_ingestion_upload(file_name, user.username, size=file_size,
-                                                ticket_id=job_id, root=file_path.parent)
+        await upload_manager.register_file_task(
+            task_id=job_id, username=user.username, source_type="browser",
+            original_filename=file_name, destination_directory=str(directory_obj.path),
+            estimated_size=file_size, peak_staging_requirement=file_size,
+            root=file_path.parent,
+            source_metadata={"batch_id": batch_id, "upload_kind": "browser"},
+        )
     except Exception as error:
         await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
         await cleanup_upload_artifacts(job_id)
@@ -235,11 +241,14 @@ async def upload_file(
     async def run_browser_job():
         producer = None
         try:
-            async with ingestion_upload_slot(ticket):
+            async with upload_manager.admit_file_task(job_id) as managed_task:
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
+                    if latest and latest.get("cancelled"):
+                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
                     return
                 try:
+                    managed_task.transition(FileTaskStatus.DOWNLOADING, message="Receiving browser upload")
                     file_path.parent.mkdir(parents=True, exist_ok=True)
                     file_path.touch(exist_ok=True)
                     new_state = {
@@ -255,6 +264,26 @@ async def upload_file(
                     await MemoryManager.set(job_id, initial)
                     producer = create_task(wait_for_all_chunks(job_id, file))
                     await run_chunk_upload_job(job_id, file, file_path, producer)
+                    latest = await get_upload_job_metadata(job_id)
+                    try:
+                        final_progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
+                        final_message = str(final_progress.message or "")
+                    except KeyError:
+                        final_message = "Upload failed: final status unavailable"
+                    final_status = resolve_upload_job_status(final_message, latest or {})
+                    if final_status == "completed":
+                        managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                    elif final_status == "cancelled" or (latest and latest.get("cancelled")):
+                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                    else:
+                        managed_task.transition(
+                            FileTaskStatus.FAILED, error=final_message,
+                            error_type="BrowserUploadFailed", message=final_message,
+                        )
+                    managed_task.update_progress(
+                        max(0, int(final_progress.transfer or 0)) if "final_progress" in locals() else 0,
+                        file_size, final_message,
+                    )
                 finally:
                     if producer is not None and not producer.done():
                         producer.cancel()
@@ -271,13 +300,14 @@ async def upload_file(
             latest = await get_upload_job_metadata(job_id)
             if latest and not latest.get("cancelled"):
                 await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
+            managed_task = upload_manager.get_file_task(job_id)
+            if managed_task and managed_task.status not in {FileTaskStatus.CANCELLED, FileTaskStatus.COMPLETED, FileTaskStatus.FAILED}:
+                managed_task.transition(FileTaskStatus.FAILED, error=str(error), error_type=type(error).__name__)
         finally:
-            await cancel_ingestion_upload(ticket)
             await cleanup_upload_artifacts(job_id)
 
     worker = create_task(run_browser_job())
     track_upload_task(worker, job_id)
-    worker.add_done_callback(lambda _: create_task(cancel_ingestion_upload(ticket)))
     return JSONResponse({"job_id": job_id})
 
 
@@ -626,6 +656,9 @@ async def _receive_upload_chunk(job_id: str, request: Request, offset: int, tota
         raise HTTPException(status_code=409, detail="Upload is paused")
 
     contiguous: int = await record_written_range(job_id, offset, position)
+    managed_task = upload_manager.get_file_task(job_id)
+    if managed_task is not None:
+        upload_manager.update_task_progress(job_id, contiguous, total, "Receiving browser upload")
     return JSONResponse({"job_id": job_id, "contiguous": contiguous})
 
 
