@@ -647,6 +647,10 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
             return JSONResponse({"batch_id": batch_id, "status": "completed"})
         if metadata.get("status") == "error":
             await _cancel_manager_batch_tasks(batch_id)
+            group_kind = str(metadata.get("ingestion_type") or "")
+            group_job_id = str(metadata.get("current_job_id") or "")
+            if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and group_job_id:
+                await cancel_group_file_tasks(group_job_id)
             return JSONResponse({"batch_id": batch_id, "status": "error"})
 
         try:
@@ -666,6 +670,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
 
         child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
         current_child = str(metadata.get("current_job_id") or "")
+        group_kind = str(metadata.get("ingestion_type") or "")
 
         if current_child and current_child not in child_ids:
             child_ids.append(current_child)
