@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import Queue, Task, create_task, gather, sleep, to_thread
+from asyncio import Queue, Semaphore, Task, create_task, gather, sleep, to_thread
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
@@ -82,6 +82,9 @@ async def download_http_directory(
     items: list[JsonObject] = []
     work_items: list[tuple[int, HttpDirectoryEntry, Directory, JsonObject]] = []
     workers: list[Task[None]] = []
+    # An HTTP directory is a sequential file queue. Keep only one child
+    # downloading/staging/uploading at a time, regardless of free disk space.
+    file_semaphore = Semaphore(1)
 
     selected_entries = [
         (index, entry)
@@ -382,9 +385,13 @@ async def download_http_directory(
                 f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
             )
 
+    async def run_sequential(work) -> None:
+        async with file_semaphore:
+            await download_worker(work)
+
     try:
         for work in work_items:
-            workers.append(start_group_member(group_id, work[3], lambda work=work: download_worker(work)))
+            workers.append(start_group_member(group_id, work[3], lambda work=work: run_sequential(work)))
 
         while any(not worker.done() for worker in workers):
             if any(
