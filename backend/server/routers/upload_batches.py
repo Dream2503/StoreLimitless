@@ -1107,10 +1107,11 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
                 continue
 
             if child_status == "completed" and child_id == current_child:
-                parent = upload_manager.get_parent_job(batch_id)
                 current_index = int(metadata.get("current_index") or 0)
-                if parent is not None and 0 <= current_index < len(parent.task_ids):
-                    preserve_manager_tasks.add(parent.task_ids[current_index])
+                for parent_id in {batch_id, current_child}:
+                    parent = upload_manager.get_parent_job(parent_id) if parent_id else None
+                    if parent is not None and 0 <= current_index < len(parent.task_ids):
+                        preserve_manager_tasks.add(parent.task_ids[current_index])
                 continue
             if child_status != "uploading":
                 continue
