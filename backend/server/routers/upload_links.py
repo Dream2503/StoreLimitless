@@ -510,6 +510,7 @@ async def upload_link(
                         return
                     try:
                         async with upload_manager.admit_file_task(job_id) as managed_task:
+                            final_progress = None
                             managed_task.transition(FileTaskStatus.DOWNLOADING, message="Downloading direct HTTP source")
                             await run_import(
                                 http_checked=http_checked,
@@ -520,6 +521,7 @@ async def upload_link(
                                 final_progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
                                 final_message = str(final_progress.message or "")
                             except KeyError:
+                                final_progress = None
                                 final_message = "Upload failed: final status unavailable"
                             final_status = resolve_upload_job_status(final_message, latest or {})
                             if final_status == "completed":
@@ -533,8 +535,8 @@ async def upload_link(
                                     message=final_message or "Direct HTTP upload failed",
                                 )
                             managed_task.update_progress(
-                                max(0, int(getattr(final_progress, "transfer", 0) or 0)) if "final_progress" in locals() else 0,
-                                max(0, int(getattr(final_progress, "total", 0) or 0)) if "final_progress" in locals() else (size or 0),
+                                max(0, int(getattr(final_progress, "transfer", 0) or 0)) if final_progress is not None else 0,
+                                max(0, int(getattr(final_progress, "total", 0) or 0)) if final_progress is not None else (size or 0),
                                 final_message,
                             )
                         break
