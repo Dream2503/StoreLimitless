@@ -424,8 +424,19 @@ to enter admission. Update the task's stage with `transition_task(task_id, statu
 `await upload_manager.cancel_file_task(task_id)`; active reservations remain visible and held until the
 writer exits its admission context and cleanup completes.
 
-The lifecycle is explicit: `pending -> waiting_for_disk_capacity -> admitted -> downloading / processing / uploading`,
-then one terminal state: `completed`, `failed`, `cancelled`, or `skipped`. Sources may move between
+The lifecycle transition contract is explicit:
+
+| Current state | Allowed next states |
+|---|---|
+| `pending` | `waiting_for_disk_capacity`, `admitted`, `failed`, `cancelled`, `skipped` |
+| `waiting_for_disk_capacity` | `admitted`, `failed`, `cancelled`, `skipped` |
+| `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled` |
+| `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled` |
+| `processing` | `downloading`, `uploading`, `completed`, `failed`, `cancelled` |
+| `uploading` | `processing`, `completed`, `failed`, `cancelled` |
+| `completed`, `failed`, `cancelled`, `skipped` | No further transitions (terminal) |
+
+Sources may move between the downloading, processing, and uploading stages as appropriate.
 the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
 or transitioned to another state. Invalid transitions raise `ValueError`. Parent jobs aggregate child
 counts, byte progress, and outcomes; mixed successful and skipped/cancelled children produce
