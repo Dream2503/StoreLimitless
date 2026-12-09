@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import Queue, Semaphore, Task, create_task, gather, sleep, to_thread
+from asyncio import Task, create_task, gather, sleep, to_thread
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
@@ -24,6 +24,7 @@ from core.discord_storage import Discord
 from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
 from core.transfers.progress import Progress, sample_transfer_rate
+from core.torrent.recovery import is_completed_torrent_file
 from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
                                    drain_group_members, probe_size)
 from core.ingestion.queue import ReservationSizeChanged
@@ -82,10 +83,6 @@ async def download_http_directory(
     items: list[JsonObject] = []
     work_items: list[tuple[int, HttpDirectoryEntry, Directory, JsonObject]] = []
     workers: list[Task[None]] = []
-    # An HTTP directory is a sequential file queue. Keep only one child
-    # downloading/staging/uploading at a time, regardless of free disk space.
-    file_semaphore = Semaphore(1)
-
     selected_entries = [
         (index, entry)
         for index, entry in enumerate(listing.entries)
@@ -252,6 +249,45 @@ async def download_http_directory(
             # Listing badges are estimates, sometimes rounded or stale. Only
             # source metadata can establish a bounded disk reservation.
             size = await probe_size(_http_size, entry.url, entry.referer)
+            if size is not None:
+                remote_file.size = size
+                existing = await File.get(
+                    file.username,
+                    did=int(target_directory.id),
+                    name=local_file_name,
+                    load_links=True,
+                )
+                expected_parts = (size + int(storage.MAX_SIZE) - 1) // int(storage.MAX_SIZE)
+                if is_completed_torrent_file(
+                    existing,
+                    directory_id=int(target_directory.id),
+                    name=local_file_name,
+                    size=size,
+                    expected_parts=expected_parts,
+                ):
+                    item.update({
+                        "size": size,
+                        "total": size,
+                        "transfer": size,
+                        "download_transfer": size,
+                        "download_total": size,
+                        "download_complete": True,
+                        "upload_transfer": size,
+                        "upload_total": size,
+                        "download_speed": 0.0,
+                        "download_eta": None,
+                        "upload_speed": 0.0,
+                        "upload_eta": None,
+                        "status": "completed",
+                        "message": "Already uploaded; skipped",
+                    })
+                    write_log(
+                        "INFO", storage, "HTTP DIRECTORY", file.username,
+                        f"Skipping already-uploaded HTTP directory file index={index} "
+                        f"path={target_path!r} size={size} file_id={existing.id}",
+                    )
+                    return
+
             for attempt in range(3):
                 item.update(size=size or 0, total=size or 0, download_total=size or 0, upload_total=size or 0)
                 remote_file.size = size or 0
@@ -385,13 +421,13 @@ async def download_http_directory(
                 f"Failed to import HTTP directory entry {target_path!r}: {sanitize_sensitive_urls(str(error))}",
             )
 
-    async def run_sequential(work) -> None:
-        async with file_semaphore:
-            await download_worker(work)
-
     try:
+        # Each file owns an independent disk lease. The global scheduler admits
+        # every file that fits the currently usable staging budget and keeps the
+        # remaining members queued. As uploads finish and leases are released,
+        # the next fitting files enter the rolling byte-budgeted window.
         for work in work_items:
-            workers.append(start_group_member(group_id, work[3], lambda work=work: run_sequential(work)))
+            workers.append(start_group_member(group_id, work[3], lambda work=work: download_worker(work)))
 
         while any(not worker.done() for worker in workers):
             if any(
