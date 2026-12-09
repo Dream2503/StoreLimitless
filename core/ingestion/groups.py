@@ -12,7 +12,7 @@ from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from core.config import TRANSFER_PATH
-from core.ingestion.queue import upload_manager, drain_task
+from core.ingestion.queue import upload_manager, drain_task, ReservationSizeChanged
 from core.ingestion.task_models import FileTask, FileTaskStatus, TASK_TRANSITIONS, TERMINAL_TASK_STATUSES
 from core.utils import sanitize_sensitive_urls
 
@@ -267,6 +267,10 @@ async def group_file_slot(
                         FileTaskStatus.FAILED, error="Grouped worker exited without a terminal state",
                         error_type="IncompleteTask", message="Import failed",
                     )
+    except ReservationSizeChanged:
+        # The manager has returned the task to waiting state and released the old
+        # ticket. The source worker owns the bounded retry/requeue decision.
+        raise
     except CancelledError:
         if task.status not in TERMINAL_TASK_STATUSES:
             task.transition(FileTaskStatus.CANCELLED, message="Cancelled")
