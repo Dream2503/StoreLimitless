@@ -51,6 +51,26 @@ def reservation_bytes(size: int) -> int:
     return max(0, size) + max(16 * _MIB, max(0, size) // 100)
 
 
+def usable_disk_capacity() -> int:
+    """Maximum transfer-space budget after the filesystem safety reserve."""
+    usage = disk_usage(TRANSFER_PATH)
+    return max(0, usage.total - safety_bytes(usage.total))
+
+
+def max_torrent_file_size(piece_length: int) -> int:
+    """Largest single torrent file that fits with boundary-piece and allocation overhead."""
+    piece_overhead = max(0, int(piece_length)) * 2
+    capacity = usable_disk_capacity()
+    low, high = 0, capacity
+    while low < high:
+        middle = (low + high + 1) // 2
+        if reservation_bytes(middle + piece_overhead) <= capacity:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
 def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
                    active_count: int, *, shared_unknown_ids: set[str] | None = None,
                    unknown_active: bool = False) -> str | None:
@@ -85,6 +105,7 @@ class DiskLease:
     ticket_id: str
     root: Path
     budget: int
+    exclusive: bool = False
     stop: Event = field(default_factory=Event)
     guard: RLock = field(default_factory=RLock)
 
@@ -106,11 +127,17 @@ class IngestionUploadTicket:
     ready: Future | None = None
     queued_at: float = field(default_factory=time)
     shared_unknown: bool = False
+    exclusive: bool = False
 
 
 def staging_root(fallback: Path) -> Path:
     lease = _held.get()
     return lease.root if lease is not None else fallback
+
+
+def is_exclusive_ingestion() -> bool:
+    lease = _held.get()
+    return bool(lease is not None and lease.exclusive)
 
 
 def stop_staging() -> None:
@@ -257,6 +284,9 @@ async def cache_disk_space(size: int):
         if _unknown_active - _shared_unknown_active:
             yield False
             return
+        if any(lease.exclusive for lease in _active_leases.values()):
+            yield False
+            return
         active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                   for tid, lease in _active_leases.items()]
         available, _ = await _capacity(active)
@@ -283,6 +313,8 @@ async def _schedule() -> None:
                 while _waiting:
                     active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                               for tid, lease in _active_leases.items()]
+                    if any(lease.exclusive for lease in _active_leases.values()):
+                        break
                     if available is None:
                         available, _ = await _capacity(active)
                     # Unguarded/native unknown sources retain exclusive admission.
@@ -297,15 +329,29 @@ async def _schedule() -> None:
                                if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
                     if not waiting:
                         break
-                    oldest = _waiting[waiting[0][0]]
-                    if MAX_BYPASS_WAIT_SECONDS is not None and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS and active:
-                        waiting = waiting[:1]
-                    candidate = choose_fitting(
-                        waiting, available, len(active),
-                        shared_unknown_ids={tid for tid, size in waiting
-                                            if size is None and _waiting[tid].shared_unknown},
-                        unknown_active=bool(_unknown_active),
+                    exclusive_waiting = next(
+                        (tid for tid, _ in waiting if _waiting[tid].exclusive),
+                        None,
                     )
+                    if exclusive_waiting is not None:
+                        # An oversized aggregate torrent must drain existing work,
+                        # then own the only staging lease until it finishes.
+                        if active:
+                            break
+                        candidate = exclusive_waiting
+                        exclusive_size = _waiting[candidate].size
+                        if exclusive_size is None or reservation_bytes(exclusive_size) > available:
+                            candidate = None
+                    else:
+                        oldest = _waiting[waiting[0][0]]
+                        if MAX_BYPASS_WAIT_SECONDS is not None and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS and active:
+                            waiting = waiting[:1]
+                        candidate = choose_fitting(
+                            waiting, available, len(active),
+                            shared_unknown_ids={tid for tid, size in waiting
+                                                if size is None and _waiting[tid].shared_unknown},
+                            unknown_active=bool(_unknown_active),
+                        )
                     if candidate is None:
                         if time() - last_blocked_log >= 30:
                             last_blocked_log = time()
@@ -317,7 +363,7 @@ async def _schedule() -> None:
                         break
                     ticket = _waiting[candidate]
                     budget = available if ticket.size is None else reservation_bytes(ticket.size)
-                    lease = DiskLease(ticket.ticket_id, ticket.root, budget)
+                    lease = DiskLease(ticket.ticket_id, ticket.root, budget, exclusive=ticket.exclusive)
                     # Track unknown status separately; its real budget remains usable.
                     _active_leases[candidate] = lease
                     _waiting.pop(candidate)
@@ -427,7 +473,8 @@ async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLeas
 async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
                                    root: Path | None = None,
-                                   shared_unknown: bool = False) -> IngestionUploadTicket:
+                                   shared_unknown: bool = False,
+                                   exclusive: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
     if inherited is not None:
         return IngestionUploadTicket(inherited.ticket_id, claimed=True, inherited=True)
@@ -438,9 +485,11 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     if not root.is_relative_to(TRANSFER_PATH.resolve()):
         raise ValueError("Invalid transfer staging directory")
     size = None if size is None else max(0, int(size))
+    if exclusive and size is None:
+        raise ValueError("Exclusive ingestion requires a known per-file staging size")
     ticket = IngestionUploadTicket(tid, label=str(label)[:160],
                                    username=username, size=size, root=root,
-                                   shared_unknown=shared_unknown)
+                                   shared_unknown=shared_unknown, exclusive=exclusive)
     ticket.ready = get_running_loop().create_future()
     async with _admission:
         usage = disk_usage(TRANSFER_PATH)
@@ -451,7 +500,8 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
         _waiting[tid] = ticket
     _wakeup.set()
     write_log("INFO", Database, "UPLOAD QUEUE", username or "system",
-              f"Queued ticket={tid} name={ticket.label!r} expected_bytes={size if size is not None else 'unknown'}")
+              f"Queued ticket={tid} name={ticket.label!r} expected_bytes={size if size is not None else 'unknown'} "
+              f"exclusive={exclusive}")
     return ticket
 
 
