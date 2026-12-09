@@ -430,10 +430,10 @@ The lifecycle transition contract is explicit:
 |---|---|
 | `pending` | `waiting_for_disk_capacity`, `admitted`, `failed`, `cancelled`, `skipped` |
 | `waiting_for_disk_capacity` | `admitted`, `failed`, `cancelled`, `skipped` |
-| `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled` |
-| `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled` |
-| `processing` | `downloading`, `uploading`, `completed`, `failed`, `cancelled` |
-| `uploading` | `processing`, `completed`, `failed`, `cancelled` |
+| `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
+| `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
+| `processing` | `downloading`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
+| `uploading` | `processing`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
 | `completed`, `failed`, `cancelled`, `skipped` | No further transitions (terminal) |
 
 Sources may move between the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
@@ -451,6 +451,36 @@ their existing contract until a coordinated API/frontend migration.
 The task registry is orchestration state only. It does not persist to Redis or SQLite and does not
 replace PostgreSQL as the authority for durable file metadata. Parent jobs group tasks for display and
 aggregate progress; they are never disk-admission units.
+
+### Browser and direct HTTP uploads through the Upload Manager
+
+Normal browser uploads and direct single-file HTTP links now register individual canonical tasks with
+the process-wide `upload_manager`. Existing upload endpoints, chunk requests, batch payloads, and
+frontend tray response remain unchanged. The existing upload job ID is also the task and disk-ticket
+ID, so legacy queue-position/status projections continue to work.
+
+For browser uploads, the frontend still submits a parent batch and starts each browser file through
+the existing `POST /auth/upload` endpoint. The backend creates a `FileTask` for that child file and
+associates it with the in-memory parent batch. Each file receives its own disk reservation and admission
+context. A large batch is never reserved as one aggregate task. Chunk ingress progress updates the
+file task, and the reservation is held until active ingress drains, the chunk producer stops, and
+temporary session/staging files are removed.
+
+For a direct HTTP URL, the backend first checks whether a trailing-slash URL is actually a directory
+listing. Directory listings continue through the existing group path and are not migrated here. A
+direct file URL receives a deferred `FileTask` before the source-size probe; after probing, its
+individual ticket is enqueued with the estimated peak staging requirement. Unknown sizes use the
+manager's guarded shared-unknown reservation. If the response reveals a larger size before payload
+writing, the same task is returned to `waiting_for_disk_capacity` and requeued with the corrected
+reservation, retaining the existing bounded retry behavior.
+
+Both paths share the same global admission queue and reservation registry. Cancellation is reflected
+in the canonical task while preserving the existing worker cancellation and API behavior. A granted
+reservation that has not entered its writer can be released immediately; once a writer has entered,
+the reservation remains held until in-flight work drains and cleanup finishes.
+
+HTTP directory groups, torrent, Google Drive, YouTube, and playlist sources remain on their existing
+compatibility admission paths and are intentionally not migrated in this phase.
 
 ### Browser file upload
 
