@@ -20,6 +20,8 @@ except ImportError:  # pragma: no cover - exercised by environments without the 
 @unittest.skipIf(lt is None, "python-libtorrent is not installed")
 class TorrentSelectiveStorageTests(unittest.TestCase):
     def test_only_selected_file_is_wanted_and_boundary_data_stays_bounded(self):
+        self.assertTrue(hasattr(lt, "file_prio_alert"))
+        self.assertTrue(hasattr(lt, "options_t"))
         with tempfile.TemporaryDirectory(prefix="sl-lt-seed-") as seed_name, \
                 tempfile.TemporaryDirectory(prefix="sl-lt-stage-") as stage_name:
             seed_root = Path(seed_name)
