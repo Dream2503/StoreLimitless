@@ -816,14 +816,18 @@ class UploadManager:
         task.cancellation_requested = True
         ticket = self._task_tickets.get(task_id)
         lease = _active_leases.get(task_id)
-        if lease is not None:
-            lease.stop.set()
-            task.transition(FileTaskStatus.CANCELLED, message=message)
-        else:
-            if ticket is not None:
-                await cancel_ingestion_upload(ticket)
-            task.transition(FileTaskStatus.CANCELLED, message=message)
+        if lease is not None and ticket is not None and ticket.heartbeat is None:
+            # The scheduler granted capacity but the worker has not entered the
+            # writer context yet. No staging I/O can be active, so release now.
+            await cancel_ingestion_upload(ticket)
             self._task_tickets.pop(task_id, None)
+            lease = None
+        elif lease is not None:
+            lease.stop.set()
+        elif ticket is not None:
+            await cancel_ingestion_upload(ticket)
+            self._task_tickets.pop(task_id, None)
+        task.transition(FileTaskStatus.CANCELLED, message=message)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
         self._refresh_parent(task.parent_source_job_id)
 
