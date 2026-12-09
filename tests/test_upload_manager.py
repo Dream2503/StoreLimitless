@@ -519,7 +519,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             tasks.append(task)
         self.assertEqual(len(parent.task_ids), 4)
-        self.assertEqual(len({task.task_id for task in tasks}), 3)
+        self.assertEqual(len({task.task_id for task in tasks}), 4)
         self.assertEqual({task.parent_source_job_id for task in tasks}, {parent_id})
         self.assertTrue(all(task.source_type == "torrent" for task in tasks))
         self.assertFalse(queue.upload_manager.has_file_task_ticket(parent_id))
