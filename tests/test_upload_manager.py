@@ -111,6 +111,12 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(grown, 80 * queue._MIB)
             self.assertEqual(queue.upload_manager.current_reservation(), 80 * queue._MIB)
 
+    async def test_capacity_snapshot_accounts_for_active_reservations(self):
+        ticket = await queue.upload_manager.register_task("capacity", "alice", size=32 * queue._MIB)
+        async with queue.upload_manager.admit(ticket):
+            available = await queue.upload_manager.capacity()
+            self.assertLess(available, queue.usable_disk_capacity())
+
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
         first = await queue.upload_manager.register_task("large", "alice", size=480 * queue._MIB)
