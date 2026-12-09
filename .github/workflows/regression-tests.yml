@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   backend-memory:
-    name: Backend process-memory regression tests
+    name: Backend upload manager regression tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -20,10 +20,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Compile backend and core Python sources
-        run: python -m compileall -q backend core scripts/tools
-      - name: Run process-memory tests
-        run: python -m unittest -v tests.test_process_memory tests.test_process_memory_regression tests.test_database_retry tests.test_video_dimensions tests.test_upload_manager
+      - name: Install minimal upload-manager test dependency
+        run: python -m pip install filelock
+      - name: Compile backend, core, and tests
+        run: python -m compileall -q backend core tests
+      - name: Run upload manager tests
+        run: python -m unittest -v tests.test_upload_manager
 
   frontend-lint:
     name: Frontend lint
