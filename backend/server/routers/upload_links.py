@@ -482,8 +482,7 @@ async def upload_link(
                 )
 
             size = await estimate_link_space(
-                link, user.username, selected_torrent_files,
-                selected_http_files, selected_playlist_videos,
+                link, user.username, selected_http_files, selected_playlist_videos,
             )
             if is_managed_media_file:
                 task_root = managed_media_task_root
