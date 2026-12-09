@@ -16,6 +16,7 @@ from pathlib import Path
 from shutil import disk_usage
 from threading import Event, RLock
 from time import time
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from core.ingestion.task_models import FileTask, FileTaskStatus, ParentSourceJob, TERMINAL_TASK_STATUSES
@@ -785,6 +786,7 @@ class UploadManager:
         parent.progress_total = sum(
             item.progress_total or item.estimated_size or 0 for item in children
         )
+        parent.progress_percent = min(100.0, parent.progress_bytes * 100.0 / parent.progress_total) if parent.progress_total else 0.0
         if any(item.started_at is not None for item in children) and parent.started_at is None:
             parent.started_at = next(item.started_at for item in children if item.started_at is not None)
         if children and all(item.status in TERMINAL_TASK_STATUSES for item in children):
@@ -793,9 +795,7 @@ class UploadManager:
                 "cancelled" if parent.cancelled_tasks == len(children) else
                 "completed"
             )
-            parent.completed_at = parent.completed_at or __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc
-            )
+            parent.completed_at = parent.completed_at or datetime.now(timezone.utc)
         elif any(item.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}
                  for item in children):
             parent.status = "active"
@@ -858,9 +858,7 @@ class UploadManager:
             "waiting_tasks": waiting,
             "tasks": tasks,
             "parent_jobs": parents,
-            "captured_at": __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc
-            ).isoformat(),
+            "captured_at": datetime.now(timezone.utc).isoformat(),
         }
 
     def admit(self, ticket: IngestionUploadTicket) -> AbstractAsyncContextManager[None]:
