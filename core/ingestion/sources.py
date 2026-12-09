@@ -1650,16 +1650,12 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                 if current_priorities[index] != 0:
                                     raise RuntimeError("Could not disable completed torrent file")
 
-                                # Flush native writes and close libtorrent's file pool
-                                # before unlinking, otherwise an open descriptor can keep
-                                # the deleted file's disk blocks allocated.
+                                # flush_cache writes pending native data and closes
+                                # libtorrent's open file handles. Wait for its alert before
+                                # unlinking so deleted files actually release disk blocks.
                                 session.pop_alerts()
                                 handle.flush_cache()
                                 await wait_alert("cache_flushed_alert")
-                                release_files = getattr(handle, "release_files", None)
-                                if not callable(release_files):
-                                    raise RuntimeError("Libtorrent cannot release completed file handles")
-                                release_files()
 
                                 local_path = paths[index]
                                 if (local_path.is_file() and not local_path.is_symlink()
