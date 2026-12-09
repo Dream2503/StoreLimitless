@@ -609,7 +609,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
     const folderLabel = (folder) => {
         const state = selectionState(folder.fileIndexes);
         return (
-            <div key={folder.path} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2.5 transition-colors hover:bg-[#19231c]">
+            <div key={`folder-${folder.path}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2.5 transition-colors hover:bg-[#19231c]">
                 <button
                     type="button"
                     data-torrent-file-row="true"
@@ -657,7 +657,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
             : file.size_known === false ? "Size unknown" : formatFileSize(Number(file.size) || 0);
         return (
             <button
-                key={fileIndex}
+                key={`file-${fileIndex}`}
                 type="button"
                 data-torrent-file-row="true"
                 role="checkbox"
