@@ -264,13 +264,27 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             task_id="http-bob", username="bob", source_type="http",
             original_filename="remote.bin", estimated_size=480 * queue._MIB,
         )
+        torrent_parent = queue.upload_manager.register_parent_job(
+            "torrent-queue-parent", username="charlie", source_type="torrent",
+            name="Competing torrent",
+        )
+        torrent = await queue.upload_manager.register_file_task(
+            task_id="torrent-queue-file", parent_source_job_id=torrent_parent.job_id,
+            username="charlie", source_type="torrent",
+            original_filename="movie.mkv", estimated_size=480 * queue._MIB,
+        )
         async with queue.upload_manager.admit_file_task(browser.task_id):
             snapshot = await queue.upload_manager.snapshot()
             self.assertEqual([item["task_id"] for item in snapshot["active_tasks"]], ["browser-alice"])
-            self.assertEqual([item["task_id"] for item in snapshot["waiting_tasks"]], ["http-bob"])
-            self.assertGreater(snapshot["waiting_tasks"][0]["queue_position"], 0)
+            self.assertEqual(
+                {item["task_id"] for item in snapshot["waiting_tasks"]},
+                {"http-bob", "torrent-queue-file"},
+            )
+            self.assertTrue(all(item["queue_position"] > 0 for item in snapshot["waiting_tasks"]))
             await queue.upload_manager.cancel_file_task(direct_http.task_id)
         self.assertEqual(browser.status, FileTaskStatus.FAILED)
+        async with queue.upload_manager.admit_file_task(torrent.task_id):
+            self.assertEqual(torrent.status, FileTaskStatus.ADMITTED)
 
     async def test_multiple_browser_batches_create_independent_file_tickets(self):
         first_parent = queue.upload_manager.register_parent_job(
@@ -332,9 +346,9 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
 
 
-    async def test_http_browser_drive_youtube_and_torrent_children_share_one_global_queue(self):
+    async def test_http_drive_youtube_and_torrent_children_share_one_global_queue(self):
         self.disk = DiskUsage(1126 * queue._MIB, 0, 1126 * queue._MIB)
-        sources = ("http_directory", "google_drive_folder", "youtube", "torrent", "browser")
+        sources = ("http_directory", "google_drive_folder", "youtube", "torrent")
         records = []
         for index, source_type in enumerate(sources):
             group_id = f"mixed-{source_type}"
@@ -378,7 +392,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         snapshot = await queue.upload_manager.snapshot()
         self.assertEqual(len(snapshot["active_tasks"]), 1)
-        self.assertEqual(len(snapshot["waiting_tasks"]), 4)
+        self.assertEqual(len(snapshot["waiting_tasks"]), 3)
         release_first.set()
         await first
         await asyncio.gather(second, third)
