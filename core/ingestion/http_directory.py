@@ -25,9 +25,13 @@ from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, 
 from core.ingestion.sources import ensure_torrent_directory, safe_torrent_component, torrent_relative_parts
 from core.transfers.progress import Progress, sample_transfer_rate
 from core.torrent.recovery import is_completed_torrent_file
-from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
-                                   drain_group_members, probe_size)
+from core.ingestion.groups import (
+    new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
+    sync_group_file_task, start_group_member, group_file_slot,
+    drain_group_members, probe_size,
+)
 from core.ingestion.queue import ReservationSizeChanged
+from core.config import TRANSFER_PATH
 
 
 # Compatibility re-exports keep callers of the original module working.
@@ -73,6 +77,11 @@ async def download_http_directory(
     # No group-level capacity lease or fixed worker count: each child is admitted
     # by the same scheduler as every other account's transfers.
     group_id = group_id or new_group_id()
+    ensure_group_parent(
+        group_id, username=file.username, source_type="http_directory",
+        name=listing.root_name, destination_directory=str(base_directory.path),
+        metadata={"selected_file_count": len(selected_files) if selected_files is not None else len(listing.entries)},
+    )
 
     progress = Progress(listing.root_name, "Creating directories", 0)
     progress.ingestion_type = "http_directory"
@@ -124,6 +133,13 @@ async def download_http_directory(
             "message": "Queued for download",
         }
         items.append(item)
+        task_id = member_ticket_id(group_id, index)
+        task_root = (TRANSFER_PATH / file.username / "http-directory" / group_id / task_id).resolve()
+        await register_group_file_task(
+            group_id, item, username=file.username, source_type="http_directory",
+            destination_directory=str(target_directory.path), root=task_root,
+            source_metadata={"source_url": entry.url, "relative_path": relative_path},
+        )
         work_items.append((index, entry, target_directory, item))
 
     def refresh_snapshot(message: str | None = None) -> None:
@@ -138,6 +154,7 @@ async def download_http_directory(
 
         sample_at = monotonic()
         for item in items:
+            sync_group_file_task(item)
             size = max(0, int(item.get("size") or item.get("total") or 0))
             status = str(item.get("status") or "queued")
             item_download = max(0, int(item.get("download_transfer") or 0))
@@ -298,12 +315,19 @@ async def download_http_directory(
                 item.update(size=size or 0, total=size or 0, download_total=size or 0, upload_total=size or 0)
                 remote_file.size = size or 0
                 try:
+                    task_id = str(item.get("_task_id") or member_ticket_id(group_id, index))
+                    task_root = (TRANSFER_PATH / file.username / "http-directory" / group_id / task_id).resolve()
                     async with group_file_slot(
                         group_id, item, file.username, size,
-                        shared_unknown=(urlsplit(entry.url).hostname or "").lower().removeprefix("www.") != "drive.google.com",
+                        shared_unknown=True, source_type="http_directory",
+                        destination_directory=str(target_directory.path), root=task_root,
+                        source_metadata={"source_url": entry.url, "relative_path": target_path},
                     ):
-                        async with aclosing(download_unprocessed_link(remote_file, entry.url, referer=entry.referer,
-                                                                            verify_reserved_size=True)) as download_stream:
+                        async with aclosing(download_unprocessed_link(
+                            remote_file, entry.url, referer=entry.referer,
+                            verify_reserved_size=True, staging_directory=task_root,
+                            queue_slot_held=True,
+                        )) as download_stream:
                             async for child_progress in download_stream:
                                 declared_download_size = max(0, int(child_progress.download_total or 0))
                                 # Only use a stable source-size declaration here. child_progress.total
