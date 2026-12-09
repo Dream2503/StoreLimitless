@@ -332,9 +332,9 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
 
 
-    async def test_http_drive_and_youtube_children_share_one_global_queue(self):
+    async def test_http_browser_drive_youtube_and_torrent_children_share_one_global_queue(self):
         self.disk = DiskUsage(1126 * queue._MIB, 0, 1126 * queue._MIB)
-        sources = ("http_directory", "google_drive_folder", "youtube")
+        sources = ("http_directory", "google_drive_folder", "youtube", "torrent", "browser")
         records = []
         for index, source_type in enumerate(sources):
             group_id = f"mixed-{source_type}"
@@ -378,7 +378,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         snapshot = await queue.upload_manager.snapshot()
         self.assertEqual(len(snapshot["active_tasks"]), 1)
-        self.assertEqual(len(snapshot["waiting_tasks"]), 2)
+        self.assertEqual(len(snapshot["waiting_tasks"]), 4)
         release_first.set()
         await first
         await asyncio.gather(second, third)
