@@ -167,8 +167,9 @@ async def estimate_link_space(link: str, username: str,
     parsed = urlparse(link)
     host = (parsed.hostname or "").lower().removeprefix("www.")
     if parsed.scheme == "magnet":
-        estimate = await estimate_torrent_space(link, selected_torrent)
-        return int(estimate["required_bytes"])
+        # Torrent files are estimated individually after metadata resolution.
+        # Never convert a torrent's aggregate size into one disk reservation.
+        return None
     await to_thread(validate_public_url, link)
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
         return await to_thread(_youtube_size, link, username, selected_videos)
