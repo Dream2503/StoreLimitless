@@ -33,8 +33,11 @@ _scheduler: Task | None = None
 _scheduler_stopping = False
 _waiting: dict[str, IngestionUploadTicket] = {}
 _active_leases: dict[str, DiskLease] = {}
-# Optional fairness policy; None preserves unrestricted smaller-job bypass.
-MAX_BYPASS_WAIT_SECONDS: float | None = None
+_tickets: dict[str, IngestionUploadTicket] = {}
+# A blocked head task gets priority after this bounded bypass window.
+MAX_BYPASS_WAIT_SECONDS: float | None = 30.0
+# Prevent one account from occupying every active staging lease.
+MAX_ACTIVE_PER_USER = 2
 INSTANCE_ID = uuid4().hex
 _MIB = 1024 ** 2
 _GIB = 1024 ** 3
@@ -78,9 +81,13 @@ def max_torrent_file_size(piece_length: int) -> int:
 
 def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
                    active_count: int, *, shared_unknown_ids: set[str] | None = None,
-                   unknown_active: bool = False) -> str | None:
-    """Oldest job that fits; guarded HTTP may borrow unreserved capacity."""
+                   unknown_active: bool = False,
+                   blocked_ids: set[str] | None = None) -> str | None:
+    """Oldest eligible job that fits; guarded HTTP may borrow unreserved capacity."""
+    blocked_ids = blocked_ids or set()
     for tid, size in waiting:
+        if tid in blocked_ids:
+            continue
         if size is None:
             if (not unknown_active and available >= 64 * _MIB
                     and (active_count == 0 or tid in (shared_unknown_ids or ()))):
@@ -197,8 +204,7 @@ def guard_media_progress(*, merging: bool = False) -> None:
 class ReservationSizeChanged(OSError):
     """A source needs a different reservation before any payload is staged."""
 
-    def __init__(self, size: int | None, budget: int):
-        self.size = size
+    def __init__(self, size: int | None, budget: int):        self.size = size
         super().__init__(f"Source requires {'unknown' if size is None else size} bytes; reserved={budget} bytes")
 
 
@@ -225,6 +231,40 @@ async def require_staging_size(size: int | None) -> None:
         _wakeup.set()
         write_log("INFO", Database, "UPLOAD QUEUE", "server",
                   f"Resolved unknown size ticket={lease.ticket_id} reserved_bytes={budget}")
+
+
+async def grow_staging_reservation(required_total: int) -> int:
+    """Atomically grow the current task's reservation before writing more bytes.
+
+    The caller supplies the peak total staging requirement, including temporary
+    copies/mux workspace. This waits for globally available capacity and never
+    permits the writer to exceed its granted lease.
+    """
+    lease = _held.get()
+    if lease is None:
+        raise RuntimeError("Reservation growth requires an active upload task")
+    required_total = max(0, int(required_total))
+    if required_total <= lease.budget:
+        return lease.budget
+    while True:
+        if lease.stop.is_set():
+            raise OSError("Transfer cancelled")
+        async with _admission:
+            if _active_leases.get(lease.ticket_id) is not lease:
+                raise OSError("Upload reservation is no longer active")
+            active = [(tid, {"root": str(item.root), "budget": item.budget})
+                      for tid, item in _active_leases.items()]
+            available, _ = await _capacity(active)
+            additional = required_total - lease.budget
+            if additional <= available:
+                lease.budget = required_total
+                _wakeup.set()
+                return lease.budget
+        try:
+            await wait_for(_wakeup.wait(), timeout=1.0)
+        except AsyncTimeoutError:
+            pass
+        _wakeup.clear()
 
 
 def guarded_write(destination, data: bytes):
@@ -358,10 +398,24 @@ async def _schedule() -> None:
                             candidate = None
                     else:
                         oldest = _waiting[waiting[0][0]]
-                        if MAX_BYPASS_WAIT_SECONDS is not None and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS and active:
+                        aged_head = (MAX_BYPASS_WAIT_SECONDS is not None
+                                     and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS)
+                        active_by_user: dict[str, int] = {}
+                        for lease_id in _active_leases:
+                            active_ticket = _tickets.get(lease_id)
+                            if active_ticket is not None and active_ticket.username:
+                                active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
+                        blocked_ids = {tid for tid, _ in waiting
+                                       if _waiting[tid].username and
+                                       active_by_user.get(_waiting[tid].username, 0) >= MAX_ACTIVE_PER_USER}
+                        if aged_head:
+                            # Do not let newer tasks bypass an aged head, even if
+                            # that means waiting for active reservations to drain.
                             waiting = waiting[:1]
+                            blocked_ids.discard(waiting[0][0])
                         candidate = choose_fitting(
                             waiting, available, len(active),
+                            blocked_ids=blocked_ids,
                             shared_unknown_ids={tid for tid, size in waiting
                                                 if size is None and _waiting[tid].shared_unknown},
                             unknown_active=bool(_unknown_active),
@@ -397,8 +451,7 @@ async def _schedule() -> None:
             write_log("WARNING", Database, "UPLOAD QUEUE", "server",
                       f"Admission deferred ({type(error).__name__})")
         try:
-            await wait_for(_wakeup.wait(), timeout=1.0)
-        except AsyncTimeoutError:
+            await wait_for(_wakeup.wait(), timeout=1.0)        except AsyncTimeoutError:
             pass
         _wakeup.clear()
 
@@ -514,6 +567,7 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
         if tid in _waiting or tid in _active_leases:
             raise RuntimeError("Duplicate disk reservation")
         _waiting[tid] = ticket
+        _tickets[tid] = ticket
     _wakeup.set()
     write_log("INFO", Database, "UPLOAD QUEUE", username or "system",
               f"Queued ticket={tid} name={ticket.label!r} expected_bytes={size if size is not None else 'unknown'} "
@@ -528,6 +582,7 @@ async def _release(ticket: IngestionUploadTicket) -> None:
         _active_leases.pop(ticket.ticket_id, None)
         _unknown_active.discard(ticket.ticket_id)
         _shared_unknown_active.discard(ticket.ticket_id)
+        _tickets.pop(ticket.ticket_id, None)
         if ticket.ready is not None and not ticket.ready.done():
             ticket.ready.cancel()
     _wakeup.set()
@@ -570,3 +625,42 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
         if lease is not None:
             write_log("INFO", Database, "UPLOAD QUEUE", ticket.username or "system",
                       f"Released disk reservation ticket={ticket.ticket_id}")
+
+class UploadManager:
+    """Single public abstraction for process-wide upload admission and disk reservations.
+
+    The manager deliberately reuses this module's sole scheduler and lease
+    registry. It does not create a second queue or scheduler.
+    """
+
+    async def register_task(self, label: str = "upload", username: str = "", *,
+                            size: int | None = None, task_id: str | None = None,
+                            root: Path | None = None, shared_unknown: bool = False,
+                            exclusive: bool = False) -> IngestionUploadTicket:
+        return await enqueue_ingestion_upload(label, username, size=size,
+                                              ticket_id=task_id, root=root,
+                                              shared_unknown=shared_unknown,
+                                              exclusive=exclusive)
+
+    def admit(self, ticket: IngestionUploadTicket):
+        return ingestion_upload_slot(ticket)
+
+    async def cancel(self, ticket: IngestionUploadTicket) -> None:
+        await cancel_ingestion_upload(ticket)
+
+    async def queue_positions(self) -> dict[str, int]:
+        return await queue_positions()
+
+    async def grow_reservation(self, required_total: int) -> int:
+        return await grow_staging_reservation(required_total)
+
+    def capacity(self) -> int:
+        return usable_disk_capacity()
+
+    def current_reservation(self) -> int:
+        return disk_lease_budget()
+
+
+# One process-wide manager instance. Legacy module-level functions below remain
+# as compatibility adapters and delegate to the same scheduler/lease registry.
+upload_manager = UploadManager()
