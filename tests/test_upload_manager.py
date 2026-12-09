@@ -246,6 +246,87 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+
+    async def test_browser_and_direct_http_tasks_compete_in_one_global_queue(self):
+        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
+        browser = await queue.upload_manager.register_file_task(
+            task_id="browser-alice", username="alice", source_type="browser",
+            original_filename="browser.bin", estimated_size=480 * queue._MIB,
+        )
+        direct_http = await queue.upload_manager.register_file_task(
+            task_id="http-bob", username="bob", source_type="http",
+            original_filename="remote.bin", estimated_size=480 * queue._MIB,
+        )
+        async with queue.upload_manager.admit_file_task(browser.task_id):
+            snapshot = await queue.upload_manager.snapshot()
+            self.assertEqual([item["task_id"] for item in snapshot["active_tasks"]], ["browser-alice"])
+            self.assertEqual([item["task_id"] for item in snapshot["waiting_tasks"]], ["http-bob"])
+            self.assertGreater(snapshot["waiting_tasks"][0]["queue_position"], 0)
+            await queue.upload_manager.cancel_file_task(direct_http.task_id)
+        self.assertEqual(browser.status, FileTaskStatus.FAILED)
+
+    async def test_multiple_browser_batches_create_independent_file_tickets(self):
+        first_parent = queue.upload_manager.register_parent_job(
+            "batch-one", username="alice", source_type="browser_batch",
+        )
+        second_parent = queue.upload_manager.register_parent_job(
+            "batch-two", username="bob", source_type="browser_batch",
+        )
+        for parent, task_id in (
+            (first_parent, "batch-one-file-1"),
+            (first_parent, "batch-one-file-2"),
+            (second_parent, "batch-two-file-1"),
+        ):
+            await queue.upload_manager.register_file_task(
+                task_id=task_id, parent_source_job_id=parent.job_id,
+                username=parent.username, source_type="browser",
+                original_filename=f"{task_id}.bin", estimated_size=16 * queue._MIB,
+            )
+        self.assertEqual(len(queue._waiting), 3)
+        self.assertEqual(len({ticket.ticket_id for ticket in queue._waiting.values()}), 3)
+        self.assertEqual(first_parent.total_tasks, 2)
+        self.assertEqual(second_parent.total_tasks, 1)
+
+    async def test_deferred_direct_http_task_is_enqueued_after_size_probe(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="http-deferred", username="alice", source_type="http",
+            original_filename="remote.bin", defer_admission=True,
+            source_metadata={"probe": "pending"},
+        )
+        self.assertEqual(task.status, FileTaskStatus.PENDING)
+        self.assertNotIn(task.task_id, queue._task_tickets)
+        await queue.upload_manager.enqueue_file_task(
+            task.task_id, estimated_size=64 * queue._MIB,
+            peak_staging_requirement=64 * queue._MIB,
+        )
+        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertIn(task.task_id, queue._task_tickets)
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+
+    async def test_direct_http_size_mismatch_requeues_same_task(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="http-retry", username="alice", source_type="http",
+            original_filename="remote.bin", estimated_size=32 * queue._MIB,
+        )
+        with self.assertRaises(queue.ReservationSizeChanged):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                raise queue.ReservationSizeChanged(80 * queue._MIB, queue.disk_lease_budget())
+        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertNotIn(task.task_id, queue._task_tickets)
+        await queue.upload_manager.retry_file_task(
+            task.task_id, estimated_size=80 * queue._MIB,
+            peak_staging_requirement=80 * queue._MIB,
+        )
+        self.assertIn(task.task_id, queue._task_tickets)
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertNotIn(task.task_id, queue._active_leases)
+
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
         first = await queue.upload_manager.register_task("large", "alice", size=480 * queue._MIB)
