@@ -137,17 +137,32 @@ async def download_torrent_tasks(
             options = getattr(libtorrent, "options_t", None)
             delete_flag = getattr(options, "delete_files", getattr(type(session), "delete_files", 1))
             session.remove_torrent(handle, delete_flag)
-            await wait_alert(
-                session, "torrent_deleted_alert", {"torrent_delete_failed_alert"}, timeout=45,
-            )
-            return
+            # The task reservation stays held until libtorrent confirms that
+            # deletion has finished (or failed) and no native handle owns the root.
+            while True:
+                for alert in session.pop_alerts():
+                    name = type(alert).__name__
+                    if name == "torrent_deleted_alert":
+                        return
+                    if name == "torrent_delete_failed_alert":
+                        write_log(
+                            "WARNING", storage, "TORRENT", file.username,
+                            "libtorrent could not delete task staging; removing it after native handle shutdown: "
+                            + sanitize_sensitive_urls(str(alert))[:160],
+                        )
+                        return
+                await sleep(.05)
         session.remove_torrent(handle)
-        deadline = monotonic() + 15
-        while monotonic() < deadline:
-            if not handle.in_session():
-                return
+        while handle.in_session():
             await sleep(.02)
-        raise TimeoutError("Native torrent handle did not leave its shared session")
+
+    async def shield_cleanup(awaitable) -> None:
+        cleanup_task = create_task(awaitable)
+        try:
+            await asyncio.shield(cleanup_task)
+        except CancelledError:
+            await cleanup_task
+            raise
 
     async def flush_handle(session, handle) -> None:
         session.pop_alerts()
@@ -299,7 +314,7 @@ async def download_torrent_tasks(
                         handle = None
                     finally:
                         if handle is not None:
-                            await asyncio.shield(
+                            await shield_cleanup(
                                 remove_handle(session, handle, delete_files=True)
                             )
 
@@ -385,7 +400,7 @@ async def download_torrent_tasks(
                 # If admission was cancelled before the body started, this root
                 # is still empty. If a native handle existed, its inner finally
                 # has removed it before the task reservation can be released.
-                await asyncio.shield(remove_task_root(task_root))
+                await shield_cleanup(remove_task_root(task_root))
 
     parent_root = (TRANSFER_PATH / "torrent-download" / uuid4().hex).resolve()
     session = None
@@ -558,6 +573,7 @@ async def download_torrent_tasks(
                         if not worker.done():
                             worker.cancel()
                 refresh()
+                yield progress
                 await sleep(.2)
             await gather(*workers, return_exceptions=True)
 
