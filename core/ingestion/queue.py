@@ -105,9 +105,9 @@ class DiskLease:
     ticket_id: str
     root: Path
     budget: int
-    exclusive: bool = False
     stop: Event = field(default_factory=Event)
     guard: RLock = field(default_factory=RLock)
+    exclusive: bool = False
 
 
 _held: ContextVar[DiskLease | None] = ContextVar("disk_upload_lease", default=None)
