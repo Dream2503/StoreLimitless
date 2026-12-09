@@ -57,18 +57,23 @@ def usable_disk_capacity() -> int:
     return max(0, usage.total - safety_bytes(usage.total))
 
 
-def max_torrent_file_size(piece_length: int) -> int:
-    """Largest single torrent file that fits with boundary-piece and allocation overhead."""
-    piece_overhead = max(0, int(piece_length)) * 2
+def max_staging_file_size(overhead: int = 0) -> int:
+    """Largest individual staged file that fits the configured transfer filesystem."""
+    overhead = max(0, int(overhead))
     capacity = usable_disk_capacity()
     low, high = 0, capacity
     while low < high:
         middle = (low + high + 1) // 2
-        if reservation_bytes(middle + piece_overhead) <= capacity:
+        if reservation_bytes(middle + overhead) <= capacity:
             low = middle
         else:
             high = middle - 1
     return low
+
+
+def max_torrent_file_size(piece_length: int) -> int:
+    """Largest torrent file that fits, including boundary-piece overhead."""
+    return max_staging_file_size(max(0, int(piece_length)) * 2)
 
 
 def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
