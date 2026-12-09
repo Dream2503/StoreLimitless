@@ -137,8 +137,9 @@ async def cancel_group_file_tasks(
         if task is None or task.status in TERMINAL_TASK_STATUSES:
             continue
         file_index = int(task.metadata.get("file_index", 0))
-        request_group_cancel(group_id, file_index)
-        await upload_manager.cancel_file_task(task_id, message=message)
+        result = request_group_cancel(group_id, file_index)
+        if result not in _TERMINAL:
+            await upload_manager.cancel_file_task(task_id, message=message)
 
 
 async def drain_group_members(tasks: list[Task]) -> None:
