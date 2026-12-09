@@ -692,8 +692,9 @@ class UploadManager:
                                  root: Path | None = None,
                                  source_metadata: dict[str, object] | None = None,
                                  shared_unknown: bool = False,
-                                 exclusive: bool = False) -> FileTask:
-        """Register one canonical file task and its matching global disk ticket."""
+                                 exclusive: bool = False,
+                                 defer_admission: bool = False) -> FileTask:
+        """Create one canonical file task and optionally enqueue its disk ticket."""
         identifier = task_id or uuid4().hex
         if identifier in self._file_tasks:
             raise RuntimeError("Duplicate file-task ID")
@@ -705,34 +706,83 @@ class UploadManager:
             or (parent.user_id and user_id and parent.user_id != user_id)
         ):
             raise PermissionError("File task owner does not match parent source job")
-        peak = peak_staging_requirement
-        if peak is None:
-            peak = estimated_size
-        if peak is not None:
-            peak = max(0, int(peak))
+        peak = peak_staging_requirement if peak_staging_requirement is not None else estimated_size
+        peak = None if peak is None else max(0, int(peak))
         estimated = None if estimated_size is None else max(0, int(estimated_size))
-        ticket = await enqueue_ingestion_upload(
-            original_filename or "upload", username, size=peak, ticket_id=identifier,
-            root=root, shared_unknown=shared_unknown, exclusive=exclusive,
-            independent=True,
-        )
         task = FileTask(
             task_id=identifier, parent_source_job_id=parent_source_job_id,
             user_id=user_id, username=username, source_type=str(source_type or "unknown"),
             original_filename=str(original_filename)[:500],
             destination_directory=str(destination_directory),
             estimated_size=estimated, peak_staging_requirement=peak,
-            status=FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
-            queue_position=1, message="Waiting for disk capacity",
-            metadata=dict(source_metadata or {}),
+            status=FileTaskStatus.PENDING, queue_position=0,
+            message="Registered", metadata=dict(source_metadata or {}),
         )
         self._file_tasks[identifier] = task
-        self._task_tickets[identifier] = ticket
         if parent is not None:
             parent.task_ids.append(identifier)
             parent.total_tasks = len(parent.task_ids)
             self._refresh_parent(parent_source_job_id)
+        if not defer_admission:
+            try:
+                await self.enqueue_file_task(
+                    identifier, estimated_size=estimated,
+                    peak_staging_requirement=peak, root=root,
+                    shared_unknown=shared_unknown, exclusive=exclusive,
+                )
+            except Exception as error:
+                task.transition(FileTaskStatus.FAILED, error=str(error),
+                                error_type=type(error).__name__, message="Admission failed")
+                self._refresh_parent(parent_source_job_id)
+                raise
         return task
+
+    async def enqueue_file_task(self, task_id: str, *,
+                                estimated_size: int | None = None,
+                                peak_staging_requirement: int | None = None,
+                                root: Path | None = None,
+                                shared_unknown: bool = False,
+                                exclusive: bool = False) -> FileTask:
+        """Queue or re-queue a file task after its source size is known or corrected."""
+        task = self._require_task(task_id)
+        if task_id in self._task_tickets:
+            raise RuntimeError("File task already has a disk admission ticket")
+        if task.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
+            raise RuntimeError(f"Cannot enqueue file task in state {task.status.value}")
+        estimated = task.estimated_size if estimated_size is None else max(0, int(estimated_size))
+        peak = peak_staging_requirement
+        if peak is None:
+            peak = estimated
+        peak = None if peak is None else max(0, int(peak))
+        ticket = await enqueue_ingestion_upload(
+            task.original_filename or "upload", task.username, size=peak,
+            ticket_id=task_id, root=root, shared_unknown=shared_unknown,
+            exclusive=exclusive, independent=True,
+        )
+        task.estimated_size = estimated
+        task.peak_staging_requirement = peak
+        if task.status == FileTaskStatus.PENDING:
+            task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+                            message="Waiting for disk capacity")
+        task.queue_position = 1
+        task.message = "Waiting for disk capacity"
+        self._task_tickets[task_id] = ticket
+        self._refresh_parent(task.parent_source_job_id)
+        return task
+
+    async def retry_file_task(self, task_id: str, *, estimated_size: int,
+                              peak_staging_requirement: int | None = None,
+                              root: Path | None = None,
+                              shared_unknown: bool = False) -> FileTask:
+        """Requeue the same logical task after a pre-write source-size correction."""
+        task = self._require_task(task_id)
+        if task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
+            raise RuntimeError("Only a size-corrected waiting task can be retried")
+        return await self.enqueue_file_task(
+            task_id, estimated_size=estimated_size,
+            peak_staging_requirement=peak_staging_requirement,
+            root=root, shared_unknown=shared_unknown,
+        )
 
     def get_file_task(self, task_id: str) -> FileTask | None:
         return self._file_tasks.get(task_id)
@@ -831,11 +881,14 @@ class UploadManager:
                     task.transition(FileTaskStatus.ADMITTED, message="Admitted")
                 self._refresh_parent(task.parent_source_job_id)
                 yield task
+        except ReservationSizeChanged:
+            if task.status not in TERMINAL_TASK_STATUSES:
+                task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+                                message="Source size changed; re-queued for disk capacity")
+            raise
         finally:
             task.current_reserved_bytes = 0
-            if task.status not in TERMINAL_TASK_STATUSES:
-                # The source owns the precise terminal state; leaving its context
-                # without one is a failed/incomplete execution, never a success.
+            if task.status not in TERMINAL_TASK_STATUSES and task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
                 task.transition(FileTaskStatus.FAILED, error="Task exited without a terminal status",
                                 error_type="IncompleteTask", message="Task failed")
             self._task_tickets.pop(task_id, None)
