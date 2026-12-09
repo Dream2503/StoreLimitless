@@ -383,7 +383,7 @@ Required maintenance procedure:
 ## Browser and direct HTTP task migration constraints
 
 - Normal browser uploads and single-file direct HTTP imports must create one canonical `FileTask` per file through `upload_manager`. Use the existing upload job ID as the stable file-task ID so the existing status and queue-position endpoints continue to line up with global disk tickets.
-- Browser batch IDs are parent source-job IDs only. Never register a browser batch as one disk reservation; every browser child file must have its own manager ticket. Keep the existing browser endpoints, chunk protocol, batch payloads, and frontend tray response compatible.
+- Browser batch IDs are parent source-job IDs only. Never register a browser batch as one disk reservation; pre-register every selected/appended browser file as its own manager task and individual ticket at batch creation/append. Keep the existing browser endpoints, chunk protocol, batch payloads, and frontend tray response compatible.
 - Direct HTTP file imports must first identify and exclude HTTP directory listings, then create a deferred file-task record while the source size is probed. Enqueue the task individually once its size/peak requirement is known; unknown sizes must use the manager's guarded shared-unknown reservation.
 - If a direct HTTP source reveals a larger size before payload writing, release the old lease and requeue the same logical task through `upload_manager.retry_file_task`. Preserve the bounded retry count and do not stage payload bytes before the corrected reservation is granted.
 - Keep browser chunk ingress and staging cleanup inside the manager admission lifetime. Drain in-flight writes, stop the producer, and remove temporary artifacts before the reservation context exits.
