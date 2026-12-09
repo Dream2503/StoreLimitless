@@ -35,6 +35,7 @@ from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upl
                                   queue_positions, is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from core.ingestion.queue import upload_manager
+from core.ingestion.task_models import TERMINAL_TASK_STATUSES
 from backend.server.services.upload_state import (
     cancel_upload_task,
     cancel_upload_job_state,
@@ -124,6 +125,20 @@ async def _ensure_browser_batch_file_tasks(
             item["status"] = "error"
             item["message"] = f"Upload failed: {str(error)[:250]}"
     return parent
+
+
+async def _cancel_manager_batch_tasks(batch_id: str, *, preserve_task_ids: set[str] | None = None) -> None:
+    """Cancel every nonterminal child reservation when its browser parent is cancelled."""
+    parent = upload_manager.get_parent_job(batch_id)
+    if parent is None:
+        return
+    preserve = preserve_task_ids or set()
+    for task_id in list(parent.task_ids):
+        if task_id in preserve:
+            continue
+        task = upload_manager.get_file_task(task_id)
+        if task is not None and task.status not in TERMINAL_TASK_STATUSES:
+            await upload_manager.cancel_file_task(task_id, message="Parent browser batch cancelled")
 
 
 @router.post("/upload-batches")
@@ -731,6 +746,13 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 item["status"] = "cancelled"
                 item["message"] = "Cancelled or skipped"
 
+        preserve_manager_tasks = set()
+        if completed_during_cancel:
+            parent = upload_manager.get_parent_job(batch_id)
+            if parent is not None and 0 <= current_index < len(parent.task_ids):
+                preserve_manager_tasks.add(parent.task_ids[current_index])
+        await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
+
         try:
             await update_upload_batch(
                 batch_id,
@@ -792,6 +814,9 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
 
     # Future rows have no worker yet; cancelling one must not affect the active item.
     if item_index > current_index and item_status in {"queued", "available", "waiting_slot", "connecting"}:
+        parent = upload_manager.get_parent_job(batch_id)
+        if parent is not None and item_index < len(parent.task_ids):
+            await upload_manager.cancel_file_task(parent.task_ids[item_index], message="Cancelled by you")
         item["status"] = "cancelled"
         item["message"] = "Cancelled by you"
         updated = await update_upload_batch(
@@ -968,6 +993,9 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
         message=f"Cancelled {str(item.get('name') or 'current file')}; continuing queue",
     )
     await MemoryManager.remove_fields(upload_batch_progress_key(batch_id), str(item_index))
+    parent = upload_manager.get_parent_job(batch_id)
+    if parent is not None and item_index < len(parent.task_ids):
+        await upload_manager.cancel_file_task(parent.task_ids[item_index], message="Cancelled by you")
 
     write_log(
         "INFO",
@@ -1066,6 +1094,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             status="cancelled",
             message="Upload task cancelled and removed",
         )
+        await _cancel_manager_batch_tasks(batch_id)
 
     # Do not remove staging data or job metadata while a cancelled worker is
     # still unwinding. Clear Uploads can skip this batch and retry after cleanup.
