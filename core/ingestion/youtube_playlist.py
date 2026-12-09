@@ -18,8 +18,13 @@ from core.ingestion.youtube_auth import youtube_auth_options, YoutubeAuthenticat
 from core.transfers.progress import Progress
 from core.utils import sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
-from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
-                                   drain_group_members, probe_size, skip_pending_members)
+from core.config import TRANSFER_PATH
+from core.ingestion.queue import staging_root
+from core.ingestion.groups import (
+    new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
+    sync_group_file_task, start_group_member, group_file_slot,
+    drain_group_members, probe_size, skip_pending_members,
+)
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _PLAYLIST_ID = re.compile(r"[A-Za-z0-9_-]{1,150}")
@@ -140,6 +145,11 @@ async def download_youtube_playlist(
     folder = await ensure_torrent_directory(file.username, base, (preview["name"],))
     if folder.id is None:
         raise RuntimeError("Could not create the playlist folder")
+    ensure_group_parent(
+        group_id, username=file.username, source_type="youtube_playlist",
+        name=preview["name"], destination_directory=str(folder.path),
+        metadata={"selected_video_count": len(selected_videos)},
+    )
 
     progress = Progress(preview["name"], "Preparing playlist", 0)
     progress.ingestion_type = "youtube_playlist"
@@ -150,9 +160,25 @@ async def download_youtube_playlist(
          "upload_transfer": 0, "upload_total": 0, "status": "queued", "message": "Queued"}
         for index, vid in sorted(selected_videos.items())
     ]
+    task_roots: dict[int, object] = {}
+    for item in items:
+        index = int(item["file_index"])
+        task_id = member_ticket_id(group_id, index)
+        task_root = staging_root(
+            TRANSFER_PATH / file.username / "youtube-playlist" / group_id / task_id
+        )
+        task_roots[index] = task_root
+        await register_group_file_task(
+            group_id, item, username=file.username, source_type="youtube",
+            destination_directory=str(folder.path), root=task_root,
+            source_metadata={"playlist_id": parse_qs(urlsplit(link).query).get("list", [""])[0],
+                             "video_id": selected_videos[index]},
+        )
 
     def snapshot(message: str) -> Progress:
         progress.message = message
+        for item in items:
+            sync_group_file_task(item)
         progress.torrent_items = [{k: v for k, v in item.items() if not k.startswith("_")} for item in items]
         progress.transfer = sum(int(item["upload_transfer"]) for item in items)
         progress.total = sum(int(item["upload_total"]) for item in items)
@@ -196,9 +222,19 @@ async def download_youtube_playlist(
         try:
             item.update(status="connecting", message="Checking required disk space")
             size = await probe_size(_youtube_size, url, file.username, None)
-            async with group_file_slot(group_id, item, file.username, size):
+            task_root = task_roots[int(item["file_index"])]
+            async with group_file_slot(
+                group_id, item, file.username, size,
+                shared_unknown=True, source_type="youtube",
+                destination_directory=str(folder.path), root=task_root,
+                peak_staging_requirement=size,
+                source_metadata={"video_id": video_id, "playlist_index": int(item["file_index"])},
+            ):
                 item.update(status="connecting", message="Preparing to download")
-                async with aclosing(download_processed_link(child, url, playlist_metrics=True)) as stream:
+                async with aclosing(download_processed_link(
+                    child, url, playlist_metrics=True, queue_slot_held=True,
+                    staging_directory=task_root,
+                )) as stream:
                     async for current in stream:
                         stage = str(current.message)
                         uploading = stage.casefold().startswith(("upload", "finalizing"))
