@@ -181,7 +181,11 @@ def sync_group_file_task(item: dict) -> None:
         "downloaded": FileTaskStatus.PROCESSING,
         "waiting_upload": FileTaskStatus.PROCESSING,
         "uploading": FileTaskStatus.UPLOADING,
-        "completed": FileTaskStatus.COMPLETED,
+        "completed": (
+            FileTaskStatus.SKIPPED
+            if "already uploaded" in str(item.get("message") or "").casefold()
+            else FileTaskStatus.COMPLETED
+        ),
         "error": FileTaskStatus.FAILED,
         "failed": FileTaskStatus.FAILED,
         "cancelled": FileTaskStatus.CANCELLED,
@@ -202,8 +206,9 @@ def sync_group_file_task(item: dict) -> None:
         0, int(item.get("download_total") or 0),
         int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
     )
-    task.update_progress(transferred, total, str(item.get("message") or ""))
-    upload_manager._refresh_parent(task.parent_source_job_id)
+    upload_manager.update_task_progress(
+        task_id, transferred, total, str(item.get("message") or ""),
+    )
 
 
 @asynccontextmanager
