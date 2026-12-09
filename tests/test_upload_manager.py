@@ -327,6 +327,31 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue._active_leases)
 
+
+    async def test_file_task_cancellation_removes_waiting_ticket(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="cancelled-file", username="alice", source_type="browser",
+            original_filename="cancelled.bin", estimated_size=24 * queue._MIB,
+        )
+        await queue.upload_manager.cancel_file_task(task.task_id)
+        self.assertEqual(task.status, FileTaskStatus.CANCELLED)
+        self.assertNotIn(task.task_id, queue._waiting)
+        self.assertNotIn(task.task_id, queue._task_tickets)
+
+    async def test_failed_file_task_releases_active_reservation(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="failed-file", username="alice", source_type="http",
+            original_filename="failed.bin", estimated_size=24 * queue._MIB,
+        )
+        with self.assertRaisesRegex(RuntimeError, "simulated source failure"):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                raise RuntimeError("simulated source failure")
+        self.assertEqual(task.status, FileTaskStatus.FAILED)
+        self.assertNotIn(task.task_id, queue._active_leases)
+        self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertEqual(task.current_reserved_bytes, 0)
+
     async def test_cancel_waiting_task_releases_queue_entry(self):
         self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
         first = await queue.upload_manager.register_task("large", "alice", size=480 * queue._MIB)
