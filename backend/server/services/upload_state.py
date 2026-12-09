@@ -1542,6 +1542,12 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
         }:
             managed_task.transition(FileTaskStatus.UPLOADING, message="Uploading to storage")
 
+        managed_task = upload_manager.get_file_task(job_id)
+        if managed_task is not None and managed_task.status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING,
+        }:
+            managed_task.transition(FileTaskStatus.UPLOADING, message="Uploading to storage")
+
         async with aclosing(file_upload(
                 file,
                 file_path,
