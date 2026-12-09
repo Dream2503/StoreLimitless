@@ -383,6 +383,34 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(queue._active_leases), 0)
 
 
+
+    async def test_grouped_child_size_correction_requeues_same_file_task(self):
+        parent_id = "http-directory-retry"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="http_directory",
+            name="Remote folder", destination_directory="/home",
+        )
+        item = {"file_index": 2, "name": "large.bin", "status": "queued"}
+        root = queue.TRANSFER_PATH / "http-directory" / "retry"
+        task_id = member_ticket_id(parent_id, 2)
+        with self.assertRaises(queue.ReservationSizeChanged):
+            async with group_file_slot(
+                parent_id, item, "alice", 24 * queue._MIB,
+                source_type="http_directory", destination_directory="/home", root=root,
+            ):
+                raise queue.ReservationSizeChanged(48 * queue._MIB, queue.disk_lease_budget())
+        task = queue.upload_manager.get_file_task(task_id)
+        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(task_id))
+        async with group_file_slot(
+            parent_id, item, "alice", 48 * queue._MIB,
+            source_type="http_directory", destination_directory="/home", root=root,
+        ) as managed_task:
+            managed_task.transition(FileTaskStatus.COMPLETED)
+            item.update(status="completed", message="Completed")
+        self.assertEqual(task.task_id, task_id)
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+
     async def test_completed_http_directory_record_is_skipped_without_admission(self):
         parent_id = "http-directory-skip"
         parent = ensure_group_parent(
