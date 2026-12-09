@@ -42,7 +42,7 @@ from core.ingestion.queue import (
 )
 
 
-async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False) -> AsyncGenerator[Progress]:
+async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False, queue_slot_held: bool = False, staging_directory: Path | None = None) -> AsyncGenerator[Progress]:
     """Download and upload a YouTube media URL or a torrent magnet URI."""
 
     from core.transfer import file_upload
@@ -74,7 +74,10 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
     else:
         ffmpeg_path = get_ffmpeg_path()
 
-    temp_dir: Path = staging_root(TRANSFER_PATH / file.username / "yt-dlp") / uuid4().hex
+    temp_dir: Path = (
+        staging_root(staging_directory) if staging_directory is not None
+        else staging_root(TRANSFER_PATH / file.username / "yt-dlp") / uuid4().hex
+    )
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_progress: Progress = Progress(file.name, "Downloading Video", 0)
     audio_progress: Progress = Progress(file.name, "Downloading Audio", 0)
@@ -132,7 +135,9 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         else:
             yield progress_state.current
 
-        async for progress_value in file_upload(file, output, intermediate=True):
+        async for progress_value in file_upload(
+            file, output, intermediate=True, queue_slot_held=queue_slot_held,
+        ):
             yield progress_value
 
     finally:
