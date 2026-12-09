@@ -52,8 +52,11 @@ from core.ingestion.queue import (
     run_staging_thread, is_exclusive_ingestion, max_torrent_file_size,
     disk_lease_budget, reservation_bytes,
 )
-from core.ingestion.groups import (new_group_id, start_group_member, group_file_slot,
-                                   drain_group_members, probe_size)
+from core.ingestion.groups import (
+    new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
+    sync_group_file_task, start_group_member, group_file_slot,
+    drain_group_members, probe_size,
+)
 
 
 @dataclass
@@ -1039,6 +1042,11 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
     base_directory: Directory | None = await Directory.get(file.username, did=file.directory_id)
     if base_directory is None or base_directory.id is None:
         raise ValueError("The destination directory no longer exists")
+    ensure_group_parent(
+        group_id, username=file.username, source_type="google_drive_folder",
+        name=file.name or "Google Drive folder",
+        destination_directory=str(base_directory.path),
+    )
 
     temp_dir: Path = (staging_root(TRANSFER_PATH / file.username / "google-drive-folder") / uuid4().hex).resolve()
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1061,6 +1069,7 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
         known_upload_total = total_bytes
 
         for item in items:
+            sync_group_file_task(item)
             size = max(0, int(item.get("total") or item.get("size") or 0))
             status = str(item.get("status") or "queued")
 
@@ -1173,8 +1182,14 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
             size = await probe_size(_drive_size, "https://drive.google.com/open?id=" + file_id)
             if size is not None:
                 item.update(size=size, total=size, download_total=size, upload_total=size)
-            async with group_file_slot(group_id, item, file.username, size):
-                staging_dir = staging_root(temp_dir / "payload" / f"{index:06d}")
+            task_id = str(item.get("_task_id") or member_ticket_id(group_id, index))
+            staging_dir = staging_root(temp_dir / "payload" / task_id)
+            async with group_file_slot(
+                group_id, item, file.username, size,
+                shared_unknown=True, source_type="google_drive_folder",
+                destination_directory=str(target_directory.path), root=staging_dir,
+                source_metadata={"drive_id": file_id, "relative_path": relative_path},
+            ):
                 try:
                     staging_dir.mkdir(parents=True, exist_ok=True)
                     proposed_path = staging_dir / relative_parts[-1]
@@ -1330,6 +1345,13 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                 "message": "Queued for download",
             }
             items.append(item)
+            task_id = member_ticket_id(group_id, index)
+            task_root = staging_root(temp_dir / "payload" / task_id)
+            await register_group_file_task(
+                group_id, item, username=file.username, source_type="google_drive_folder",
+                destination_directory=str(target_directory.path), root=task_root,
+                source_metadata={"drive_id": file_id, "relative_path": item["path"]},
+            )
             work_items.append((index, file_id, relative_parts, target_directory, item))
 
         progress.torrent_items = [dict(item) for item in items]
