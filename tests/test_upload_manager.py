@@ -300,7 +300,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             peak_staging_requirement=64 * queue._MIB,
         )
         self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
-        self.assertIn(task.task_id, queue._task_tickets)
+        self.assertIn(task.task_id, queue.upload_manager._task_tickets)
         async with queue.upload_manager.admit_file_task(task.task_id):
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
@@ -315,12 +315,12 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
                 raise queue.ReservationSizeChanged(80 * queue._MIB, queue.disk_lease_budget())
         self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
-        self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         await queue.upload_manager.retry_file_task(
             task.task_id, estimated_size=80 * queue._MIB,
             peak_staging_requirement=80 * queue._MIB,
         )
-        self.assertIn(task.task_id, queue._task_tickets)
+        self.assertIn(task.task_id, queue.upload_manager._task_tickets)
         async with queue.upload_manager.admit_file_task(task.task_id):
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
@@ -336,7 +336,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await queue.upload_manager.cancel_file_task(task.task_id)
         self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(task.task_id, queue._waiting)
-        self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         self.assertNotIn(task.task_id, queue._active_leases)
 
     async def test_failed_file_task_releases_active_reservation(self):
@@ -350,7 +350,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("simulated source failure")
         self.assertEqual(task.status, FileTaskStatus.FAILED)
         self.assertNotIn(task.task_id, queue._active_leases)
-        self.assertNotIn(task.task_id, queue._task_tickets)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         self.assertEqual(task.current_reserved_bytes, 0)
 
     async def test_cancel_waiting_task_releases_queue_entry(self):
