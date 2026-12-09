@@ -200,10 +200,6 @@ async def upload_link(
     selected_playlist_videos: dict[int, str] | None = None
     is_playlist = is_youtube_playlist(raw_link)
     is_drive_folder = is_google_drive_folder_url(raw_link)
-    is_google_drive_file = (
-        not is_drive_folder
-        and (parsed_link.hostname or "").lower().removeprefix("www.") == "drive.google.com"
-    )
     selected_drive_files: dict[int, tuple[str, str]] | None = None
     if is_drive_folder and playlist_selection is not None:
         if selected_files or selected_videos or playlist_selection.get("selected_videos") is not None:
