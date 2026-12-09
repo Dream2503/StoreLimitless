@@ -1424,6 +1424,24 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                     await sleep(.05)
                 raise TimeoutError("Native torrent storage operation timed out: " + success)
 
+            async def set_file_priority(index: int, priority: int) -> None:
+                """Apply one file-priority change and wait until libtorrent exposes it."""
+                priorities[index] = priority
+                handle.prioritize_files(priorities)
+                deadline = monotonic() + 15
+                actual = None
+                while monotonic() < deadline:
+                    current = list(map(int, handle.get_file_priorities()))
+                    actual = current[index] if index < len(current) else None
+                    if actual == priority:
+                        return
+                    raise_torrent_error(handle.status())
+                    await sleep(.05)
+                raise RuntimeError(
+                    f"Could not set torrent file {index} priority to {priority} "
+                    f"(reported priority: {actual})"
+                )
+
             def refresh():
                 progress.transfer = sum(int(item["upload_transfer"]) for item in items)
                 progress.download_transfer = sum(int(item["download_transfer"]) for item in items)
@@ -1644,11 +1662,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                             # have been collected above.
                             cleanup_error = None
                             try:
-                                priorities[index] = 0
-                                handle.prioritize_files(priorities)
-                                current_priorities = list(map(int, handle.get_file_priorities()))
-                                if current_priorities[index] != 0:
-                                    raise RuntimeError("Could not disable completed torrent file")
+                                await set_file_priority(index, 0)
 
                                 # flush_cache writes pending native data and closes
                                 # libtorrent's open file handles. Wait for its alert before
@@ -1700,10 +1714,7 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                                     None,
                                 )
                                 if next_file is not None:
-                                    priorities[next_file] = 4
-                                    handle.prioritize_files(priorities)
-                                    if list(map(int, handle.get_file_priorities()))[next_file] != 4:
-                                        raise RuntimeError("Could not activate the next torrent file")
+                                    await set_file_priority(next_file, 4)
                                     write_log(
                                         "INFO", storage, "TORRENT", file.username,
                                         f"Sequential torrent advanced to {models[next_file].name}",
