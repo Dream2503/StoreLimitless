@@ -936,6 +936,10 @@ class UploadManager:
                 task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
                                 message="Source size changed; re-queued for disk capacity")
             raise
+        except CancelledError:
+            if task.status not in TERMINAL_TASK_STATUSES:
+                task.transition(FileTaskStatus.CANCELLED, message="Cancelled")
+            raise
         finally:
             task.current_reserved_bytes = 0
             if task.status not in TERMINAL_TASK_STATUSES and task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
