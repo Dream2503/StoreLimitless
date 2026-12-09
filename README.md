@@ -2103,7 +2103,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 ### Recent reliability updates
 
-- Torrent selection tasks now expose per-file download progress and per-file sequential upload progress in the upload tray. The selection dialog
+- Torrent selection tasks now expose per-file download progress and per-file download and upload progress in the upload tray. Exclusive torrents use a rolling staging window. The selection dialog
   closes as soon as the first selected torrent job is accepted, while the task continues in the background.
 - Upload concurrency is configured through `Discord.MAX_PARALLEL_UPLOADS` in `core/discord_storage.py` (default 48). Channels are loaded from `DISCORD_FILE_DUMP_IDS` in local `core/utils/env.py`; selection is least-in-flight with round-robin ties. The Discord SDK continues to enforce rate limits and retry delays. The same channel is retained across retries. Removing a channel from the upload list does not move its existing data; the bot must retain read access. Legacy numeric message IDs refer to channel `1399311590616203284`; migrate them to `channel_id/message_id` before rolling out the new backend.
 - Torrent file-level progress is persisted with the child upload status so the tray can show individual status, byte counts, and progress bars rather
