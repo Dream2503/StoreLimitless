@@ -166,7 +166,10 @@ class Directory(StoreLimitlessModel):
                             )
                             ORDER BY length(requested.path) - length(replace(requested.path, '/', '')),
                                      requested.path
-                            ON CONFLICT ON CONSTRAINT unique_directory_path DO NOTHING
+                            ON CONFLICT ON CONSTRAINT unique_directory_path
+                            DO UPDATE SET
+                                deleted_at = NULL,
+                                modified_at = EXCLUDED.modified_at
                             RETURNING id, path, modified_at, deleted_at, directory_count,
                                       file_count, public_slug, username, tags
                         ),
