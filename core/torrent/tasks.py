@@ -138,7 +138,24 @@ async def download_torrent_tasks(
             delete_flag = getattr(options, "delete_files", None)
             if delete_flag is None:
                 raise RuntimeError("Installed libtorrent binding cannot safely delete task storage")
-            session.remove_torrent(handle, delete_flag)
+            try:
+                session.remove_torrent(handle, delete_flag)
+            except Exception as error:
+                # Fall back to closing the handle without native deletion. The
+                # caller removes the task root itself, but only after it is out
+                # of the session and can no longer write to that directory.
+                write_log(
+                    "WARNING", storage, "TORRENT", file.username,
+                    "Native delete request failed; waiting for handle shutdown before manual cleanup: "
+                    + sanitize_sensitive_urls(str(error))[:160],
+                )
+                try:
+                    session.remove_torrent(handle)
+                except Exception:
+                    pass
+                while handle.in_session():
+                    await sleep(.05)
+                return
             # The task reservation stays held until libtorrent confirms that
             # deletion has finished (or failed) and no native handle owns the root.
             while True:
@@ -154,8 +171,19 @@ async def download_torrent_tasks(
                         )
                         return
                 await sleep(.05)
-        session.remove_torrent(handle)
+        try:
+            session.remove_torrent(handle)
+        except Exception as error:
+            write_log(
+                "WARNING", storage, "TORRENT", file.username,
+                "Waiting for native torrent handle shutdown: "
+                + sanitize_sensitive_urls(str(error))[:160],
+            )
         while handle.in_session():
+            try:
+                session.remove_torrent(handle)
+            except Exception:
+                pass
             await sleep(.02)
 
     async def shield_cleanup(awaitable) -> None:
