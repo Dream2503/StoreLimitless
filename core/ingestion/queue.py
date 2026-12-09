@@ -788,6 +788,24 @@ class UploadManager:
             unknown_size=estimated_size is None,
         )
 
+    async def resize_waiting_file_task(self, task_id: str, *, estimated_size: int,
+                                        peak_staging_requirement: int | None = None,
+                                        root: Path | None = None) -> FileTask:
+        """Replace a pre-admitted browser ticket before its writer has entered."""
+        task = self._require_task(task_id)
+        ticket = self._task_tickets.get(task_id)
+        if task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY or ticket is None:
+            raise RuntimeError("Only a waiting file task can have its reservation resized")
+        if ticket.heartbeat is not None:
+            raise RuntimeError("Cannot resize a file task after its writer has entered")
+        await cancel_ingestion_upload(ticket)
+        self._task_tickets.pop(task_id, None)
+        return await self.enqueue_file_task(
+            task_id, estimated_size=estimated_size,
+            peak_staging_requirement=peak_staging_requirement,
+            root=root or ticket.root,
+        )
+
     def get_file_task(self, task_id: str) -> FileTask | None:
         return self._file_tasks.get(task_id)
 
