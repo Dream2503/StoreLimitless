@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from enum import StrEnum
+from enum import Enum
 from typing import Any
 
 
@@ -15,7 +15,7 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class FileTaskStatus(StrEnum):
+class FileTaskStatus(str, Enum):
     PENDING = "pending"
     WAITING_FOR_DISK_CAPACITY = "waiting_for_disk_capacity"
     ADMITTED = "admitted"
@@ -166,6 +166,7 @@ class ParentSourceJob:
     skipped_tasks: int = 0
     progress_bytes: int = 0
     progress_total: int = 0
+    progress_percent: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
