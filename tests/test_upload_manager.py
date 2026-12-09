@@ -149,10 +149,10 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             available = await queue.upload_manager.capacity()
             self.assertLess(available, queue.usable_disk_capacity())
 
-    async def test_account_cannot_occupy_more_than_two_active_leases(self):
+    async def test_account_can_hold_three_active_leases_but_not_a_fourth(self):
         tickets = [
             await queue.upload_manager.register_task(f"member-{index}", "alice", size=32 * queue._MIB)
-            for index in range(3)
+            for index in range(4)
         ]
         release = asyncio.Event()
         entered = [asyncio.Event() for _ in tickets]
@@ -165,14 +165,17 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         workers = [asyncio.create_task(hold(ticket, entered[index]))
                    for index, ticket in enumerate(tickets)]
         try:
-            await asyncio.wait_for(asyncio.gather(entered[0].wait(), entered[1].wait()), timeout=2)
+            await asyncio.wait_for(
+                asyncio.gather(entered[0].wait(), entered[1].wait(), entered[2].wait()),
+                timeout=2,
+            )
             await asyncio.sleep(0.1)
-            self.assertFalse(entered[2].is_set())
-            self.assertGreater((await queue.upload_manager.queue_positions())[tickets[2].ticket_id], 0)
+            self.assertFalse(entered[3].is_set())
+            self.assertGreater((await queue.upload_manager.queue_positions())[tickets[3].ticket_id], 0)
         finally:
             release.set()
             await asyncio.gather(*workers)
-        self.assertTrue(entered[2].is_set())
+        self.assertTrue(entered[3].is_set())
 
     async def test_cancelling_active_worker_releases_after_context_cleanup(self):
         ticket = await queue.upload_manager.register_task("active-cancel", "alice", size=32 * queue._MIB)
