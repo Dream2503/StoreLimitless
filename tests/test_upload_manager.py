@@ -389,13 +389,14 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         second = asyncio.create_task(run_child(records[1]))
         third = asyncio.create_task(run_child(records[2]))
+        fourth = asyncio.create_task(run_child(records[3]))
         await asyncio.sleep(0.05)
         snapshot = await queue.upload_manager.snapshot()
         self.assertEqual(len(snapshot["active_tasks"]), 1)
         self.assertEqual(len(snapshot["waiting_tasks"]), 3)
         release_first.set()
         await first
-        await asyncio.gather(second, third)
+        await asyncio.gather(second, third, fourth)
         self.assertTrue(all(record[5].completed_tasks == 1 for record in records))
         self.assertEqual(len(queue._active_leases), 0)
 
