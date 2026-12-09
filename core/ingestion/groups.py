@@ -205,6 +205,7 @@ def sync_group_file_task(item: dict) -> None:
         "connecting": FileTaskStatus.DOWNLOADING,
         "downloading": FileTaskStatus.DOWNLOADING,
         "downloaded": FileTaskStatus.PROCESSING,
+        "processing": FileTaskStatus.PROCESSING,
         "waiting_upload": FileTaskStatus.PROCESSING,
         "uploading": FileTaskStatus.UPLOADING,
         "completed": (
