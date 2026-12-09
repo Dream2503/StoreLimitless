@@ -649,7 +649,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
             await _cancel_manager_batch_tasks(batch_id)
             group_kind = str(metadata.get("ingestion_type") or "")
             group_job_id = str(metadata.get("current_job_id") or "")
-            if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and group_job_id:
+            if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"} and group_job_id:
                 await cancel_group_file_tasks(group_job_id)
             return JSONResponse({"batch_id": batch_id, "status": "error"})
 
@@ -759,7 +759,7 @@ async def cancel_upload_batch(batch_id: str, user: User = Depends(get_current_us
                 if parent is not None and 0 <= current_index < len(parent.task_ids):
                     preserve_manager_tasks.add(parent.task_ids[current_index])
         await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
-        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_child:
+        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"} and current_child:
             await cancel_group_file_tasks(
                 current_child, preserve_task_ids=preserve_manager_tasks,
                 message="Parent upload batch cancelled",
@@ -825,7 +825,7 @@ async def _cancel_upload_batch_item_locked(batch_id: str, item_index: int, user:
     # old sequential-index cancellation rules to them.
     group_kind = str(metadata.get("ingestion_type") or "")
     group_job_id = str(metadata.get("current_job_id") or "")
-    if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"}:
+    if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"}:
         if item_status in {"completed", "error", "failed", "cancelled", "skipped"}:
             result = item_status
         else:
@@ -1075,7 +1075,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
         await _cancel_manager_batch_tasks(batch_id)
         group_kind = str(metadata.get("ingestion_type") or "")
         group_job_id = str(metadata.get("current_job_id") or "")
-        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist"} and group_job_id:
+        if group_kind in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"} and group_job_id:
             await cancel_group_file_tasks(group_job_id)
 
     child_ids = [str(value) for value in metadata.get("child_job_ids", [])]
@@ -1140,7 +1140,7 @@ async def _delete_upload_batch_locked(batch_id: str, username: str, *, cancel_ac
             message="Upload task cancelled and removed",
         )
         await _cancel_manager_batch_tasks(batch_id, preserve_task_ids=preserve_manager_tasks)
-        if str(metadata.get("ingestion_type") or "") in {"http_directory", "google_drive_folder", "youtube_playlist"} and current_child:
+        if str(metadata.get("ingestion_type") or "") in {"http_directory", "google_drive_folder", "youtube_playlist", "torrent"} and current_child:
             await cancel_group_file_tasks(
                 current_child, preserve_task_ids=preserve_manager_tasks,
                 message="Parent upload batch cancelled",
