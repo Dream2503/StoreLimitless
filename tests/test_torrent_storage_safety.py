@@ -43,7 +43,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 data = all_payload[start:start + piece_length]
-                creator.set_hash(piece, lt.sha1_hash(hashlib.sha1(data).digest()))
+                creator.set_hash(piece, hashlib.sha1(data).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
             files = info.files()
             index_by_name = {
