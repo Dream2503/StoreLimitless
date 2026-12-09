@@ -138,7 +138,7 @@ async def download_http_directory(
         await register_group_file_task(
             group_id, item, username=file.username, source_type="http_directory",
             destination_directory=str(target_directory.path), root=task_root,
-            source_metadata={"source_url": entry.url, "relative_path": relative_path},
+            source_metadata={"source_host": urlsplit(entry.url).hostname or "", "relative_path": relative_path},
         )
         work_items.append((index, entry, target_directory, item))
 
@@ -321,7 +321,7 @@ async def download_http_directory(
                         group_id, item, file.username, size,
                         shared_unknown=True, source_type="http_directory",
                         destination_directory=str(target_directory.path), root=task_root,
-                        source_metadata={"source_url": entry.url, "relative_path": target_path},
+                        source_metadata={"source_host": urlsplit(entry.url).hostname or "", "relative_path": target_path},
                     ):
                         async with aclosing(download_unprocessed_link(
                             remote_file, entry.url, referer=entry.referer,
