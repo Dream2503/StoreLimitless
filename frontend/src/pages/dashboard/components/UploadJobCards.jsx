@@ -336,9 +336,9 @@ function mergeTorrentProgress(items, owns, progressItems) {
 }
 
 /**
- * Starts each selected torrent in queue order and waits for it to finish before the next,
- * keeping storage uploads sequential. `onStarted` fires once the batch is persisted so the
- * caller can dismiss the picker while the import continues.
+ * Starts the selected remote source and hands file scheduling to the backend.
+ * `onStarted` fires once the child import is registered so the caller can dismiss
+ * the picker while downloads and storage uploads continue.
  */
 function selectionFileName(source, file) {
     if (source.sourceType === "youtube-playlist") return getFileName(file);
@@ -713,10 +713,22 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
                         ? `, ${hasUnknownSize ? "some sizes unknown" : formatFileSize(selectedSize)}`
                         : ""}
                 </span>
-                <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((file) => Number(file.index)))}
-                        className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
-                    {allSelected ? "Clear all" : "Select all"}
-                </button>
+                <div className="flex items-center gap-2">
+                    {isTreeSource && currentPath && (() => {
+                        const state = selectionState(currentNode.fileIndexes);
+                        return (
+                            <button type="button"
+                                    onClick={() => toggleIndexes(currentNode.fileIndexes, !state.checked)}
+                                    className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
+                                {state.checked ? "Clear this folder" : "Select this folder"}
+                            </button>
+                        );
+                    })()}
+                    <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((file) => Number(file.index)))}
+                            className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
+                        {allSelected ? "Clear all" : "Select all"}
+                    </button>
+                </div>
             </div>
 
             {isTreeSource && <nav aria-label="Folder path" className="flex flex-wrap items-center gap-1 border-b border-[#29362e] bg-[#111913] px-4 py-2 text-xs">
