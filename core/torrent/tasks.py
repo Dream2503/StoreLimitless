@@ -135,7 +135,9 @@ async def download_torrent_tasks(
         session.pop_alerts()
         if delete_files:
             options = getattr(libtorrent, "options_t", None)
-            delete_flag = getattr(options, "delete_files", getattr(type(session), "delete_files", 1))
+            delete_flag = getattr(options, "delete_files", None)
+            if delete_flag is None:
+                raise RuntimeError("Installed libtorrent binding cannot safely delete task storage")
             session.remove_torrent(handle, delete_flag)
             # The task reservation stays held until libtorrent confirms that
             # deletion has finished (or failed) and no native handle owns the root.
@@ -560,15 +562,19 @@ async def download_torrent_tasks(
 
         active_indices = set(models)
         if active_indices:
+            if not hasattr(libtorrent, "file_prio_alert") or not hasattr(libtorrent, "options_t"):
+                raise RuntimeError(
+                    "Torrent imports require a libtorrent binding with file_prio_alert and safe delete_files support"
+                )
             session = create_torrent_session(libtorrent)
             categories = libtorrent.alert.category_t
-            current_mask = int(session.get_settings()["alert_mask"])
-            session.apply_settings({
-                "alert_mask": current_mask
-                | int(categories.storage_notification)
-                | int(categories.error_notification)
-                | int(categories.status_notification)
-            })
+            current_settings = session.get_settings()
+            current_mask = int(current_settings["alert_mask"]) if "alert_mask" in current_settings else 0
+            for category_name in ("storage_notification", "error_notification", "status_notification"):
+                category = getattr(categories, category_name, None)
+                if category is not None:
+                    current_mask |= int(category)
+            session.apply_settings({"alert_mask": current_mask})
             native_lock = asyncio.Lock()
             for item in items:
                 index = int(item["file_index"])
