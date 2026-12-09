@@ -160,7 +160,7 @@ class File(StoreLimitlessModel):
                 write_log("ERROR", Database, "INSERT FILE", self.username, f"Failed to insert file: {error}")
                 raise
 
-    async def save(self) -> None:
+    async def save(self, *, mark_metadata_dirty: bool = True) -> None:
         """
         Insert file metadata using an indexed, directory-scoped PostgreSQL lookup without blocking the async event loop.
         Cache the saved file in MemoryManager after the database transaction commits.
@@ -176,7 +176,8 @@ class File(StoreLimitlessModel):
 
         try:
             await MemoryManager.set(f"user:{self.username}:files", self)
-            MemoryManager.mark_metadata_dirty(self.username)
+            if mark_metadata_dirty:
+                MemoryManager.mark_metadata_dirty(self.username)
         except Exception as error:
             write_log(
                 "ERROR",
@@ -187,7 +188,8 @@ class File(StoreLimitlessModel):
             )
             # PostgreSQL already committed. Retry cache hydration on the next
             # metadata read instead of telling the caller to upload twice.
-            MemoryManager.mark_metadata_dirty(self.username)
+            if mark_metadata_dirty:
+                MemoryManager.mark_metadata_dirty(self.username)
 
     @classmethod
     async def get(
