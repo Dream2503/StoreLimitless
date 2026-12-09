@@ -148,6 +148,8 @@ async def download_unprocessed_link(
         initial_response: Response | None = None,
         referer: str | None = None,
         *, verify_reserved_size: bool = False,
+        queue_slot_held: bool = False,
+        staging_directory: Path | None = None,
 ) -> AsyncGenerator[Progress]:
     """Download a direct HTTP(S)/Google Drive file and upload its growing data under one transfer slot."""
 
@@ -159,7 +161,10 @@ async def download_unprocessed_link(
         raise ValueError("Expected a valid HTTP(S) download URL")
 
     is_google_drive: bool = parsed.hostname.lower().removeprefix("www.") == "drive.google.com"
-    temp_dir: Path = staging_root(TRANSFER_PATH / file.username / "link-download") / uuid4().hex
+    temp_dir: Path = (
+        staging_root(staging_directory) if staging_directory is not None
+        else staging_root(TRANSFER_PATH / file.username / "link-download") / uuid4().hex
+    )
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_task: Task[None] | None = None
     response: Response | None = initial_response
@@ -217,16 +222,18 @@ async def download_unprocessed_link(
         progress.download_active = False
         progress.download_total = total_size
 
-        ticket = await enqueue_ingestion_upload(file.name, file.username)
-        write_log(
-            "INFO", storage, "UPLOAD", file.username,
-            f"Queued direct-link transfer name={file.name!r} "
-            f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
-        )
-        if not ticket.inherited:
-            yield progress
+        if not queue_slot_held:
+            ticket = await enqueue_ingestion_upload(file.name, file.username, root=temp_dir)
+            write_log(
+                "INFO", storage, "UPLOAD", file.username,
+                f"Queued direct-link transfer name={file.name!r} "
+                f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
+            )
+            if not ticket.inherited:
+                yield progress
 
-        async with ingestion_upload_slot(ticket):
+        slot_context = _empty_upload_slot() if queue_slot_held else ingestion_upload_slot(ticket)
+        async with slot_context:
             if is_google_drive:
                 if output is None:
                     raise RuntimeError("Google Drive download path was not initialized")
