@@ -48,10 +48,11 @@ class ReadyParts:
         self.pending = deque(part for part in pending if part.file_index not in completed_files)
         self.completed_files = completed_files
 
-    def take(self, have_piece, capacity, scan_limit=512, *, completed_files=()):
+    def take(self, have_piece, capacity, scan_limit=512, *, completed_files=(), eligible_files=None):
         if capacity <= 0:
             return []
         self._promote(completed_files)
+        eligible = None if eligible_files is None else frozenset(eligible_files)
         ready = []
         checked = {}
         def verified(index):
@@ -66,6 +67,9 @@ class ReadyParts:
                 if len(ready) >= capacity:
                     break
                 part = queue.popleft()
+                if eligible is not None and part.file_index not in eligible:
+                    queue.append(part)
+                    continue
                 if all(verified(index) for index in range(part.first_piece, part.last_piece + 1)):
                     ready.append(part)
                 else:
