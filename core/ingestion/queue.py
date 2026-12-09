@@ -213,7 +213,8 @@ def guard_media_progress(*, merging: bool = False) -> None:
 class ReservationSizeChanged(OSError):
     """A source needs a different reservation before any payload is staged."""
 
-    def __init__(self, size: int | None, budget: int):        self.size = size
+    def __init__(self, size: int | None, budget: int):
+        self.size = size
         super().__init__(f"Source requires {'unknown' if size is None else size} bytes; reserved={budget} bytes")
 
 
@@ -459,7 +460,8 @@ async def _schedule() -> None:
             write_log("WARNING", Database, "UPLOAD QUEUE", "server",
                       f"Admission deferred ({type(error).__name__})")
         try:
-            await wait_for(_wakeup.wait(), timeout=1.0)        except AsyncTimeoutError:
+            await wait_for(_wakeup.wait(), timeout=1.0)
+        except AsyncTimeoutError:
             pass
         _wakeup.clear()
 
