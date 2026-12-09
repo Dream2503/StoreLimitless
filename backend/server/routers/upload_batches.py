@@ -72,6 +72,56 @@ from backend.server.services.upload_state import (
 router: APIRouter = APIRouter()
 
 
+async def _ensure_browser_batch_file_tasks(
+        batch_id: str, username: str, name: str, directory: str,
+        items: list[dict[str, object]],
+):
+    """Create one manager task per browser file without admitting the parent batch."""
+    parent = upload_manager.get_parent_job(batch_id)
+    if parent is None:
+        parent = upload_manager.register_parent_job(
+            batch_id, username=username, source_type="browser_batch",
+            name=name, destination_directory=directory,
+            metadata={"item_count": len(items)},
+        )
+
+    for index, item in enumerate(items):
+        if index < len(parent.task_ids):
+            continue
+        item_name = str(item.get("name") or f"Upload item {index + 1}")[:500]
+        item_directory = str(item.get("directory") or directory)
+        try:
+            item_size = max(0, int(item.get("size") or 0))
+        except (TypeError, ValueError):
+            item_size = 0
+        item_status = str(item.get("status") or "queued")
+        task_id = str(uuid4())
+        try:
+            task = await upload_manager.register_file_task(
+                task_id=task_id, parent_source_job_id=batch_id,
+                username=username, source_type="browser",
+                original_filename=item_name, destination_directory=item_directory,
+                estimated_size=item_size if item_size > 0 else None,
+                peak_staging_requirement=item_size if item_size > 0 else None,
+                defer_admission=item_size <= 0 or item_status in {
+                    "completed", "error", "failed", "cancelled", "skipped",
+                },
+                source_metadata={"batch_id": batch_id, "batch_item_index": index},
+            )
+            if item_status in {"completed", "error", "failed", "cancelled", "skipped"}:
+                target = {
+                    "completed": "completed", "error": "failed", "failed": "failed",
+                    "cancelled": "cancelled", "skipped": "skipped",
+                }[item_status]
+                task.transition(target, error=str(item.get("message") or "") if target == "failed" else "")
+        except Exception as error:
+            # A single oversized or otherwise inadmissible file must not prevent
+            # the other children in a large batch from entering the global queue.
+            item["status"] = "error"
+            item["message"] = f"Upload failed: {str(error)[:250]}"
+    return parent
+
+
 @router.post("/upload-batches")
 async def create_upload_batch(payload: dict[str, object] = Body(...), user: User = Depends(get_current_user)) -> JSONResponse:
     """Register one tray task for a multi-file upload or a single link import."""
@@ -142,11 +192,14 @@ async def create_upload_batch(payload: dict[str, object] = Body(...), user: User
         items=items,
     )
     if kind == "file":
-        upload_manager.register_parent_job(
-            batch_id, username=user.username, source_type="browser_batch",
-            name=name, destination_directory=str(directory_obj.path),
-            metadata={"item_count": len(items)},
+        await _ensure_browser_batch_file_tasks(
+            batch_id, user.username, name, str(directory_obj.path), items,
         )
+        if any(item.get("status") == "error" for item in items):
+            await update_upload_batch(
+                batch_id, user.username, items=items,
+                message="Some files could not be admitted; other files remain queued",
+            )
     return JSONResponse({"batch_id": batch_id, "status": "queued"})
 
 
@@ -229,6 +282,15 @@ async def append_upload_batch(
         metadata["directories"] = sorted(directories)
         metadata["message"] = f"{metadata['total_items']} files in upload queue"
         await MemoryManager.set_json(upload_batch_key(batch_id), metadata)
+        await _ensure_browser_batch_file_tasks(
+            batch_id, user.username, str(metadata.get("name") or "Browser upload batch"),
+            str(metadata.get("directory") or "/home"), metadata["items"],
+        )
+        if any(item.get("status") == "error" for item in metadata["items"] if isinstance(item, dict)):
+            await update_upload_batch(
+                batch_id, user.username, items=metadata["items"],
+                message="Some files could not be admitted; other files remain queued",
+            )
 
     return JSONResponse({
         "batch_id": batch_id,
