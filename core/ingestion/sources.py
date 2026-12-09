@@ -1564,11 +1564,21 @@ async def download_torrent(file: File, link: str, selected_indices: set[int] | N
                         handle.connect_peer(peer)
                     except (RuntimeError, TypeError, ValueError):
                         pass
+                directory_parts = {
+                    index: tuple(safe_torrent_component(part) for part in all_paths[index][:-1])
+                    for index in selected
+                }
+                directories = await Directory.ensure_many(
+                    file.username,
+                    base_directory,
+                    list(directory_parts.values()),
+                )
                 for index in selected:
                     parts = tuple(safe_torrent_component(part) for part in all_paths[index])
-                    directory = await ensure_torrent_directory(file.username, base_directory, parts[:-1])
-                    if directory.id is None:
-                        raise RuntimeError("Could not create torrent destination")
+                    directory_path = str(base_directory.path.joinpath(*directory_parts[index]))
+                    directory = directories.get(directory_path)
+                    if directory is None or directory.id is None:
+                        raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
                     models[index] = File(directory_id=directory.id, name=parts[-1], type=get_file_mime_type(parts[-1]),
                                          size=int(by_index[index]["size"]), modified_at=datetime.now(timezone.utc),
                                          links=[], username=file.username)
