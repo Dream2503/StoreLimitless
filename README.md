@@ -1071,7 +1071,7 @@ usable until revoked; do not share bearer tokens between devices.
 
 ### Upload progress and job behavior
 
-The upload tray is held in backend process memory rather than a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches` every 100 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. The torrent import worker checks its child status every 100 ms. The same running backend process serves task state to authenticated devices; a backend restart discards batches, progress, and sessions, and interrupted workers are not resumed. The browser's `localStorage` holds the authentication token, but it is not the source of truth for upload tasks.
+The upload tray is held in backend process memory rather than a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches` every 500 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. The torrent import worker checks its child status every 100 ms. The same running backend process serves task state to authenticated devices; a backend restart discards batches, progress, and sessions, and interrupted workers are not resumed. The browser's `localStorage` holds the authentication token, but it is not the source of truth for upload tasks.
 
 The batch API supports these shared actions:
 
