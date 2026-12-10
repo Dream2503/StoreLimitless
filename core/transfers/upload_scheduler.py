@@ -1,0 +1,123 @@
+"""Fair, bounded scheduling for ready Discord part uploads.
+
+Payload factories run only after a global upload slot is assigned. This keeps
+waiting parts as lightweight callbacks instead of retaining chunk-sized buffers.
+"""
+
+from __future__ import annotations
+
+from asyncio import CancelledError, Future, Task, create_task, get_running_loop
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Generic, TypeVar
+
+PayloadT = TypeVar("PayloadT")
+ResultT = TypeVar("ResultT")
+
+
+@dataclass(eq=False)
+class _UploadJob(Generic[PayloadT, ResultT]):
+    producer: object
+    load_payload: Callable[[], Awaitable[PayloadT]]
+    upload_payload: Callable[[PayloadT], Awaitable[ResultT]]
+    result: Future[ResultT]
+    worker: Task[None] | None = None
+
+
+class FairUploadScheduler(Generic[PayloadT, ResultT]):
+    """Round-robin ready-part dispatcher with one global in-flight limit."""
+
+    def __init__(self, limit: int = 48) -> None:
+        self.limit = max(1, int(limit))
+        self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
+        self._rotation: deque[int] = deque()
+        self._active = 0
+
+    @property
+    def active_count(self) -> int:
+        return self._active
+
+    @property
+    def pending_count(self) -> int:
+        return sum(len(queue) for queue in self._queues.values())
+
+    async def submit(
+        self,
+        producer: object,
+        load_payload: Callable[[], Awaitable[PayloadT]],
+        upload_payload: Callable[[PayloadT], Awaitable[ResultT]],
+    ) -> ResultT:
+        loop = get_running_loop()
+        result: Future[ResultT] = loop.create_future()
+        job = _UploadJob(producer, load_payload, upload_payload, result)
+        key = id(producer)
+        queue = self._queues.get(key)
+        if queue is None:
+            queue = self._queues[key] = deque()
+            self._rotation.append(key)
+        queue.append(job)
+        self._pump()
+        try:
+            return await result
+        except CancelledError:
+            self._cancel(job, key)
+            raise
+
+    def _pump(self) -> None:
+        while self._active < self.limit and self._rotation:
+            key = self._rotation.popleft()
+            queue = self._queues.get(key)
+            if not queue:
+                self._queues.pop(key, None)
+                continue
+
+            job = queue.popleft()
+            if queue:
+                self._rotation.append(key)
+            else:
+                self._queues.pop(key, None)
+
+            if job.result.cancelled():
+                continue
+
+            self._active += 1
+            job.worker = create_task(self._run(job))
+
+    async def _run(self, job: _UploadJob[PayloadT, ResultT]) -> None:
+        try:
+            # The payload is not read/allocated until this job owns one of the
+            # global slots. The slot remains owned across all send retries.
+            payload = await job.load_payload()
+            value = await job.upload_payload(payload)
+            if not job.result.done():
+                job.result.set_result(value)
+        except CancelledError:
+            if not job.result.done():
+                job.result.cancel()
+            raise
+        except Exception as error:
+            if not job.result.done():
+                job.result.set_exception(error)
+        finally:
+            self._active -= 1
+            self._pump()
+
+    def _cancel(self, job: _UploadJob[PayloadT, ResultT], key: int) -> None:
+        if job.worker is not None:
+            job.worker.cancel()
+            return
+
+        queue = self._queues.get(key)
+        if queue is not None:
+            try:
+                queue.remove(job)
+            except ValueError:
+                pass
+            if not queue:
+                self._queues.pop(key, None)
+                try:
+                    self._rotation.remove(key)
+                except ValueError:
+                    pass
+        self._pump()

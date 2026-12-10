@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from asyncio import AbstractEventLoop, Semaphore, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
-from collections.abc import AsyncGenerator, Callable
+from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -25,6 +25,7 @@ from core.storage import ConfigMeta, Storage
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_IDS, DISCORD_TOKEN
 from core.transfers.progress import Progress
+from core.transfers.upload_scheduler import FairUploadScheduler
 
 
 # Logging-only state shared by the chunks of one logical upload. Weak keys
@@ -176,8 +177,8 @@ class Discord(Storage, metaclass=ConfigMeta):
     FILE_DUMPS: ClassVar[dict[int, TextChannel]] = {}
     # Only for unqualified references created before the multi-channel migration.
     LEGACY_CHANNEL_ID: ClassVar[int] = 1399311590616203284
-    _upload_slots: ClassVar[Semaphore | None] = None
-    _upload_slots_loop: ClassVar[AbstractEventLoop | None] = None
+    _upload_scheduler: ClassVar[FairUploadScheduler[bytes, str] | None] = None
+    _upload_scheduler_loop: ClassVar[AbstractEventLoop | None] = None
     _active_uploads: ClassVar[dict[int, int]] = {}
     _upload_cursor: ClassVar[int] = 0
     LOOP: AbstractEventLoop
@@ -276,16 +277,40 @@ class Discord(Storage, metaclass=ConfigMeta):
         return cls.FILE_DUMPS[channel_id]
 
     @classmethod
-    async def upload(cls, chunk: bytes, filename: str, progress: Progress) -> str:
-        """Reserve one total upload slot and keep its channel across retries."""
+    def _get_upload_scheduler(cls) -> FairUploadScheduler[bytes, str]:
+        """Return the single process-wide ready-part scheduler on the API loop."""
 
         loop = get_running_loop()
-        if cls._upload_slots is None or cls._upload_slots_loop is not loop:
-            if cls._upload_slots_loop is not None and not cls._upload_slots_loop.is_closed():
-                raise RuntimeError("Discord upload slots belong to another event loop")
-            cls._upload_slots = Semaphore(max(1, int(cls.MAX_PARALLEL_UPLOADS)))
-            cls._upload_slots_loop = loop
-        async with cls._upload_slots:
+        if cls._upload_scheduler is None or cls._upload_scheduler_loop is not loop:
+            current = cls._upload_scheduler
+            if current is not None and (
+                current.active_count or current.pending_count
+            ) and cls._upload_scheduler_loop is not None and not cls._upload_scheduler_loop.is_closed():
+                raise RuntimeError("Discord upload scheduler is already active on another event loop")
+            cls._upload_scheduler = FairUploadScheduler(max(1, int(cls.MAX_PARALLEL_UPLOADS)))
+            cls._upload_scheduler_loop = loop
+        return cls._upload_scheduler
+
+    @classmethod
+    async def upload_part(
+        cls,
+        payload_factory: Callable[[], Awaitable[bytes] | bytes],
+        filename: str,
+        progress: Progress,
+        *,
+        producer: object | None = None,
+    ) -> str:
+        """Schedule a ready part fairly; load its bytes only after a global slot is assigned."""
+
+        async def load_payload() -> bytes:
+            payload = payload_factory()
+            if hasattr(payload, "__await__"):
+                payload = await payload
+            if not isinstance(payload, bytes):
+                raise TypeError("Discord part payload factory must return bytes")
+            return payload
+
+        async def send_payload(chunk: bytes) -> str:
             channel = cls._select_upload_channel()
             try:
                 return await cls._upload_to_channel(channel, chunk, filename, progress)
@@ -295,6 +320,25 @@ class Discord(Storage, metaclass=ConfigMeta):
                     cls._active_uploads[channel.id] = remaining
                 else:
                     del cls._active_uploads[channel.id]
+
+        return await cls._get_upload_scheduler().submit(
+            producer if producer is not None else progress,
+            load_payload,
+            send_payload,
+        )
+
+    @classmethod
+    async def upload(cls, chunk: bytes, filename: str, progress: Progress) -> str:
+        """Upload an already-loaded payload through the same global scheduler.
+
+        Producers with a staged source should prefer upload_part() so the payload
+        is not allocated until its fair scheduler slot is available.
+        """
+
+        async def load_payload() -> bytes:
+            return chunk
+
+        return await cls.upload_part(load_payload, filename, progress, producer=progress)
 
     @staticmethod
     async def _fetch_message(message_reference: str) -> Message:

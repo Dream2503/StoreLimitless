@@ -338,7 +338,7 @@ Registration creates a default logical directory at `/home`. The dashboard uses 
 ### 3. Discord storage and part size
 
 The application uses one storage implementation: `core.discord_storage.Discord`. Files are uploaded to Discord in **10 MiB** (`10 * 1024 * 1024`)
-parts. `Discord.MAX_PARALLEL_UPLOADS` controls simultaneous part uploads (currently forty-eight per active file, subject to the process-wide forty-eight-slot storage cap), and `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
+parts. `Discord.MAX_PARALLEL_UPLOADS` is the single process-wide limit of **48 simultaneous Discord part uploads**, shared by every file and ingestion source. Ready parts are dispatched round-robin by producer; payload bytes are read only after a global slot is assigned. `Discord.MAX_PARALLEL_DOWNLOADS` controls parallel reads. The
 `public.file_links.links` column is a PostgreSQL `TEXT[]` containing one `channel_id/message_id` reference per part. The migration preserves every
 first-element message reference in its original order and discards all saved temporary attachment URLs.
 

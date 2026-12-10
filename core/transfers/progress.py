@@ -21,7 +21,12 @@ _payload_slots: dict = {}
 
 @asynccontextmanager
 async def chunk_payload_slot(storage):
-    """Cap in-memory chunk payloads across all concurrent ingestion jobs."""
+    """Bound payload memory for adapters that cannot defer reads until upload admission.
+
+    Discord-backed producers use upload_part(), whose global scheduler owns the
+    same 48-payload budget while loading and sending. Do not nest this helper
+    around Discord.upload_part().
+    """
     loop = get_running_loop()
     key = (loop, storage)
     semaphore = _payload_slots.get(key)
@@ -199,45 +204,68 @@ async def upload_growing_file(
         progress.download_transfer = min(received, progress.download_total) if progress.download_total > 0 else received
 
     async def upload_part(index: int, size: int) -> tuple[int, int, str]:
-        """Read one chunk and retain only its durable Discord message reference."""
+        """Schedule a ready range without loading its bytes while it waits."""
 
         while True:
-            async with chunk_payload_slot(storage):
-                # Read the local staging file outside the Discord retry handler. A
-                # missing/removed source is a terminal local-file error, never a network retry.
-                offset: int = (index - start_part) * chunk_size
-                chunk: bytes = await to_thread(read_chunk, path, offset, size)
-                if len(chunk) != size:
-                    raise OSError(f"Incomplete local chunk {index}: expected {size}, got {len(chunk)}")
-
+            async def load_payload() -> bytes:
+                # This callback is invoked only after the global scheduler grants
+                # this part a slot, so queued parts retain no chunk-sized buffers.
+                offset = (index - start_part) * chunk_size
                 try:
-                    upload_result = await storage.upload(chunk, f"{file.name}.part{index:03d}", progress)
-                    if not isinstance(upload_result, str) or not upload_result:
-                        raise RuntimeError(
-                            f"{storage.NAME} must return a non-empty Discord message reference "
-                            f"for {file.name}.part{index:03d}"
-                        )
-                    message_reference = upload_result
-
-                    if total_size:
-                        total_parts: int = (total_size + chunk_size - 1) // chunk_size
-                        write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
-
-                    else:
-                        write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
-
-                    return index, size, message_reference
-
+                    chunk = await to_thread(read_chunk, path, offset, size)
                 except OSError as error:
-                    # A cancelled child job raises from pause_check(), ending this retry
-                    # loop even if cancellation races with a Discord/network failure.
-                    if pause_check is not None:
-                        await pause_check()
+                    # Local staging errors are terminal, not Discord retry candidates.
+                    raise RuntimeError(
+                        f"Could not read staged chunk {index} from {path}"
+                    ) from error
+                if len(chunk) != size:
+                    raise RuntimeError(
+                        f"Incomplete local chunk {index}: expected {size}, got {len(chunk)}"
+                    )
+                return chunk
 
-                    write_log("ERROR", storage, "UPLOAD", file.username, f"Discord upload error for part {index}, retrying: {error}")
-                    del chunk
+            try:
+                schedule_part = getattr(storage, "upload_part", None)
+                if callable(schedule_part):
+                    upload_result = await schedule_part(
+                        load_payload,
+                        f"{file.name}.part{index:03d}",
+                        progress,
+                        producer=progress,
+                    )
+                else:
+                    # Compatibility for lightweight test/custom Storage adapters.
+                    # Production Discord storage uses the fair loader-based path.
+                    async with chunk_payload_slot(storage):
+                        chunk = await load_payload()
+                        upload_result = await storage.upload(
+                            chunk, f"{file.name}.part{index:03d}", progress,
+                        )
 
-            await sleep(2)
+                if not isinstance(upload_result, str) or not upload_result:
+                    raise RuntimeError(
+                        f"{storage.NAME} must return a non-empty Discord message reference "
+                        f"for {file.name}.part{index:03d}"
+                    )
+                message_reference = upload_result
+
+                if total_size:
+                    total_parts = (total_size + chunk_size - 1) // chunk_size
+                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}/{total_parts}")
+                else:
+                    write_log("INFO", storage, "UPLOAD", file.username, f"Uploaded part {index}")
+
+                return index, size, message_reference
+
+            except OSError as error:
+                # The scheduler releases its slot before this retry is queued again.
+                if pause_check is not None:
+                    await pause_check()
+                write_log(
+                    "ERROR", storage, "UPLOAD", file.username,
+                    f"Discord upload error for part {index}, retrying: {error}",
+                )
+                await sleep(2)
 
     async def collect_done() -> None:
         """Record completed uploads without changing the order of the final chunk links."""

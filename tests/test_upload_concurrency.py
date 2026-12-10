@@ -1,0 +1,307 @@
+"""Regression tests for the process-wide fair Discord part scheduler."""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+
+from core.transfers.upload_scheduler import FairUploadScheduler
+
+
+class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_global_limit_is_exactly_48_across_many_producers(self):
+        scheduler = FairUploadScheduler(48)
+        release = asyncio.Event()
+        full = asyncio.Event()
+        active = peak = 0
+
+        async def submit(producer, index):
+            async def load():
+                return index
+
+            async def send(payload):
+                nonlocal active, peak
+                active += 1
+                peak = max(peak, active)
+                if active == 48:
+                    full.set()
+                await release.wait()
+                active -= 1
+                return str(payload)
+
+            return await scheduler.submit(producer, load, send)
+
+        producers = [object() for _ in range(8)]
+        tasks = [
+            asyncio.create_task(submit(producers[index % len(producers)], index))
+            for index in range(80)
+        ]
+        await asyncio.wait_for(full.wait(), 2)
+        self.assertEqual(scheduler.active_count, 48)
+        self.assertEqual(peak, 48)
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*tasks), 3)
+        self.assertEqual(len(results), 80)
+        self.assertEqual(peak, 48)
+        self.assertEqual(scheduler.active_count, 0)
+
+    async def test_fewer_than_capacity_all_start_without_batch_fill(self):
+        scheduler = FairUploadScheduler(48)
+        entered = [asyncio.Event() for _ in range(5)]
+        release = asyncio.Event()
+
+        async def submit(index):
+            async def load():
+                return index
+
+            async def send(payload):
+                entered[payload].set()
+                await release.wait()
+                return payload
+
+            return await scheduler.submit(object(), load, send)
+
+        tasks = [asyncio.create_task(submit(index)) for index in range(5)]
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), 2)
+        self.assertEqual(scheduler.active_count, 5)
+        release.set()
+        await asyncio.gather(*tasks)
+
+    async def test_multiple_files_and_sources_share_the_same_slots(self):
+        scheduler = FairUploadScheduler(48)
+        release = asyncio.Event()
+        full = asyncio.Event()
+        active = 0
+
+        async def submit(source, file_id, part):
+            async def load():
+                return (source, file_id, part)
+
+            async def send(payload):
+                nonlocal active
+                active += 1
+                if active == 48:
+                    full.set()
+                await release.wait()
+                active -= 1
+                return payload
+
+            return await scheduler.submit((source, file_id), load, send)
+
+        tasks = [
+            asyncio.create_task(submit(source, file_id, part))
+            for source in ("browser", "http", "drive", "youtube", "torrent", "local")
+            for file_id in range(4)
+            for part in range(4)
+        ]
+        await asyncio.wait_for(full.wait(), 2)
+        self.assertEqual(scheduler.active_count, 48)
+        release.set()
+        self.assertEqual(len(await asyncio.gather(*tasks)), 96)
+
+    async def test_newly_freed_slot_starts_next_ready_part(self):
+        scheduler = FairUploadScheduler(1)
+        first_release = asyncio.Event()
+        second_entered = asyncio.Event()
+
+        async def submit(index):
+            async def load():
+                return index
+
+            async def send(payload):
+                if payload == 0:
+                    await first_release.wait()
+                else:
+                    second_entered.set()
+                return payload
+
+            return await scheduler.submit(object(), load, send)
+
+        first = asyncio.create_task(submit(0))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(submit(1))
+        await asyncio.sleep(0)
+        self.assertFalse(second_entered.is_set())
+        first_release.set()
+        await asyncio.wait_for(second_entered.wait(), 2)
+        self.assertEqual(await first, 0)
+        self.assertEqual(await second, 1)
+
+    async def test_exceptions_release_capacity(self):
+        scheduler = FairUploadScheduler(1)
+        entered = asyncio.Event()
+
+        async def submit(index):
+            async def load():
+                return index
+
+            async def send(payload):
+                if payload == 0:
+                    raise OSError("temporary failure")
+                entered.set()
+                return payload
+
+            return await scheduler.submit("same-file", load, send)
+
+        failed = asyncio.create_task(submit(0))
+        waiting = asyncio.create_task(submit(1))
+        with self.assertRaisesRegex(OSError, "temporary failure"):
+            await failed
+        self.assertEqual(await asyncio.wait_for(waiting, 2), 1)
+        self.assertTrue(entered.is_set())
+        self.assertEqual(scheduler.active_count, 0)
+
+    async def test_cancellation_releases_active_slot_and_skips_queued_job(self):
+        scheduler = FairUploadScheduler(1)
+        started = asyncio.Event()
+        queued_loaded = False
+
+        async def submit(index):
+            async def load():
+                nonlocal queued_loaded
+                if index == 1:
+                    queued_loaded = True
+                return index
+
+            async def send(payload):
+                started.set()
+                await asyncio.Event().wait()
+
+            return await scheduler.submit("producer", load, send)
+
+        active = asyncio.create_task(submit(0))
+        await asyncio.wait_for(started.wait(), 2)
+        queued = asyncio.create_task(submit(1))
+        await asyncio.sleep(0)
+        active.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await active
+        with self.assertRaises(asyncio.CancelledError):
+            queued.cancel()
+            await queued
+        self.assertFalse(queued_loaded)
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.pending_count, 0)
+
+    async def test_retry_keeps_one_slot_and_never_exceeds_limit(self):
+        scheduler = FairUploadScheduler(3)
+        release = asyncio.Event()
+        entered = 0
+        peak = 0
+
+        async def submit(index):
+            async def load():
+                return index
+
+            async def send(payload):
+                nonlocal entered, peak
+                # A retry loop is inside the scheduled operation and retains
+                # the same slot while it backs off.
+                for attempt in range(2):
+                    entered += 1
+                    peak = max(peak, scheduler.active_count)
+                    if attempt == 0:
+                        # Simulate retry backoff while retaining the same slot.
+                        await asyncio.sleep(0.01)
+                    await release.wait()
+                return payload
+
+            return await scheduler.submit(object(), load, send)
+
+        tasks = [asyncio.create_task(submit(index)) for index in range(9)]
+        await asyncio.sleep(0)
+        self.assertLessEqual(scheduler.active_count, 3)
+        release.set()
+        await asyncio.gather(*tasks)
+        self.assertLessEqual(peak, 3)
+        self.assertEqual(scheduler.active_count, 0)
+
+    async def test_waiting_jobs_do_not_load_or_retain_payloads(self):
+        scheduler = FairUploadScheduler(48)
+        release = asyncio.Event()
+        full = asyncio.Event()
+        loaded = 0
+
+        async def submit(index):
+            async def load():
+                nonlocal loaded
+                loaded += 1
+                return bytearray(1024 * 1024)
+
+            async def send(payload):
+                if scheduler.active_count == 48:
+                    full.set()
+                await release.wait()
+                return len(payload)
+
+            return await scheduler.submit(index, load, send)
+
+        tasks = [asyncio.create_task(submit(index)) for index in range(80)]
+        await asyncio.wait_for(full.wait(), 2)
+        self.assertEqual(loaded, 48)
+        self.assertEqual(scheduler.pending_count, 32)
+        release.set()
+        await asyncio.gather(*tasks)
+        self.assertEqual(loaded, 80)
+
+    async def test_out_of_order_completions_keep_part_reference_order(self):
+        scheduler = FairUploadScheduler(4)
+        results = {}
+
+        async def submit(index, delay):
+            async def load():
+                return index
+
+            async def send(payload):
+                await asyncio.sleep(delay)
+                return f"message-{payload}"
+
+            reference = await scheduler.submit(object(), load, send)
+            results[index] = reference
+
+        await asyncio.gather(
+            *(submit(index, delay) for index, delay in enumerate((0.04, 0.01, 0.03, 0.0)))
+        )
+        self.assertEqual(
+            [results[index] for index in sorted(results)],
+            ["message-0", "message-1", "message-2", "message-3"],
+        )
+
+    async def test_same_producer_is_round_robin_fair_with_other_producers(self):
+        scheduler = FairUploadScheduler(1)
+        release = [asyncio.Event() for _ in range(4)]
+        started = []
+
+        async def submit(producer, index):
+            async def load():
+                return index
+
+            async def send(payload):
+                started.append((producer, payload))
+                await release[payload].wait()
+                return payload
+
+            return await scheduler.submit(producer, load, send)
+
+        first_producer = object()
+        second_producer = object()
+        tasks = [
+            asyncio.create_task(submit(first_producer, 0)),
+            asyncio.create_task(submit(first_producer, 1)),
+            asyncio.create_task(submit(first_producer, 2)),
+        ]
+        await asyncio.sleep(0)
+        tasks.append(asyncio.create_task(submit(second_producer, 3)))
+        await asyncio.sleep(0)
+        release[0].set()
+        await asyncio.sleep(0)
+        release[1].set()
+        await asyncio.sleep(0)
+        self.assertIn((second_producer, 3), started)
+        for event in release:
+            event.set()
+        await asyncio.gather(*tasks)
+
+
+if __name__ == "__main__":
+    unittest.main()

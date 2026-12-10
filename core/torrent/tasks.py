@@ -32,7 +32,7 @@ from core.ingestion.groups import (
 from core.ingestion.queue import guard_reserved_space, max_staging_file_size
 from core.torrent.performance import create_torrent_session
 from core.torrent.recovery import is_completed_torrent_file
-from core.transfers.progress import Progress, TransferRateTracker, chunk_payload_slot
+from core.transfers.progress import Progress, TransferRateTracker
 from core.utils import get_file_mime_type, read_chunk, sanitize_sensitive_urls, write_log
 
 
@@ -403,11 +403,26 @@ async def download_torrent_tasks(
                 expected_parts = (size + chunk_size - 1) // chunk_size
                 references: list[str] = []
                 for part_number, start in enumerate(range(0, size, chunk_size), start=1):
-                    payload = await to_thread(read_chunk, local_path, start, min(chunk_size, size - start))
                     expected_length = min(chunk_size, size - start)
-                    if len(payload) != expected_length:
-                        raise OSError(f"Short read from staged torrent file {model.name}")
-                    async with chunk_payload_slot(storage):
+
+                    async def load_payload(offset=start, length=expected_length):
+                        payload = await to_thread(read_chunk, local_path, offset, length)
+                        if len(payload) != length:
+                            raise RuntimeError(
+                                f"Short read from staged torrent file {model.name}"
+                            )
+                        return payload
+
+                    schedule_part = getattr(storage, "upload_part", None)
+                    if callable(schedule_part):
+                        reference = await schedule_part(
+                            load_payload,
+                            f"{model.name}.part{part_number:03d}",
+                            progress,
+                            producer=item,
+                        )
+                    else:
+                        payload = await load_payload()
                         reference = await storage.upload(
                             payload, f"{model.name}.part{part_number:03d}", progress,
                         )

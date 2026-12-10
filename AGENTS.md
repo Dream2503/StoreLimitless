@@ -88,6 +88,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Database:** PostgreSQL for users, directory/file metadata, and ordered references to stored file chunks.
 - **Coordination/cache:** process-local state for cached models and upload-job/session state.
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
+- **Global part uploads:** `Discord.MAX_PARALLEL_UPLOADS` is one process-wide 48-part limit. All sources must submit ready parts through the shared fair scheduler; payload factories run only after a slot is assigned. Do not add per-file/source upload pools or bypass `Discord.upload()` / `Discord.upload_part()`.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
 - **Stable deployment proxy:** Cloudflare CDN Worker under `backend/cloudflare/`.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
