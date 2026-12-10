@@ -5,6 +5,10 @@
 **Audited revision:** `1d4a5d1eae0d8a05c7fc3bbff6e57f6f53343cde`  
 **Scope:** Read-only architecture audit for Global Upload Manager Phase 1. No application behavior was changed.
 
+> **Historical baseline:** This document records the pre-migration architecture observed during Phase 1. Its descriptions of torrent aggregate admission, rolling windows, and source-specific schedulers are historical findings, not current implementation guidance. Phases 2–6 have since migrated the ingestion sources to canonical per-file tasks. For current invariants, use `AGENTS.md` and the current Upload Manager sections in `README.md`.
+>
+> **Phase 6 status (2026-12-10):** Torrent files now enter the global queue independently through `core/torrent/tasks.py`. The native libtorrent adapter serializes handles per torrent, applies and awaits file-priority changes, keeps boundary-piece part-file bytes inside the admitted task root, flushes/removes native handles before upload or cleanup, and retains the reservation until the root is removed. Native storage behavior is covered by `tests/test_torrent_storage_safety.py`. The obsolete aggregate-exclusive torrent admission and torrent-local rolling disk allocator have been retired.
+
 ## 1. Executive summary
 
 StoreLimitless already has a process-local, filesystem-aware admission scheduler in `core/ingestion/queue.py`. It maintains waiting tickets and active disk leases, computes usable capacity from the transfer filesystem, admits fitting reservations, exposes live queue positions, and releases leases when ticket contexts exit. This is a substantial reusable foundation, not a blank slate.
