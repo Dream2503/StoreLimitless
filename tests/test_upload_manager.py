@@ -701,5 +701,93 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(second.ticket_id, await queue.upload_manager.queue_positions())
 
 
+    async def test_large_aggregate_and_simultaneous_torrents_use_individual_global_tasks(self):
+        self.disk = DiskUsage(200 * queue._GIB, 0, 200 * queue._GIB)
+        first_parent = queue.upload_manager.register_parent_job(
+            "torrent-one", username="alice", source_type="torrent",
+            name="Large aggregate torrent",
+            metadata={"torrent_size": 1024 * queue._GIB},
+        )
+        second_parent = queue.upload_manager.register_parent_job(
+            "torrent-two", username="bob", source_type="torrent",
+            name="Second simultaneous torrent",
+            metadata={"torrent_size": 600 * queue._GIB},
+        )
+        selected = []
+        for index, size_gib in enumerate((30, 50, 80)):
+            selected.append(await queue.upload_manager.register_file_task(
+                task_id=f"torrent-one-file-{index}",
+                parent_source_job_id=first_parent.job_id,
+                username="alice", source_type="torrent",
+                original_filename=f"file-{index}.bin",
+                estimated_size=size_gib * queue._GIB,
+                peak_staging_requirement=size_gib * queue._GIB + 32 * queue._MIB,
+                root=queue.TRANSFER_PATH / "torrent-one" / f"file-{index}",
+            ))
+        selected.append(await queue.upload_manager.register_file_task(
+            task_id="torrent-two-file-0",
+            parent_source_job_id=second_parent.job_id,
+            username="bob", source_type="torrent",
+            original_filename="other-torrent.bin",
+            estimated_size=20 * queue._GIB,
+            peak_staging_requirement=20 * queue._GIB + 32 * queue._MIB,
+            root=queue.TRANSFER_PATH / "torrent-two" / "file-0",
+        ))
+
+        with self.assertRaisesRegex(OSError, "larger than this server"):
+            await queue.upload_manager.register_file_task(
+                task_id="torrent-two-oversized",
+                parent_source_job_id=second_parent.job_id,
+                username="bob", source_type="torrent",
+                original_filename="oversized.bin",
+                estimated_size=300 * queue._GIB,
+                peak_staging_requirement=300 * queue._GIB + 32 * queue._MIB,
+                root=queue.TRANSFER_PATH / "torrent-two" / "oversized",
+            )
+        oversized = queue.upload_manager.get_file_task("torrent-two-oversized")
+        self.assertEqual(oversized.status, FileTaskStatus.FAILED)
+        self.assertEqual(first_parent.total_tasks, 3)
+        self.assertEqual(second_parent.total_tasks, 2)
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(first_parent.job_id))
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(second_parent.job_id))
+
+        release = asyncio.Event()
+        entered = [asyncio.Event() for _ in selected]
+
+        async def hold(task, signal):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                signal.set()
+                await release.wait()
+                if task.status not in queue.TERMINAL_TASK_STATUSES:
+                    queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+
+        workers = [
+            asyncio.create_task(hold(task, entered[index]))
+            for index, task in enumerate(selected)
+        ]
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(signal.wait() for signal in entered)),
+                timeout=3,
+            )
+            snapshot = await queue.upload_manager.snapshot()
+            self.assertEqual({item["task_id"] for item in snapshot["active_tasks"]},
+                             {task.task_id for task in selected})
+            self.assertEqual(len(queue._active_leases), 4)
+            await queue.upload_manager.cancel_file_task(selected[0].task_id)
+            self.assertEqual(selected[0].status, FileTaskStatus.CANCELLED)
+            self.assertIn(selected[0].task_id, queue._active_leases)
+        finally:
+            release.set()
+            await asyncio.gather(*workers)
+
+        self.assertEqual(len(queue._active_leases), 0)
+        self.assertEqual(first_parent.completed_tasks, 2)
+        self.assertEqual(first_parent.cancelled_tasks, 1)
+        self.assertEqual(first_parent.status, "completed_with_skips")
+        self.assertEqual(second_parent.completed_tasks, 1)
+        self.assertEqual(second_parent.failed_tasks, 1)
+
 if __name__ == "__main__":
     unittest.main()
