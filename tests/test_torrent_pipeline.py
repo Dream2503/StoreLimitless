@@ -315,10 +315,10 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 file_offset=0,
                 download_batch=100,
             )
-            for index in range(15)
+            for index in range(30)
         ]
         results = await asyncio.gather(*(_run_file(storage, **spec) for spec in specs))
-        self.assertEqual(len(results), 15)
+        self.assertEqual(len(results), 30)
         self.assertEqual(storage.peak_scheduler_slots, 48)
         self.assertLessEqual(storage.peak_uploads, 48)
         self.assertEqual(storage.scheduler.active_count, 0)
