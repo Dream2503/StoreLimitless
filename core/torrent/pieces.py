@@ -15,6 +15,21 @@ from time import monotonic
 from typing import Callable
 
 
+def torrent_peak_staging_requirement(file_size: int, piece_length: int) -> int:
+    """Peak native disk bytes: selected file plus two possible boundary pieces.
+
+    Libtorrent can retain unselected neighbor bytes from the first and last
+    selected pieces in its per-torrent part-file. The part-file lives inside the
+    same task root, so both boundary allowances belong to this file's lease.
+    The Upload Manager adds its filesystem-allocation safety margin separately.
+    """
+    size = int(file_size)
+    piece = int(piece_length)
+    if size < 0 or piece <= 0:
+        raise ValueError("Torrent file size must be non-negative and piece length positive")
+    return size + (2 * piece if size else 0)
+
+
 @dataclass(frozen=True, slots=True)
 class TorrentPart:
     """One immutable file-relative upload range and its absolute torrent pieces."""

@@ -262,6 +262,181 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                         time.sleep(0.01)
                     self.assertTrue(deleted, "Native torrent storage did not finish deletion")
 
+    def test_parallel_file_sessions_isolate_same_torrent_priorities_and_storage(self):
+        """The same info-hash can run in separate sessions with isolated file priorities and roots."""
+        self.assertTrue(callable(getattr(lt, "session", None)))
+        self.assertTrue(hasattr(lt, "options_t"))
+        with tempfile.TemporaryDirectory(prefix="sl-lt-parallel-seed-") as seed_name, \
+                tempfile.TemporaryDirectory(prefix="sl-lt-parallel-a-") as stage_a_name, \
+                tempfile.TemporaryDirectory(prefix="sl-lt-parallel-b-") as stage_b_name:
+            seed_root = Path(seed_name)
+            stage_a = Path(stage_a_name)
+            stage_b = Path(stage_b_name)
+            bundle = seed_root / "bundle"
+            bundle.mkdir()
+            payloads = {
+                "a.bin": bytes((index % 241 for index in range(12_000))),
+                "b.bin": bytes((index % 239 for index in range(12_000))),
+            }
+            for name, payload in payloads.items():
+                (bundle / name).write_bytes(payload)
+
+            storage = lt.file_storage()
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
+            piece_length = 16 * 1024
+            all_payload = payloads["a.bin"] + payloads["b.bin"]
+            creator = lt.create_torrent(storage, piece_length)
+            for piece in range((len(all_payload) + piece_length - 1) // piece_length):
+                start = piece * piece_length
+                creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
+            info = lt.torrent_info(lt.bencode(creator.generate()))
+            files = info.files()
+            self.assertEqual(int(files.file_offset(0)), 0)
+            self.assertEqual(int(files.file_offset(1)), len(payloads["a.bin"]))
+
+            def make_session(root, selected_index):
+                session = lt.session({
+                    "listen_interfaces": "127.0.0.1:0",
+                    "enable_dht": False,
+                    "enable_lsd": False,
+                    "enable_upnp": False,
+                    "enable_natpmp": False,
+                })
+                session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
+                params = lt.add_torrent_params()
+                params.ti = info
+                params.save_path = str(root)
+                params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+                priorities = [4 if index == selected_index else 0 for index in range(files.num_files())]
+                params.file_priorities = priorities
+                flags = lt.torrent_flags
+                params.flags = (
+                    params.flags | flags.paused | flags.default_dont_download
+                ) & ~flags.auto_managed & ~flags.upload_mode
+                handle = session.add_torrent(params)
+                session.pop_alerts()
+                handle.prioritize_files(priorities)
+                deadline = time.monotonic() + 15
+                saw_priority = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "file_prio_alert":
+                            saw_priority = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Isolated session priority failed: {alert}")
+                    if saw_priority and list(map(int, handle.get_file_priorities())) == priorities:
+                        return session, handle, priorities
+                    time.sleep(0.01)
+                self.fail("Isolated session did not acknowledge selected file priorities")
+
+            session_a = handle_a = session_b = handle_b = None
+            try:
+                # Both sessions own the same info-hash simultaneously, but their
+                # native handles and storage paths are independent.
+                session_a, handle_a, priorities_a = make_session(stage_a, 0)
+                session_b, handle_b, priorities_b = make_session(stage_b, 1)
+                self.assertNotEqual(id(session_a), id(session_b))
+                self.assertEqual(priorities_a, [4, 0])
+                self.assertEqual(priorities_b, [0, 4])
+
+                piece_priorities_a = list(map(int, handle_a.get_piece_priorities()))
+                piece_priorities_b = list(map(int, handle_b.get_piece_priorities()))
+                # Piece zero contains the end of A and the beginning of B.
+                # Each session wants it for its own selected file.
+                self.assertGreater(piece_priorities_a[0], 0)
+                self.assertGreater(piece_priorities_b[0], 0)
+                self.assertEqual(piece_priorities_a[1], 0)
+                self.assertGreater(piece_priorities_b[1], 0)
+
+                handle_a.add_piece(0, all_payload[:piece_length], lt.torrent_handle.overwrite_existing)
+                handle_b.add_piece(0, all_payload[:piece_length], lt.torrent_handle.overwrite_existing)
+                handle_b.add_piece(1, all_payload[piece_length:], lt.torrent_handle.overwrite_existing)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if handle_a.have_piece(0) and handle_b.have_piece(0) and handle_b.have_piece(1):
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("Independent sessions did not finish their selected file pieces")
+
+                handle_a.flush_cache()
+                handle_b.flush_cache()
+                flushed = {id(session_a): False, id(session_b): False}
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not all(flushed.values()):
+                    for session in (session_a, session_b):
+                        for alert in session.pop_alerts():
+                            if type(alert).__name__ == "cache_flushed_alert":
+                                flushed[id(session)] = True
+                            elif type(alert).__name__ == "file_error_alert":
+                                self.fail(f"Isolated session flush failed: {alert}")
+                    time.sleep(0.01)
+                self.assertTrue(all(flushed.values()))
+
+                file_a = stage_a / str(files.file_path(0))
+                file_b = stage_b / str(files.file_path(1))
+                self.assertTrue(file_a.is_file())
+                self.assertTrue(file_b.is_file())
+                self.assertEqual(file_a.read_bytes(), payloads["a.bin"])
+                self.assertEqual(file_b.read_bytes(), payloads["b.bin"])
+
+                progress_a = list(map(int, handle_a.file_progress(1)))
+                progress_b = list(map(int, handle_b.file_progress(1)))
+                self.assertEqual(progress_a[0], len(payloads["a.bin"]))
+                self.assertLessEqual(progress_a[1], piece_length)
+                self.assertLessEqual(progress_b[0], piece_length)
+                self.assertEqual(progress_b[1], len(payloads["b.bin"]))
+
+                for root, selected_size in (
+                    (stage_a, len(payloads["a.bin"])),
+                    (stage_b, len(payloads["b.bin"])),
+                ):
+                    allocated = sum(
+                        getattr(path.stat(), "st_blocks", (path.stat().st_size + 511) // 512) * 512
+                        for path in root.rglob("*")
+                        if path.is_file() and not path.is_symlink()
+                    )
+                    self.assertLessEqual(
+                        allocated, selected_size + 2 * piece_length + 64 * 1024,
+                        "Per-file native storage exceeded its file plus two-piece reservation",
+                    )
+
+                # Cancelling/removing A must not detach B's handle or delete B's
+                # independently staged file, even though they share piece zero.
+                session_a.remove_torrent(handle_a, lt.options_t.delete_files)
+                deadline = time.monotonic() + 15
+                deleted = False
+                while time.monotonic() < deadline:
+                    for alert in session_a.pop_alerts():
+                        if type(alert).__name__ == "torrent_deleted_alert":
+                            deleted = True
+                    if deleted:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(deleted, "Cancelled file A native storage was not deleted")
+                self.assertFalse(file_a.exists())
+                self.assertTrue(file_b.is_file())
+                self.assertEqual(file_b.read_bytes(), payloads["b.bin"])
+                self.assertTrue(handle_b.have_piece(1))
+                self.assertEqual(
+                    len([candidate for candidate in session_b.get_torrents() if candidate == handle_b]),
+                    1,
+                )
+            finally:
+                for session, handle in ((session_a, handle_a), (session_b, handle_b)):
+                    if session is None:
+                        continue
+                    session.pause()
+                    if handle is not None and any(candidate == handle for candidate in session.get_torrents()):
+                        session.remove_torrent(handle, lt.options_t.delete_files)
+                        deadline = time.monotonic() + 15
+                        while any(candidate == handle for candidate in session.get_torrents()) and time.monotonic() < deadline:
+                            for _ in session.pop_alerts():
+                                pass
+                            time.sleep(0.01)
+
+
     def test_cancellation_after_partial_piece_disables_priorities_and_deletes_storage(self):
         self.assertTrue(hasattr(lt, "file_prio_alert"))
         with tempfile.TemporaryDirectory(prefix="sl-lt-cancel-seed-") as seed_name, tempfile.TemporaryDirectory(prefix="sl-lt-cancel-stage-") as stage_name:

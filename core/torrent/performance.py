@@ -48,6 +48,18 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
             "max_out_request_queue": 1024,
             "file_pool_size": 80,
         })
+    elif profile == "parallel_file":
+        # Each admitted file owns a separate session. Keep per-session peer and
+        # request fan-out moderate so disk admission, not a hidden file-count
+        # semaphore, remains the concurrency authority.
+        settings.update({
+            "connections_limit": 64,
+            "connection_speed": 20,
+            "torrent_connect_boost": 20,
+            "request_queue_time": 5,
+            "max_out_request_queue": 256,
+            "file_pool_size": 40,
+        })
     return settings
 
 

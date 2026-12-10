@@ -207,6 +207,37 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await _drain(uploader))
         await uploader.close()
 
+    async def test_one_file_uploads_while_sibling_file_is_still_downloading(self):
+        storage = _Storage(block=True)
+        first, first_handle, _ = self.make_uploader(
+            size=4, chunk=4, ready={0}, storage=storage,
+        )
+        sibling, sibling_handle, _ = self.make_uploader(
+            size=4, chunk=4, ready=set(), storage=storage,
+        )
+        await first.submit_ready_parts()
+        await asyncio.wait_for(storage.started.wait(), 1)
+        self.assertEqual(first.submitted, {0})
+        self.assertFalse(sibling.layout.all_pieces_ready(sibling_handle))
+        self.assertEqual(sibling.submitted, set())
+        self.assertEqual(storage.active, 1)
+
+        # The sibling receives its first verified piece while the first file's
+        # Discord part is still in flight.
+        sibling_handle.ready.add(0)
+        await sibling.submit_ready_parts()
+        await asyncio.sleep(0.01)
+        self.assertEqual(sibling.submitted, {0})
+        self.assertEqual(storage.active, 2)
+
+        storage.release.set()
+        self.assertTrue(await _drain(first))
+        self.assertTrue(await _drain(sibling))
+        await first.close()
+        await sibling.close()
+        self.assertEqual(first.uploaded_bytes, 4)
+        self.assertEqual(sibling.uploaded_bytes, 4)
+
     async def test_ready_part_is_submitted_only_once(self):
         uploader, handle, storage = self.make_uploader(size=8, chunk=4, ready={0, 1})
         self.assertEqual(await uploader.submit_ready_parts(), 2)

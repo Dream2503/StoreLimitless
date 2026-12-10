@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import shutil
 import threading
 import unittest
 from collections import namedtuple
@@ -570,6 +571,45 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await cancel_group_file_tasks(parent_id)
         self.assertTrue(all(task.status == FileTaskStatus.CANCELLED for task in tasks))
         self.assertEqual(queue.upload_manager.get_parent_job(parent_id).cancelled_tasks, 3)
+
+    async def test_torrent_file_lease_stays_held_until_native_cleanup_finishes(self):
+        parent_id = "torrent-native-cleanup-lease"
+        ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="test-torrent", destination_directory="/",
+        )
+        root = Path(self.temp.name) / "torrent" / "file-0"
+        cleanup_started = asyncio.Event()
+        cleanup_release = asyncio.Event()
+        item = {
+            "file_index": 0, "name": "movie.mkv", "size": 32 * queue._MIB,
+            "status": "queued", "message": "Waiting for disk space",
+        }
+        task_id = member_ticket_id(parent_id, 0)
+
+        async def run_file():
+            async with group_file_slot(
+                parent_id, item, "alice", item["size"], source_type="torrent",
+                destination_directory="/", root=root,
+                peak_staging_requirement=item["size"] + 2 * queue._MIB,
+            ):
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "native.part").write_bytes(b"native staging")
+                cleanup_started.set()
+                await cleanup_release.wait()
+                # Stands in for confirmed native handle/session detachment,
+                # followed by removal of the complete private task root.
+                shutil.rmtree(root)
+                item.update(status="completed", message="Completed")
+
+        worker = asyncio.create_task(run_file())
+        await asyncio.wait_for(cleanup_started.wait(), timeout=2)
+        self.assertIn(task_id, queue._active_leases)
+        self.assertTrue(root.exists())
+        cleanup_release.set()
+        await asyncio.wait_for(worker, timeout=2)
+        self.assertFalse(root.exists())
+        self.assertNotIn(task_id, queue._active_leases)
 
     async def test_grouped_file_cancellation_releases_its_global_lease(self):
         parent_id = "cancel-group"
