@@ -14,6 +14,8 @@ class CompletedTorrentFileTests(unittest.TestCase):
             "type": "video/x-matroska",
             "size": 20,
             "links": ["1399311590616203284/1001", "1399311590616203284/1002"],
+            "links_loaded": True,
+            "deleted_at": None,
             "username": "tester",
         }
         values.update(overrides)
