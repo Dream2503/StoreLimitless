@@ -369,9 +369,8 @@ async def download_torrent_tasks(
                             params.flags &= ~flag
 
                     handle = native_session.add_torrent(params)
-                    # File-priority changes are asynchronous. Do not resume
-                    # networking until libtorrent confirms the selected file.
-                    native_session.pop_alerts()
+                    # add_torrent() may already queue the initial file_prio_alert
+                    # for params.file_priorities. Do not discard it before waiting.
                     handle.prioritize_files(priorities)
                     await wait_alert(
                         native_session, "file_prio_alert", {"file_error_alert"}, timeout=30,

@@ -315,7 +315,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     params.flags | flags.paused | flags.default_dont_download
                 ) & ~flags.auto_managed & ~flags.upload_mode
                 handle = session.add_torrent(params)
-                session.pop_alerts()
+                # Preserve any initial file_prio_alert emitted by add_torrent().
                 handle.prioritize_files(priorities)
                 deadline = time.monotonic() + 15
                 saw_priority = False
