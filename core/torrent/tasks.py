@@ -357,7 +357,9 @@ async def download_torrent_tasks(
                     params = libtorrent.parse_magnet_uri(link)
                     params.ti = info
                     params.save_path = str(resolved_root)
-                    params.file_priorities = priorities
+                    # Start with every file disabled, then explicitly enable
+                    # the admitted file below and await its priority alert.
+                    params.file_priorities = [0] * int(torrent_files.num_files())
                     params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
                     flags = libtorrent.torrent_flags
                     params.flags = (

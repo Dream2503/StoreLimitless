@@ -309,7 +309,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 params.save_path = str(root)
                 params.storage_mode = lt.storage_mode_t.storage_mode_sparse
                 priorities = [4 if index == selected_index else 0 for index in range(files.num_files())]
-                params.file_priorities = priorities
+                params.file_priorities = [0] * files.num_files()
                 flags = lt.torrent_flags
                 params.flags = (
                     params.flags | flags.paused | flags.default_dont_download
