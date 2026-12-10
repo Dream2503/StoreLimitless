@@ -157,6 +157,48 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     allocated, allowance,
                     "Selected-file download wrote beyond its file plus two boundary pieces",
                 )
+                # Completion path: disable the selected file, wait for the
+                # asynchronous priority acknowledgement, flush, and detach the
+                # handle while retaining the completed file for the uploader.
+                handle.pause()
+                session.pop_alerts()
+                disabled_priorities = [0] * files.num_files()
+                handle.prioritize_files(disabled_priorities)
+                deadline = time.monotonic() + 15
+                saw_disabled_alert = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "file_prio_alert":
+                            saw_disabled_alert = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native priority shutdown failed: {alert}")
+                    if (saw_disabled_alert
+                            and list(map(int, handle.get_file_priorities())) == disabled_priorities):
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("libtorrent did not confirm priority shutdown")
+                handle.flush_cache()
+                deadline = time.monotonic() + 15
+                flushed = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "cache_flushed_alert":
+                            flushed = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native completion flush failed: {alert}")
+                    if flushed:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(flushed)
+                session.remove_torrent(handle)
+                deadline = time.monotonic() + 15
+                while handle.in_session() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertFalse(handle.in_session(), "Completed native handle was not detached")
+                completed_path = stage_root / str(files.file_path(selected_index))
+                self.assertEqual(completed_path.read_bytes(), payloads["b.bin"])
+                handle = None
             finally:
                 if handle is not None:
                     session.remove_torrent(handle, lt.options_t.delete_files)
@@ -170,6 +212,150 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertTrue(deleted, "Native torrent storage did not finish deletion")
+
+    def test_cancellation_after_partial_piece_disables_priorities_and_deletes_storage(self):
+        self.assertTrue(hasattr(lt, "file_prio_alert"))
+        with tempfile.TemporaryDirectory(prefix="sl-lt-cancel-seed-") as seed_name, \\
+                tempfile.TemporaryDirectory(prefix="sl-lt-cancel-stage-") as stage_name:
+            seed_root = Path(seed_name)
+            stage_root = Path(stage_name)
+            bundle = seed_root / "bundle"
+            bundle.mkdir()
+            payloads = {
+                "a.bin": b"A" * 10_000,
+                "b.bin": bytes((index % 239 for index in range(30_000))),
+                "c.bin": b"C" * 10_000,
+            }
+            for name, payload in payloads.items():
+                (bundle / name).write_bytes(payload)
+            storage = lt.file_storage()
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
+            piece_length = 16 * 1024
+            creator = lt.create_torrent(storage, piece_length)
+            all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
+            for piece in range((len(all_payload) + piece_length - 1) // piece_length):
+                start = piece * piece_length
+                creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
+            info = lt.torrent_info(lt.bencode(creator.generate()))
+            files = info.files()
+            selected_index = next(
+                index for index in range(files.num_files())
+                if Path(str(files.file_path(index))).name == "b.bin"
+            )
+            selected_offset = int(files.file_offset(selected_index))
+            session = lt.session({
+                "listen_interfaces": "127.0.0.1:0",
+                "enable_dht": False,
+                "enable_lsd": False,
+                "enable_upnp": False,
+                "enable_natpmp": False,
+            })
+            session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
+            handle = None
+            try:
+                params = lt.add_torrent_params()
+                params.ti = info
+                params.save_path = str(stage_root)
+                params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+                priorities = [4 if index == selected_index else 0 for index in range(files.num_files())]
+                params.file_priorities = priorities
+                flags = lt.torrent_flags
+                params.flags = (
+                    params.flags | flags.paused | flags.default_dont_download
+                ) & ~flags.auto_managed & ~flags.upload_mode
+                handle = session.add_torrent(params)
+                session.pop_alerts()
+                handle.prioritize_files(priorities)
+                deadline = time.monotonic() + 15
+                saw_priority_alert = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "file_prio_alert":
+                            saw_priority_alert = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native priority setup failed: {alert}")
+                    if saw_priority_alert and list(map(int, handle.get_file_priorities())) == priorities:
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("libtorrent did not confirm selected-file priority")
+
+                # Inject only the first required piece, leaving a partial
+                # selected-file download active when cancellation is requested.
+                first_piece = selected_offset // piece_length
+                start = first_piece * piece_length
+                end = min(start + piece_length, len(all_payload))
+                handle.resume()
+                handle.add_piece(first_piece, all_payload[start:end], lt.torrent_handle.overwrite_existing)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not handle.have_piece(first_piece):
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ in {"hash_failed_alert", "file_error_alert"}:
+                            self.fail(f"Native partial piece write failed: {alert}")
+                    time.sleep(0.01)
+                self.assertTrue(handle.have_piece(first_piece), "Partial selected piece was not written")
+
+                # Mirror the production cancellation order: pause, disable all
+                # priorities, await acknowledgement, flush, then delete storage.
+                handle.pause()
+                session.pop_alerts()
+                handle.prioritize_files([0] * files.num_files())
+                deadline = time.monotonic() + 15
+                saw_disabled_alert = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "file_prio_alert":
+                            saw_disabled_alert = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native cancellation priority reset failed: {alert}")
+                    if (saw_disabled_alert
+                            and list(map(int, handle.get_file_priorities())) == [0] * files.num_files()):
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("libtorrent did not confirm cancellation priority reset")
+                handle.flush_cache()
+                deadline = time.monotonic() + 15
+                flushed = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "cache_flushed_alert":
+                            flushed = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native cancellation flush failed: {alert}")
+                    if flushed:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(flushed, "Native cancellation flush was not acknowledged")
+                session.remove_torrent(handle, lt.options_t.delete_files)
+                deadline = time.monotonic() + 15
+                deleted = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "torrent_deleted_alert":
+                            deleted = True
+                        elif type(alert).__name__ == "torrent_delete_failed_alert":
+                            self.fail(f"Native cancellation storage deletion failed: {alert}")
+                    if deleted:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(deleted, "Cancelled native storage was not deleted")
+                handle = None
+                self.assertEqual(list(stage_root.iterdir()), [])
+            finally:
+                if handle is not None:
+                    session.remove_torrent(handle, lt.options_t.delete_files)
+                    deadline = time.monotonic() + 15
+                    deleted = False
+                    while time.monotonic() < deadline:
+                        for alert in session.pop_alerts():
+                            if type(alert).__name__ == "torrent_deleted_alert":
+                                deleted = True
+                        if deleted:
+                            break
+                        time.sleep(0.01)
+                    self.assertTrue(deleted, "Cancelled native storage did not finish deletion")
 
 
 if __name__ == "__main__":
