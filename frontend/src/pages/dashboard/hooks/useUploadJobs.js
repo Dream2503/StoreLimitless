@@ -12,7 +12,7 @@ function shallowRecordEqual(left, right) {
     const leftKeys = Object.keys(left);
     const rightKeys = Object.keys(right);
     return leftKeys.length === rightKeys.length
-        && leftKeys.every((key) => Object.hasOwn(right, key) && left[key] === right[key]);
+        && leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && left[key] === right[key]);
 }
 
 function sameUploadJob(left, right) {
