@@ -279,12 +279,12 @@ This document was prepared by reading the current `main` branch source, includin
 - `backend/server/routers/uploads.py`, `upload_links.py`, `upload_batches.py`, and `backend/server/services/upload_state.py`
 - `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `components/UploadJobsTray.jsx`, and `components/UploadJobCards.jsx`
 
-The audit is source-based and does not claim runtime performance measurements. No application code was changed and no production service or database was contacted. Because this phase is documentation-only, runtime tests/builds are not applicable; validation consists of cross-checking the described call sites, symbols, and current API/frontend fields against the source revision recorded above.
+The Phase 7 baseline audit above was source-based and did not claim runtime performance measurements. Phase 8 adds implementation and regression tests; its execution status is determined by the GitHub Actions checks for the Phase 8 commit, not by this source audit. No production service or database was contacted.
 
 
 ### Phase 8 reliability contract
 
-- Cancelling or externally failing an active file task sets its lease stop flag and cancels the owning coroutine immediately. The task's admission context remains responsible for joining threaded/native producers and cleaning its unique staging root.
+- Cancelling or externally failing an active file task sets its lease stop flag and cancels the owning coroutine immediately. The task's admission context remains responsible for draining browser chunk ingress, joining threaded/native producers, and cleaning its unique staging root.
 - An active disk reservation is removed only after the owner exits and staging cleanup succeeds. Cleanup is idempotent. If cleanup fails, the active lease remains registered and the scheduler fails closed; occupied bytes are never credited back to waiting work.
 - Incremental reservation growth is an absolute per-task budget update under the global admission lock. Guarded writes wait for additional capacity before writing bytes; cancellation wakes the waiter and prevents the write. Media-processing estimates include the input and output files coexisting at peak.
 - Failed and cancelled attempts can be retried only after their previous ticket, owner, lease, and staging cleanup have drained. Retry resets transient progress and error fields. Completed and skipped tasks remain terminal, preventing accidental re-download of durable files.

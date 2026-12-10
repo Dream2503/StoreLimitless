@@ -337,7 +337,9 @@ async def upload_file(
                         producer.cancel()
                         from asyncio import gather
                         await gather(producer, return_exceptions=True)
-                    await drain_browser_ingress(job_id)
+                    await drain_browser_ingress(
+                        job_id, cancel=managed_task.status != FileTaskStatus.COMPLETED,
+                    )
                     await cleanup_upload_artifacts(job_id)
         except CancelledError:
             latest = await get_upload_job_metadata(job_id)

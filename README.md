@@ -454,8 +454,8 @@ aggregate progress; they are never disk-admission units. Failed or cancelled tas
 after their previous owner, writer, reservation, and staging cleanup have drained. Retry resets transient
 progress/error fields; completed and skipped tasks remain terminal and cannot be downloaded again.
 
-Cancellation interrupts the owning file-task coroutine immediately. Threaded/native staging workers are
-joined before the task staging root is removed. The reservation is released only after cleanup succeeds;
+Cancellation interrupts the owning file-task coroutine immediately. Browser chunk-ingress requests and threaded/native staging workers are
+cancelled or drained before the task staging root is removed. The reservation is released only after cleanup succeeds;
 if cleanup fails, the lease remains held and the scheduler fails closed rather than crediting occupied disk
 space to another task. Cleanup is safe to repeat.
 

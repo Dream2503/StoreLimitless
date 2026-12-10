@@ -50,17 +50,21 @@ async def browser_ingress(job_id: str):
                 _BROWSER_INGRESS.pop(job_id, None)
 
 
-async def drain_browser_ingress(job_id: str) -> None:
+async def drain_browser_ingress(job_id: str, *, cancel: bool = False) -> None:
+    """Drain chunk requests; cancellation is optional so committed final chunks can return."""
     _DRAINING_INGRESS.add(job_id)
-    try:
-        for task in list(_BROWSER_INGRESS.get(job_id, ())):
-            # Let an outstanding write finish; never cancel an aiofiles write
-            # and release its capacity while the executor can still write.
-            await drain_task(task)
-    finally:
-        # The worker is about to delete its session; keep ingress closed until
-        # the lease is released by the owner. Removed on task completion.
-        pass
+    ingress = [
+        task for task in list(_BROWSER_INGRESS.get(job_id, ()))
+        if task is not current_task()
+    ]
+    if cancel:
+        for task in ingress:
+            if not task.done() and not getattr(task, "cancelling", lambda: 0)():
+                task.cancel()
+    for task in ingress:
+        # _receive_upload_chunk shields aiofiles writes and drains each write
+        # before propagating cancellation, so cleanup cannot race the executor.
+        await drain_task(task)
 
 
 async def shutdown_upload_workers() -> None:
@@ -692,8 +696,8 @@ async def reconcile_completed_link_batch(batch_id: str, username: str, child_job
 
 
 async def cleanup_upload_artifacts(job_id: str) -> None:
-    """Remove temporary chunk files and MemoryManager session state for an uncommitted upload."""
-
+    """Drain browser writers, then idempotently remove temporary upload artifacts."""
+    await drain_browser_ingress(job_id)
     paths: set[Path] = set()
 
     for key in (pending_upload_key(job_id), upload_session_key(job_id)):
@@ -719,6 +723,10 @@ async def cleanup_upload_artifacts(job_id: str) -> None:
 
         except OSError:
             pass
+
+    # No request can still be writing and the session is gone. Permit a later
+    # fresh attempt to reuse this logical job ID without retaining a stale gate.
+    _DRAINING_INGRESS.discard(job_id)
 
 
 async def cancel_upload_job_state(job_id: str, username: str) -> str:
