@@ -17,7 +17,18 @@ class IngestionImportRegressionTests(unittest.TestCase):
         env.DISCORD_TOKEN = ""
         env.DISCORD_FILE_DUMP_IDS = ()
         env.DATABASE_URL = ""
-        cls._env_patch = patch.dict(sys.modules, {"core.utils.env": env})
+        connection = ModuleType("backend.database.connection")
+        connection.POOL = object()
+        connection.UserDict = dict
+        connection.DirectoryDict = dict
+        connection.FileDict = dict
+        cls._env_patch = patch.dict(
+            sys.modules,
+            {
+                "core.utils.env": env,
+                "backend.database.connection": connection,
+            },
+        )
         cls._env_patch.start()
 
     @classmethod
