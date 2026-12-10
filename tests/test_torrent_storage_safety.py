@@ -286,12 +286,13 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 storage.add_file(f"bundle/{name}", len(payload))
             piece_length = 16 * 1024
             all_payload = payloads["a.bin"] + payloads["b.bin"]
-            creator = lt.create_torrent(storage, piece_length)
+            creator = lt.create_torrent(storage, piece_length, lt.create_torrent.v1_only)
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
             files = info.files()
+            self.assertEqual(files.num_files(), 2, "v1-only fixture must retain shared-piece file boundaries")
             self.assertEqual(int(files.file_offset(0)), 0)
             self.assertEqual(int(files.file_offset(1)), len(payloads["a.bin"]))
 
