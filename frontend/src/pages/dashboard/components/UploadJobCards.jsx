@@ -1168,6 +1168,12 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                     <p className="truncate text-[15px] font-medium text-[#f3f7f4]" title={title}>{title}</p>
                     <p className={`mt-0.5 truncate text-[13px] ${statusTone}`}
                        title={job.message}>{job.networkWaiting && ["queued", "uploading"].includes(job.status) ? "Waiting for internet connection" : waitingPosition ? `Q${waitingPosition} · Waiting for disk space` : torrents.length > 1 && job.status === "queued" ? "Multiple-link imports are disabled. Submit one link per task." : statusText}</p>
+                    {job.managerParent && <p className="mt-0.5 truncate text-[11px] text-[#789083]" title={`Source: ${job.sourceType} · ${job.managerParent.total_tasks || itemCount} files`}>
+                        {String(job.sourceType || "unknown").replaceAll("_", " ")} · {job.managerParent.total_tasks || itemCount} files
+                        {job.managerActiveTaskCount > 0 ? ` · ${job.managerActiveTaskCount} active` : ""}
+                        {job.managerWaitingTaskCount > 0 ? ` · ${job.managerWaitingTaskCount} waiting` : ""}
+                        {job.managerProgressTotal > 0 ? ` · ${displayPercent(job.managerProgressPercent)}% overall` : ""}
+                    </p>}
                 </div>
 
                 {hasPicker && <button type="button" onClick={() => onSelectFiles(job)}

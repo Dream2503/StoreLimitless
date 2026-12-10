@@ -200,12 +200,19 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     deferFailedPoll("Invalid upload status response");
                     return;
                 }
+                const queueSnapshot = payload.queue_snapshot && typeof payload.queue_snapshot === "object"
+                    ? payload.queue_snapshot : {active_tasks: [], waiting_tasks: [], tasks: [], parent_jobs: []};
+                const managerTasks = Array.isArray(queueSnapshot.tasks) ? queueSnapshot.tasks : [];
+                const managerParents = Array.isArray(queueSnapshot.parent_jobs) ? queueSnapshot.parent_jobs : [];
+                const taskById = new Map(managerTasks.map((task) => [String(task.task_id), task]));
+                const parentById = new Map(managerParents.map((parent) => [String(parent.job_id), parent]));
                 pollFailures = 0;
                 setConnectionUnavailable(false);
 
                 // One authenticated request returns the entire queue. Publish the same
                 // snapshot to the browser upload worker so it never polls each child job.
                 window.__storeLimitlessUploadBatchesSnapshot = payload.batches;
+                window.__storeLimitlessUploadQueueSnapshot = queueSnapshot;
                 window.__storeLimitlessUploadSnapshotAt = Date.now();
                 window.dispatchEvent(new CustomEvent("storelimitless:upload-batches-snapshot", {
                     detail: payload.batches,
@@ -214,6 +221,36 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const batches = payload.batches.map((batch) => {
                     const status = ["queued", "uploading", "paused", "completed", "error", "cancelled"].includes(batch.status) ? batch.status : "queued";
                     const totalItems = Math.max(0, Number(batch.total_items) || 0);
+                    const parentId = String(batch.current_job_id || batch.batch_id);
+                    const managerParent = parentById.get(parentId) || parentById.get(String(batch.batch_id)) || null;
+                    const managerChildren = managerParent
+                        ? managerParent.task_ids.map((id) => taskById.get(String(id))).filter(Boolean)
+                        : managerTasks.filter((task) => {
+                            const metadata = task.metadata && typeof task.metadata === "object" ? task.metadata : {};
+                            return String(metadata.batch_id || "") === String(batch.batch_id)
+                                || String(task.parent_source_job_id || "") === String(batch.batch_id);
+                        });
+                    const childByIndex = new Map();
+                    for (const task of managerChildren) {
+                        const metadata = task.metadata && typeof task.metadata === "object" ? task.metadata : {};
+                        const index = metadata.batch_item_index ?? metadata.file_index;
+                        if (index != null) childByIndex.set(Number(index), task);
+                    }
+                    const managerItems = (Array.isArray(batch.items) ? batch.items : []).map((sourceItem, index) => {
+                        const sourceIndex = Number(sourceItem?.file_index ?? index);
+                        const task = childByIndex.get(sourceIndex)
+                            || managerChildren.find((candidate) => String(candidate.original_filename || "") === String(sourceItem?.name || ""));
+                        if (!task) return sourceItem;
+                        const state = String(task.status || "pending");
+                        const mappedStatus = ({pending:"queued", waiting_for_disk_capacity:"queued", admitted:"connecting", downloading:"downloading", processing:"downloading", uploading:"uploading", completed:"completed", failed:"error", cancelled:"cancelled", skipped:"skipped"})[state] || sourceItem?.status || "queued";
+                        return {...sourceItem, status:mappedStatus, queue_position:Number(task.queue_position)>0?Number(task.queue_position):null,
+                            progress:state==="completed"?100:Number(task.progress_percent ?? sourceItem?.progress ?? 0),
+                            transfer:Number(task.progress_bytes ?? sourceItem?.transfer ?? 0),
+                            total:Number(task.progress_total ?? sourceItem?.total ?? sourceItem?.size ?? 0),
+                            message:String(task.error || task.message || sourceItem?.message || mappedStatus),
+                            error:String(task.error || ""), source_type:String(task.source_type || managerParent?.source_type || batch.ingestion_type || "unknown"),
+                            task_id:String(task.task_id)};
+                    });
                     const normalized = {
                         jobId: String(batch.batch_id),
                         queuePosition: batch.queue_position == null ? null : Number(batch.queue_position),
@@ -226,7 +263,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         directories: Array.isArray(batch.directories) && batch.directories.length
                             ? [...new Set(batch.directories.map((value) => String(value || "").trim()).filter(Boolean))]
                             : [String(batch.directory || "/home")],
-                        items: Array.isArray(batch.items) ? batch.items : [],
+                        items: managerItems,
+                        managerParent,
+                        sourceType: String(managerParent?.source_type || managerChildren[0]?.source_type || batch.ingestion_type || batch.kind || "unknown"),
+                        managerProgressPercent: Math.max(0, Math.min(100, Number(managerParent?.progress_percent) || 0)),
+                        managerProgressBytes: Math.max(0, Number(managerParent?.progress_bytes) || 0),
+                        managerProgressTotal: Math.max(0, Number(managerParent?.progress_total) || 0),
+                        managerActiveTaskCount: managerChildren.filter((task) => ["admitted", "downloading", "processing", "uploading"].includes(String(task.status))).length,
+                        managerWaitingTaskCount: managerChildren.filter((task) => String(task.status) === "waiting_for_disk_capacity").length,
                         torrentFiles: Array.isArray(batch.torrent_files) ? batch.torrent_files : [],
                         totalItems,
                         completedItems: Math.max(0, Number(batch.completed_items) || 0),

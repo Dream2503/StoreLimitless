@@ -321,7 +321,12 @@ async def append_upload_batch(
 async def get_upload_batches(user: User = Depends(get_current_user)) -> JSONResponse:
     """List whole upload tasks, including queued items and completed task history."""
 
-    return JSONResponse({"batches": await list_user_upload_batches(user.username)})
+    # The Upload Manager is authoritative for live admission, waiting ranks,
+    # parent grouping and per-file task state. Preserve the legacy batch shape
+    # and publish the account-scoped manager snapshot alongside it.
+    batches = await list_user_upload_batches(user.username)
+    queue_snapshot = await upload_manager.snapshot(username=user.username)
+    return JSONResponse({"batches": batches, "queue_snapshot": queue_snapshot})
 
 
 @router.patch("/upload-batches/{batch_id}")
