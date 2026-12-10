@@ -126,6 +126,32 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 else:
                     self.fail("Native engine did not finish the selected file's pieces")
 
+                # read_piece() is the safe progressive read path: request a
+                # completed, hash-verified piece while the native handle is active
+                # and validate the exact buffer returned by read_piece_alert.
+                for piece in pieces:
+                    handle.read_piece(piece)
+                pending_pieces = set(pieces)
+                piece_buffers = {}
+                deadline = time.monotonic() + 15
+                while pending_pieces and time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "read_piece_alert":
+                            piece = int(alert.piece)
+                            if piece in pending_pieces:
+                                error = getattr(alert, "error", None)
+                                if error is not None and bool(error):
+                                    self.fail(f"Native progressive piece read failed: {error}")
+                                piece_buffers[piece] = bytes(alert.buffer)[:int(alert.size)]
+                                pending_pieces.remove(piece)
+                        elif type(alert).__name__ in {"hash_failed_alert", "file_error_alert"}:
+                            self.fail(f"Native progressive piece read failed: {alert}")
+                    if pending_pieces:
+                        time.sleep(0.01)
+                self.assertFalse(pending_pieces, f"read_piece_alert missing for pieces {sorted(pending_pieces)}")
+                for piece, data in piece_buffers.items():
+                    start = piece * piece_length
+                    self.assertEqual(data, all_payload[start:start + len(data)])
                 handle.flush_cache()
                 deadline = time.monotonic() + 15
                 flushed = False

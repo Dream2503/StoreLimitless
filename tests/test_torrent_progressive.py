@@ -153,7 +153,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         first = await reader.read_part(layout.parts[0])
         second = await reader.read_part(layout.parts[1])
         self.assertEqual(first, b"3456")
-        self.assertEqual(second, b"789AB")
+        self.assertEqual(second, b"789")
         self.assertEqual(first + second, data[3:10])
 
     async def test_incomplete_piece_is_never_read_even_if_progress_was_reported(self):
@@ -193,7 +193,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(uploader.layout.all_pieces_ready(handle))
         self.assertEqual(storage.payloads[0], bytes(range(4)))
         storage.release.set()
-        await uploader.collect_completed()
+        self.assertTrue(await _drain(uploader))
         await uploader.close()
 
     async def test_ready_part_is_submitted_only_once(self):

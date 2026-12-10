@@ -86,45 +86,15 @@ class TorrentPieceReader:
         self.session = session
         self.layout = layout
         self.timeout = float(timeout)
-        self._lock = asyncio.Lock()
+        self._request_lock = asyncio.Lock()
+        self._alert_lock = asyncio.Lock()
         # Adjacent file chunks can share a boundary piece. Keep only two recent
         # piece buffers so this optimization remains bounded independently of file size.
         self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
-        self._pending_alerts: dict[int, object] = {}
+        self._pending_reads: dict[int, asyncio.Future[bytes]] = {}
 
-    async def _read_piece(self, piece: int) -> bytes:
-        if not self.handle.have_piece(piece):
-            raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
-        cached = self._piece_cache.get(piece)
-        if cached is not None:
-            self._piece_cache.move_to_end(piece)
-            return cached
-
-        try:
-            self.handle.read_piece(piece)
-        except Exception as error:
-            raise RuntimeError(f"Could not request verified torrent piece {piece}") from error
-
-        deadline = monotonic() + self.timeout
-        alert = self._pending_alerts.pop(piece, None)
-        while alert is None and monotonic() < deadline:
-            for candidate in self.session.pop_alerts():
-                name = type(candidate).__name__
-                if name == "read_piece_alert":
-                    candidate_piece = int(candidate.piece)
-                    if candidate_piece == piece:
-                        alert = candidate
-                    else:
-                        self._pending_alerts[candidate_piece] = candidate
-                elif name in {"file_error_alert", "hash_failed_alert"}:
-                    raise RuntimeError(
-                        "libtorrent reported a torrent storage or hash failure while reading a verified piece"
-                    )
-            if alert is None:
-                await asyncio.sleep(0.01)
-
-        if alert is None:
-            raise TimeoutError(f"Timed out reading verified torrent piece {piece}")
+    @staticmethod
+    def _alert_bytes(alert, piece: int) -> bytes:
         error = getattr(alert, "error", getattr(alert, "ec", None))
         if error is not None and bool(error):
             raise RuntimeError(f"libtorrent could not read verified torrent piece {piece}: {error}")
@@ -140,11 +110,77 @@ class TorrentPieceReader:
             raise RuntimeError(
                 f"libtorrent returned a truncated torrent piece {piece}: expected={size}, got={len(data)}"
             )
-        self._piece_cache[piece] = data
-        self._piece_cache.move_to_end(piece)
-        while len(self._piece_cache) > 2:
-            self._piece_cache.popitem(last=False)
         return data
+
+    async def _dispatch_alerts(self) -> None:
+        """Demultiplex out-of-order read_piece_alerts to their waiting part readers."""
+        async with self._alert_lock:
+            for alert in self.session.pop_alerts():
+                name = type(alert).__name__
+                if name == "read_piece_alert":
+                    piece = int(alert.piece)
+                    try:
+                        data = self._alert_bytes(alert, piece)
+                    except Exception as error:
+                        data = None
+                        failure = error
+                    else:
+                        failure = None
+                    async with self._request_lock:
+                        future = self._pending_reads.pop(piece, None)
+                        if future is not None and not future.done():
+                            if failure is not None:
+                                future.set_exception(failure)
+                            else:
+                                self._piece_cache[piece] = data
+                                self._piece_cache.move_to_end(piece)
+                                while len(self._piece_cache) > 2:
+                                    self._piece_cache.popitem(last=False)
+                                future.set_result(data)
+                elif name in {"file_error_alert", "hash_failed_alert"}:
+                    failure = RuntimeError(
+                        "libtorrent reported a torrent storage or hash failure while reading a verified piece"
+                    )
+                    async with self._request_lock:
+                        pending = tuple(self._pending_reads.values())
+                        self._pending_reads.clear()
+                        for future in pending:
+                            if not future.done():
+                                future.set_exception(failure)
+
+    async def _read_piece(self, piece: int) -> bytes:
+        if not self.handle.have_piece(piece):
+            raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
+        async with self._request_lock:
+            cached = self._piece_cache.get(piece)
+            if cached is not None:
+                self._piece_cache.move_to_end(piece)
+                return cached
+            future = self._pending_reads.get(piece)
+            if future is None:
+                future = asyncio.get_running_loop().create_future()
+                self._pending_reads[piece] = future
+                try:
+                    self.handle.read_piece(piece)
+                except Exception as error:
+                    self._pending_reads.pop(piece, None)
+                    future.set_exception(
+                        RuntimeError(f"Could not request verified torrent piece {piece}")
+                    )
+                    raise RuntimeError(f"Could not request verified torrent piece {piece}") from error
+
+        deadline = monotonic() + self.timeout
+        while not future.done() and monotonic() < deadline:
+            await self._dispatch_alerts()
+            if not future.done():
+                await asyncio.sleep(0.005)
+        if not future.done():
+            async with self._request_lock:
+                if self._pending_reads.get(piece) is future:
+                    self._pending_reads.pop(piece, None)
+                if not future.done():
+                    future.set_exception(TimeoutError(f"Timed out reading verified torrent piece {piece}"))
+        return await asyncio.shield(future)
 
     async def read_part(self, part: TorrentPart) -> bytes:
         """Assemble exactly one file-relative part from its verified absolute pieces."""
@@ -153,34 +189,33 @@ class TorrentPieceReader:
         if part.length <= 0:
             return b""
 
-        async with self._lock:
-            # Recheck under the read lock immediately before asking libtorrent for
-            # buffers. A progress counter or piece-finished alert is not a substitute.
-            if not self.layout.part_ready(self.handle, part):
-                raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
-            absolute_start = self.layout.file_offset + part.offset
-            absolute_end = absolute_start + part.length
-            payload = bytearray(part.length)
-            copied = 0
-            for piece in part.pieces:
-                piece_data = await self._read_piece(piece)
-                piece_start = piece * self.layout.piece_length
-                overlap_start = max(absolute_start, piece_start)
-                overlap_end = min(absolute_end, piece_start + len(piece_data))
-                if overlap_end <= overlap_start:
-                    raise RuntimeError(f"Verified torrent piece {piece} does not cover its expected byte range")
-                source_start = overlap_start - piece_start
-                destination_start = overlap_start - absolute_start
-                amount = overlap_end - overlap_start
-                if source_start < 0 or source_start + amount > len(piece_data):
-                    raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
-                payload[destination_start:destination_start + amount] = piece_data[source_start:source_start + amount]
-                copied += amount
-            if copied != part.length:
-                raise RuntimeError(
-                    f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
-                )
-            return bytes(payload)
+        # Recheck immediately before requesting buffers. A progress counter or
+        # piece-finished alert is not a substitute for have_piece() readiness.
+        if not self.layout.part_ready(self.handle, part):
+            raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
+        absolute_start = self.layout.file_offset + part.offset
+        absolute_end = absolute_start + part.length
+        payload = bytearray(part.length)
+        copied = 0
+        for piece in part.pieces:
+            piece_data = await self._read_piece(piece)
+            piece_start = piece * self.layout.piece_length
+            overlap_start = max(absolute_start, piece_start)
+            overlap_end = min(absolute_end, piece_start + len(piece_data))
+            if overlap_end <= overlap_start:
+                raise RuntimeError(f"Verified torrent piece {piece} does not cover its expected byte range")
+            source_start = overlap_start - piece_start
+            destination_start = overlap_start - absolute_start
+            amount = overlap_end - overlap_start
+            if source_start < 0 or source_start + amount > len(piece_data):
+                raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
+            payload[destination_start:destination_start + amount] = piece_data[source_start:source_start + amount]
+            copied += amount
+        if copied != part.length:
+            raise RuntimeError(
+                f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
+            )
+        return bytes(payload)
 
 
 class ProgressiveTorrentUploader:

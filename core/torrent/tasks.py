@@ -34,7 +34,7 @@ from core.torrent.performance import create_torrent_session
 from core.torrent.pieces import ProgressiveTorrentUploader, TorrentPieceLayout
 from core.torrent.recovery import is_completed_torrent_file
 from core.transfers.progress import Progress, TransferRateTracker
-from core.utils import get_file_mime_type, read_chunk, sanitize_sensitive_urls, write_log
+from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 
 
 async def download_torrent_tasks(
