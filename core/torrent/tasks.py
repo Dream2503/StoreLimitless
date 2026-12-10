@@ -395,11 +395,13 @@ async def download_torrent_tasks(
                         handle, layout, int(info.num_pieces()), chunks_ahead=2,
                     )
 
+                    def acknowledge_part(part_index: int, _uploaded_bytes: int) -> None:
+                        # Advance the native request window only through a contiguous
+                        # prefix of successfully acknowledged chunks. Out-of-order
+                        # CDN completions must not skip an earlier unacknowledged part.
+                        download_window.acknowledge_part(part_index)
+
                     def acknowledge_upload(uploaded_bytes: int) -> None:
-                        # Only a successful Discord acknowledgement advances the
-                        # native request window. Slow uploads therefore apply
-                        # backpressure without blocking already-ready part uploads.
-                        download_window.update_uploaded_bytes(uploaded_bytes)
                         item["upload_transfer"] = uploaded_bytes
                         item["transfer"] = uploaded_bytes
                         item["upload_total"] = size
@@ -429,6 +431,7 @@ async def download_torrent_tasks(
                         progress=progress,
                         producer=item,
                         on_acknowledged=acknowledge_upload,
+                        on_part_acknowledged=acknowledge_part,
                     )
                     try:
                         while True:

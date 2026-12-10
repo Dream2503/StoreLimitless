@@ -119,6 +119,7 @@ class TorrentDownloadWindow:
             self.chunks_ahead * layout.chunk_size + 2 * layout.piece_length
         )
         self.uploaded_bytes = 0
+        self.acknowledged_parts: set[int] = set()
         self.active_pieces: frozenset[int] = frozenset()
         self._priorities: tuple[int, ...] | None = None
         if self.piece_count < 0 or any(piece >= self.piece_count for piece in layout.file_pieces):
@@ -135,13 +136,18 @@ class TorrentDownloadWindow:
         if acknowledged < self.uploaded_bytes or acknowledged > self.layout.file_size:
             raise ValueError("Acknowledged torrent bytes must be monotonic and within the file size")
         self.uploaded_bytes = acknowledged
-        window_end = min(self.layout.file_size, acknowledged + self.window_bytes)
-        required: set[int] = set()
-        for part in self.layout.parts:
-            part_end = part.offset + part.length
-            if part_end <= acknowledged or part.offset >= window_end:
-                continue
-            required.update(part.pieces)
+        next_part = next(
+            (
+                index for index, part in enumerate(self.layout.parts)
+                if part.offset + part.length > acknowledged
+            ),
+            len(self.layout.parts),
+        )
+        # Select exactly the next N unacknowledged upload chunks. Piece priorities
+        # may include neighboring bytes when chunks share a native piece; the
+        # two-piece allowance in window_bytes bounds that unavoidable overlap.
+        selected_parts = self.layout.parts[next_part:next_part + self.chunks_ahead]
+        required = {piece for part in selected_parts for piece in part.pieces}
 
         priorities = [0] * self.piece_count
         for piece in required:
@@ -153,6 +159,20 @@ class TorrentDownloadWindow:
             self._priorities = result
             self.active_pieces = frozenset(required)
         return result
+
+    def acknowledge_part(self, part_index: int) -> int:
+        """Advance only through the contiguous prefix of acknowledged upload chunks."""
+        index = int(part_index)
+        if index < 0 or index >= len(self.layout.parts):
+            raise ValueError("Acknowledged torrent part index is outside the file layout")
+        self.acknowledged_parts.add(index)
+        contiguous_bytes = 0
+        for part in self.layout.parts:
+            if part.index not in self.acknowledged_parts:
+                break
+            contiguous_bytes = part.offset + part.length
+        self.update_uploaded_bytes(contiguous_bytes)
+        return contiguous_bytes
 
 
 class TorrentPieceReader:
@@ -371,6 +391,7 @@ class ProgressiveTorrentUploader:
         progress,
         producer,
         on_acknowledged: Callable[[int], None] | None = None,
+        on_part_acknowledged: Callable[[int, int], None] | None = None,
         retry_delay: float = 2.0,
     ):
         self.layout = layout
@@ -380,6 +401,7 @@ class ProgressiveTorrentUploader:
         self.progress = progress
         self.producer = producer
         self.on_acknowledged = on_acknowledged
+        self.on_part_acknowledged = on_part_acknowledged
         self.retry_delay = max(0.0, float(retry_delay))
         self.submitted: set[int] = set()
         self.references: dict[int, str] = {}
@@ -452,6 +474,8 @@ class ProgressiveTorrentUploader:
             self.references[index] = reference
             self.uploaded_bytes += part.length
             completed += part.length
+            if self.on_part_acknowledged is not None:
+                self.on_part_acknowledged(index, self.uploaded_bytes)
             if self.on_acknowledged is not None:
                 self.on_acknowledged(self.uploaded_bytes)
         return completed
