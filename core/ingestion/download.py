@@ -253,7 +253,11 @@ async def download_unprocessed_link(
         progress.download_total = total_size
 
         if not queue_slot_held:
-            ticket = await enqueue_ingestion_upload(file.name, file.username, root=temp_dir)
+            ticket = await enqueue_ingestion_upload(
+                file.name, file.username,
+                size=total_size if total_size > 0 else None,
+                root=temp_dir, shared_unknown=total_size <= 0,
+            )
             write_log(
                 "INFO", storage, "UPLOAD", file.username,
                 f"Queued direct-link transfer name={file.name!r} "

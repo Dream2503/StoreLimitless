@@ -49,6 +49,7 @@ _MIB = 1024 ** 2
 _GIB = 1024 ** 3
 # Local group worker bound only. Global task admission has no fixed count.
 UPLOAD_CONCURRENCY = 4
+UNKNOWN_INITIAL_RESERVATION = 64 * _MIB
 
 
 def safety_bytes(total: int) -> int:
@@ -90,8 +91,10 @@ def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
         if tid in blocked_ids:
             continue
         if size is None:
-            if (not unknown_active and available >= 64 * _MIB
-                    and (active_count == 0 or tid in (shared_unknown_ids or ()))):
+            guarded_unknown = tid in (shared_unknown_ids or ())
+            if available >= UNKNOWN_INITIAL_RESERVATION and (
+                guarded_unknown or (not unknown_active and active_count == 0)
+            ):
                 return tid
         elif reservation_bytes(size) <= available:
             return tid
@@ -424,8 +427,8 @@ async def _schedule() -> None:
                               for tid, lease in _active_leases.items()]
                     if available is None:
                         available, _ = await _capacity(active)
-                    # Unguarded/native unknown sources retain exclusive admission.
-                    # Guarded HTTP uses a fixed budget drawn from unreserved space.
+                    # Unguarded unknown sources retain conservative exclusive admission.
+                    # Guarded unknown sources use a small seed lease and grow before each write.
                     if _unknown_active - _shared_unknown_active:
                         if time() - last_blocked_log >= 30:
                             last_blocked_log = time()
@@ -467,7 +470,12 @@ async def _schedule() -> None:
                                       f"smallest_known_required_bytes={min((reservation_bytes(size) for _, size in waiting if size is not None), default=0)}")
                         break
                     ticket = _waiting[candidate]
-                    budget = available if ticket.size is None else reservation_bytes(ticket.size)
+                    budget = (
+                        min(available, UNKNOWN_INITIAL_RESERVATION)
+                        if ticket.size is None and ticket.shared_unknown
+                        else available if ticket.size is None
+                        else reservation_bytes(ticket.size)
+                    )
                     lease = DiskLease(ticket.ticket_id, ticket.root, budget)
                     # Track unknown status separately; its real budget remains usable.
                     _active_leases[candidate] = lease
@@ -479,6 +487,10 @@ async def _schedule() -> None:
                         _unknown_active.add(candidate)
                         if ticket.shared_unknown:
                             _shared_unknown_active.add(candidate)
+                            # Guarded unknown-size writers grow their lease before
+                            # each write, so a small seed reservation can coexist
+                            # with other fitting tasks instead of monopolizing disk.
+                            continue
                         break
         except CancelledError:
             raise

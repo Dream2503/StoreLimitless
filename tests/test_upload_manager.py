@@ -1141,5 +1141,51 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(ticket.ticket_id, queue._waiting)
         self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
+    async def test_guarded_unknown_tasks_use_small_growth_seeds_and_share_capacity(self):
+        self.disk = DiskUsage(2 * queue._GIB, 0, 2 * queue._GIB)
+        tasks = []
+        for task_id in ("unknown-a", "unknown-b"):
+            tasks.append(await queue.upload_manager.register_file_task(
+                task_id=task_id, username="alice", source_type="http",
+                original_filename=f"{task_id}.bin", estimated_size=None,
+                peak_staging_requirement=None, shared_unknown=True,
+            ))
+        known = await queue.upload_manager.register_file_task(
+            task_id="known-alongside-unknown", username="bob", source_type="browser",
+            original_filename="known.bin", estimated_size=100 * queue._MIB,
+        )
+        tasks.append(known)
+        entered = [asyncio.Event() for _ in tasks]
+        release = asyncio.Event()
+
+        async def hold(task, signal):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                signal.set()
+                await release.wait()
+
+        workers = [
+            asyncio.create_task(hold(task, signal))
+            for task, signal in zip(tasks, entered)
+        ]
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(signal.wait() for signal in entered)), timeout=3,
+            )
+            self.assertEqual(len(queue._active_leases), 3)
+            self.assertEqual(
+                queue._active_leases["unknown-a"].budget,
+                queue.UNKNOWN_INITIAL_RESERVATION,
+            )
+            self.assertEqual(
+                queue._active_leases["unknown-b"].budget,
+                queue.UNKNOWN_INITIAL_RESERVATION,
+            )
+            self.assertEqual(
+                queue._active_leases["known-alongside-unknown"].budget,
+                queue.reservation_bytes(100 * queue._MIB),
+            )
+        finally:
+            release.set()
+            await asyncio.gather(*workers, return_exceptions=True)
 if __name__ == "__main__":
     unittest.main()
