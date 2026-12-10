@@ -226,7 +226,9 @@ async def _run_file(
             state["max_ahead"] = max(state["max_ahead"], outstanding)
             if uploader.submitted and not layout.all_pieces_ready(handle):
                 state["upload_started_early"] = True
-            allowed = window.window_bytes + piece_length
+            # The final chunk intersecting the byte window can extend
+            # by one upload chunk, and its final piece can cross the file range.
+            allowed = window.window_bytes + layout.chunk_size + piece_length
             if outstanding > allowed:
                 raise AssertionError(
                     f"{name} downloaded {outstanding} unacknowledged bytes; window={allowed}"
