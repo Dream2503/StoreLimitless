@@ -6,6 +6,39 @@ const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 
+function shallowRecordEqual(left, right) {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    return leftKeys.length === rightKeys.length
+        && leftKeys.every((key) => Object.hasOwn(right, key) && left[key] === right[key]);
+}
+
+function sameUploadJob(left, right) {
+    if (!left || !right) return false;
+    const {items: leftItems = [], managerParent: leftParent, ...leftFields} = left;
+    const {items: rightItems = [], managerParent: rightParent, ...rightFields} = right;
+    if (!shallowRecordEqual(leftFields, rightFields) || leftItems.length !== rightItems.length) return false;
+    if (!shallowRecordEqual(leftParent, rightParent)
+        && !(leftParent && rightParent
+            && shallowRecordEqual({...leftParent, task_ids: undefined}, {...rightParent, task_ids: undefined})
+            && (leftParent.task_ids || []).length === (rightParent.task_ids || []).length
+            && (leftParent.task_ids || []).every((id, index) => id === rightParent.task_ids[index]))) return false;
+    return leftItems.every((item, index) => shallowRecordEqual(item, rightItems[index]));
+}
+
+function mergeUploadJobs(previous, next) {
+    const previousById = new Map(previous.map((job) => [job.jobId, job]));
+    const merged = next.map((job) => {
+        const existing = previousById.get(job.jobId);
+        return existing && sameUploadJob(existing, job) ? existing : job;
+    });
+    return merged.length === previous.length && merged.every((job, index) => job === previous[index])
+        ? previous
+        : merged;
+}
+
 /** Polls account-scoped batch tasks and retains terminal results until the user dismisses them. */
 export default function useUploadJobs(refreshDirectory, enabled = true) {
     const [uploadJobs, setUploadJobs] = useState([]);
@@ -362,7 +395,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     }
                 }
 
-                if (!cancelled) setUploadJobs((previous) => [...previous.filter((job) => job.localFailure), ...visibleBatches]);
+                if (!cancelled) setUploadJobs((previous) => mergeUploadJobs(
+                    previous.filter((job) => job.localFailure),
+                    [...previous.filter((job) => job.localFailure), ...visibleBatches],
+                ));
 
                 // Refresh destination directories after terminal states. Successful browser-file
                 // batches were auto-dismissed above; failed/cancelled tasks and link-import
