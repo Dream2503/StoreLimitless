@@ -32,7 +32,7 @@ from core.ingestion.groups import request_group_cancel
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
-from core.ingestion.queue import (queue_positions, is_active_ticket, guard_disk_space, drain_task,
+from core.ingestion.queue import (is_active_ticket, guard_disk_space, drain_task,
                                   upload_manager)
 from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.space_estimate import estimate_link_space
@@ -401,7 +401,7 @@ async def get_upload_job_status(job_id: str, user: User = Depends(get_current_us
             "job_id": job_id,
             "name": str(metadata.get("name") or progress.name or "Upload"),
             "status": resolve_upload_job_status(message, metadata),
-            "queue_position": (await queue_positions()).get(job_id),
+            "queue_position": (await upload_manager.queue_positions()).get(job_id),
             "browser_ready": bool(await MemoryManager.contains_key(upload_session_key(job_id))),
             "paused": bool(metadata.get("paused")),
             "message": message,

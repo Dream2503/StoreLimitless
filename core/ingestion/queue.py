@@ -410,7 +410,7 @@ async def is_active_ticket(ticket_id: str) -> bool:
     return lease is not None and not lease.stop.is_set()
 
 
-async def queue_positions() -> dict[str, int]:
+async def _queue_positions() -> dict[str, int]:
     """Snapshot only the live scheduler state; no remote round trip per rank."""
     return {**{tid: i for i, tid in enumerate(_waiting, 1)},
             **{tid: 0 for tid in _active_leases}}
@@ -1082,7 +1082,7 @@ class UploadManager:
     async def snapshot(self, *, username: str | None = None,
                        user_id: str | None = None) -> dict[str, object]:
         """Return a point-in-time task/parent snapshot with freshly calculated ranks."""
-        positions = await queue_positions()
+        positions = await _queue_positions()
         active: list[dict[str, object]] = []
         waiting: list[dict[str, object]] = []
         tasks: list[dict[str, object]] = []
@@ -1126,7 +1126,7 @@ class UploadManager:
         await _cancel_ingestion_ticket(ticket)
 
     async def queue_positions(self) -> dict[str, int]:
-        return await queue_positions()
+        return await _queue_positions()
 
     async def grow_reservation(self, required_total: int) -> int:
         return await grow_staging_reservation(required_total)

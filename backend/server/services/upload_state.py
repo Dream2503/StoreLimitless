@@ -21,7 +21,7 @@ from core.storage import Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.transfer import file_upload
 from core.transfers.progress import Progress, sample_transfer_rate
-from core.ingestion.queue import queue_positions, is_active_ticket, INSTANCE_ID, drain_task, upload_manager
+from core.ingestion.queue import is_active_ticket, INSTANCE_ID, drain_task, upload_manager
 from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.groups import member_ticket_id
 
@@ -788,7 +788,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
     index_key = user_upload_batches_key(username)
     raw_batch_ids: set[str] = await MemoryManager.get_members(index_key)
     batches: list[dict[str, object]] = []
-    positions = await queue_positions()
+    positions = await upload_manager.queue_positions()
 
     for raw_batch_id in raw_batch_ids:
         batch_id = str(raw_batch_id)
