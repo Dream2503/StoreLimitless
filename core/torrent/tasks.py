@@ -129,8 +129,7 @@ async def download_torrent_tasks(
 
     def handle_is_in_session(session, handle) -> bool:
         """Check membership through the session API exposed by libtorrent 2.1.x."""
-        handle_id = int(handle.id())
-        return any(int(candidate.id()) == handle_id for candidate in session.get_torrents())
+        return any(candidate == handle for candidate in session.get_torrents())
 
     async def remove_handle(session, handle, *, delete_files: bool) -> None:
         """Close native file handles before a task root can be read or removed."""
