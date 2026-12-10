@@ -9,7 +9,7 @@
 >
 > **Phase 6 status (2026-12-10):** Torrent files now enter the global queue independently through `core/torrent/tasks.py`. The native libtorrent adapter serializes handles per torrent, applies and awaits file-priority changes, keeps boundary-piece part-file bytes inside the admitted task root, flushes/removes native handles before upload or cleanup, and retains the reservation until the root is removed. Native storage behavior is covered by `tests/test_torrent_storage_safety.py`. The obsolete aggregate-exclusive torrent admission and torrent-local rolling disk allocator have been retired.
 
-## 1. Executive summary
+## 1. Phase 1 historical baseline (pre-migration)
 
 StoreLimitless already has a process-local, filesystem-aware admission scheduler in `core/ingestion/queue.py`. It maintains waiting tickets and active disk leases, computes usable capacity from the transfer filesystem, admits fitting reservations, exposes live queue positions, and releases leases when ticket contexts exit. This is a substantial reusable foundation, not a blank slate.
 
@@ -308,3 +308,55 @@ Guarded unknown-size tasks receive a 64 MiB initial lease and grow it through th
 HTTP directory and torrent workers do not implement source-specific rolling disk windows. They submit every file as an individual task; the central scheduler decides which tasks fit. No source maintains its own queue-position calculation: displayed positions are derived from the manager's live waiting queue.
 
 Concurrency invariant: a file task must obtain its manager lease before any staging write; every guarded or native writer must remain within that lease, and the lease is not reusable until the producer has drained and its task staging root has been cleaned. Source-level semaphores may limit network or metadata concurrency, but may not reserve staging disk.
+
+---
+
+## Phase 10: final Global Upload Manager architecture (2026-12-10)
+
+This section is the current implementation reference. Sections 1–12 above preserve the original Phase 1 read-only audit as historical context; their descriptions of the pre-migration scheduler and source-specific admission are not current behavior.
+
+### Single admission authority
+
+- `core/ingestion/queue.py` contains the only process-wide staging-disk admission scheduler (`_schedule`), waiting registry, active lease registry, capacity sampler, reservation-growth path, and lease-release path.
+- The process-wide `upload_manager` owns canonical `FileTask` and `ParentSourceJob` records. Every staged file has one task ID and one manager ticket/lease. Parent jobs aggregate children and progress; they never reserve disk.
+- The module-level ticket API remains only as a compatibility adapter for auxiliary single-file staging entry points. It delegates registration, admission, cancellation, and release to the same manager and creates no second scheduler. New source code must use `upload_manager` directly.
+- The scheduler is process-local and guarded by a filesystem ownership lock on supported desktop/server deployments. The supported boundary is one active backend process per transfer filesystem.
+
+### Source coverage
+
+| Source | Current task boundary |
+|---|---|
+| Browser uploads | One manager task per browser file; browser batch is parent-only. Chunk ingress is drained before cleanup and lease release. |
+| Direct HTTP | One deferred task per file; source size is probed before admission and a corrected pre-write size requeues the same task. |
+| HTTP directories | One child task per selected file; directory aggregate size is never admitted. |
+| Torrent | One child task per selected torrent file under a parent torrent job; aggregate torrent size is ignored for admission. |
+| Google Drive | One task per file, including folder members; guarded gdown writes grow reservations before exceeding the grant. |
+| YouTube | One task per video, including playlist members; input streams and mux output are included in peak staging estimates and media hooks grow reservations through the manager. |
+| Auxiliary staged files | Clipboard, editable text, generic transfer, and direct downloader entry points use manager-backed file tickets through the compatibility adapter where not yet calling the facade directly. |
+
+### Capacity and reservation rules
+
+- The scheduler samples the actual transfer filesystem's free and total space. It keeps a safety reserve of 512 MiB to 2 GiB (2% of total, clamped), and each known-size reservation adds at least 16 MiB or 1% allocation overhead.
+- Admission subtracts outstanding unallocated reservation bytes from measured free space. It samples allocated bytes in each active task root conservatively so already-written bytes are not charged twice and future growth remains reserved.
+- A parent or aggregate source size never causes rejection. A file is rejected when its individual peak reservation cannot fit the filesystem's usable capacity.
+- Reservations represent peak simultaneous staging, not merely final output size. This includes YouTube input streams plus merge output and torrent piece-boundary part-file bytes. Torrent children reserve the selected file size plus two piece-length allowances.
+- Guarded unknown-size tasks start with a 64 MiB seed reservation and can grow atomically through the global manager before the next guarded write. Their growth waits for dynamic capacity. Unguarded unknown-size producers retain conservative exclusive admission until a verified size or safe guard is available.
+- A reservation is released only after the producer, browser ingress, threaded/native writer, and source-specific cleanup have drained and the task staging root has been removed. Cleanup failure leaves the lease active and blocks reuse of that capacity.
+
+### Fairness and queue snapshots
+
+- The scheduler admits the oldest eligible task that fits. Smaller fitting tasks may bypass a blocked head, but after 30 seconds an eligible head is aged and later tasks cannot bypass it.
+- Each account may hold at most three active staging leases. This is a concurrency/fairness limit, not a fixed global worker count.
+- Queue ranks are recomputed from the live waiting registry. Waiting tasks receive one-based positions; admitted tasks have position zero; terminal tasks are excluded. Positions are ranks, not ETAs.
+- `GET /auth/upload-batches` preserves the existing `batches` response and adds an account-scoped `queue_snapshot` with canonical tasks and parent jobs. The frontend maps manager child states, progress, and positions into the existing tray rows.
+- The upload hook polls every 500 ms while active and every 5 seconds while idle. Failed status requests preserve the last snapshot and use bounded exponential retry backoff.
+
+### Cancellation, restart, and persistence
+
+- Cancellation marks the task, sets the lease stop signal, interrupts the owner, and drains the owning coroutine. Threaded/native producers are joined before cleanup. Waiting tasks can release immediately; an admitted task retains its reservation until the admission context exits after cleanup.
+- Torrent cancellation disables file priorities, awaits native handle removal/storage cleanup, then removes the per-task staging root. The native libtorrent storage-safety test verifies piece-boundary writes and part-file containment.
+- Task/parent registries, queue ranks, reservations, and progress are ordinary process memory. No Redis or SQLite scheduler state is used. A backend restart discards transient tasks and does not resume in-flight transfers. PostgreSQL file metadata and Discord message references remain durable. An unclean exit may leave abandoned staging artifacts requiring filesystem cleanup; stale leases are never reconstructed as live reservations.
+
+### Validation scope
+
+The repository's automated regression workflow compiles `backend`, `core`, and `tests`; runs the Upload Manager, torrent metadata, and torrent recovery unittest modules; runs native libtorrent storage-safety tests; and runs frontend lint and production build. The frontend package currently defines no separate test script. Record the exact workflow run and commit when reporting validation; do not infer a passing result from a successful build or from source inspection.
