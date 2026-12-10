@@ -415,26 +415,26 @@ async def _schedule() -> None:
                     if not waiting:
                         break
                     oldest = _waiting[waiting[0][0]]
-                        aged_head = (MAX_BYPASS_WAIT_SECONDS is not None
-                                     and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS)
-                        active_by_user: dict[str, int] = {}
-                        for lease_id in _active_leases:
-                            active_ticket = _tickets.get(lease_id)
-                            if active_ticket is not None and active_ticket.username:
-                                active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
-                        blocked_ids = {tid for tid, _ in waiting
-                                       if not eligible_for_user(tid, active_by_user)}
-                        if aged_head and waiting[0][0] not in blocked_ids:
-                            # Do not let newer tasks bypass an aged, eligible head.
-                            # Per-account limits still apply to prevent monopolization.
-                            waiting = waiting[:1]
-                        candidate = choose_fitting(
-                            waiting, available, len(active),
-                            blocked_ids=blocked_ids,
-                            shared_unknown_ids={tid for tid, size in waiting
-                                                if size is None and _waiting[tid].shared_unknown},
-                            unknown_active=bool(_unknown_active),
-                        )
+                    aged_head = (MAX_BYPASS_WAIT_SECONDS is not None
+                                 and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS)
+                    active_by_user: dict[str, int] = {}
+                    for lease_id in _active_leases:
+                        active_ticket = _tickets.get(lease_id)
+                        if active_ticket is not None and active_ticket.username:
+                            active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
+                    blocked_ids = {tid for tid, _ in waiting
+                                   if not eligible_for_user(tid, active_by_user)}
+                    if aged_head and waiting[0][0] not in blocked_ids:
+                        # Do not let newer tasks bypass an aged, eligible head.
+                        # Per-account limits still apply to prevent monopolization.
+                        waiting = waiting[:1]
+                    candidate = choose_fitting(
+                        waiting, available, len(active),
+                        blocked_ids=blocked_ids,
+                        shared_unknown_ids={tid for tid, size in waiting
+                                            if size is None and _waiting[tid].shared_unknown},
+                        unknown_active=bool(_unknown_active),
+                    )
                     if candidate is None:
                         if time() - last_blocked_log >= 30:
                             last_blocked_log = time()
