@@ -230,7 +230,8 @@ async def download_torrent_tasks(
         """Disable file and piece requests, flush, then delete this task's native storage."""
         try:
             session.pop_alerts()
-            handle.prioritize_pieces([0] * piece_count)
+            if piece_count:
+                handle.prioritize_pieces([0] * piece_count)
             handle.prioritize_files([0] * file_count)
             await wait_alert(session, "file_prio_alert", {"file_error_alert"}, timeout=20)
             await flush_handle(session, handle)

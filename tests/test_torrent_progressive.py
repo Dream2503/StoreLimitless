@@ -143,16 +143,16 @@ class TorrentDownloadWindowTests(unittest.TestCase):
         window = TorrentDownloadWindow(handle, layout, 6, chunks_ahead=2)
 
         self.assertEqual(window.window_bytes, 16)
-        self.assertEqual(window.active_pieces, frozenset({0, 1, 2, 3}))
-        self.assertEqual(handle.piece_priorities, [7, 7, 7, 7, 0, 0])
+        self.assertEqual(window.active_pieces, frozenset({0, 1}))
+        self.assertEqual(handle.piece_priorities, [7, 7, 0, 0, 0, 0])
 
         # Download progress alone cannot advance the window. Only a successful
         # upload acknowledgement can make later native pieces requestable.
         window.update_uploaded_bytes(0)
-        self.assertEqual(window.active_pieces, frozenset({0, 1, 2, 3}))
+        self.assertEqual(window.active_pieces, frozenset({0, 1}))
         window.update_uploaded_bytes(4)
-        self.assertEqual(window.active_pieces, frozenset({1, 2, 3, 4}))
-        self.assertEqual(handle.piece_priorities, [0, 7, 7, 7, 7, 0])
+        self.assertEqual(window.active_pieces, frozenset({1, 2}))
+        self.assertEqual(handle.piece_priorities, [0, 7, 7, 0, 0, 0])
 
         window.update_uploaded_bytes(24)
         self.assertEqual(window.active_pieces, frozenset())
@@ -163,18 +163,26 @@ class TorrentDownloadWindowTests(unittest.TestCase):
         handle = _Handle(session, b"0123456789ABCDEFGHIJKLMNOP", 8)
         layout = TorrentPieceLayout(3, 17, 8, 5)
         window = TorrentDownloadWindow(handle, layout, 4, chunks_ahead=1)
-        expected = {
-            piece
-            for part in layout.parts
-            if part.offset < window.window_bytes
-            for piece in part.pieces
-        }
+        expected = set(layout.parts[0].pieces)
         self.assertEqual(window.active_pieces, frozenset(expected))
         self.assertTrue(all(handle.piece_priorities[piece] == 7 for piece in expected))
         self.assertTrue(all(
             priority == (7 if piece in expected else 0)
             for piece, priority in enumerate(handle.piece_priorities)
         ))
+
+    def test_out_of_order_upload_acknowledgements_do_not_skip_the_missing_prefix(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefghijklmnopqrstuvwx", 4)
+        layout = TorrentPieceLayout(0, 24, 4, 4)
+        window = TorrentDownloadWindow(handle, layout, 6, chunks_ahead=2)
+
+        self.assertEqual(window.acknowledge_part(2), 0)
+        self.assertEqual(window.active_pieces, frozenset({0, 1}))
+        self.assertEqual(window.acknowledge_part(1), 0)
+        self.assertEqual(window.acknowledge_part(0), 12)
+        self.assertEqual(window.active_pieces, frozenset({3, 4}))
+        self.assertEqual(window.acknowledged_parts, {0, 1, 2})
 
     def test_acknowledgement_cannot_move_window_backwards_or_past_file_end(self):
         session = _Session()

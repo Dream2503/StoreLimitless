@@ -180,8 +180,8 @@ async def _run_file(
     producer = object()
     state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0}
 
-    def acknowledge(uploaded):
-        window.update_uploaded_bytes(uploaded)
+    def acknowledge_part(part_index, _uploaded):
+        window.acknowledge_part(part_index)
 
     uploader = ProgressiveTorrentUploader(
         handle=handle,
@@ -191,7 +191,7 @@ async def _run_file(
         filename=name,
         progress=progress,
         producer=producer,
-        on_acknowledged=acknowledge,
+        on_part_acknowledged=acknowledge_part,
         retry_delay=0.001,
     )
     file_start = file_offset
@@ -222,13 +222,13 @@ async def _run_file(
 
             downloaded = downloaded_file_bytes()
             state["downloaded"] = downloaded
-            outstanding = max(0, downloaded - uploader.uploaded_bytes)
+            outstanding = max(0, downloaded - window.uploaded_bytes)
             state["max_ahead"] = max(state["max_ahead"], outstanding)
             if uploader.submitted and not layout.all_pieces_ready(handle):
                 state["upload_started_early"] = True
             # The final chunk intersecting the byte window can extend
             # by one upload chunk, and its final piece can cross the file range.
-            allowed = window.window_bytes + layout.chunk_size + piece_length
+            allowed = window.window_bytes
             if outstanding > allowed:
                 raise AssertionError(
                     f"{name} downloaded {outstanding} unacknowledged bytes; window={allowed}"
@@ -275,7 +275,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 result["size"] / next(spec["chunk_size"] for spec in specs if spec["name"] == result["name"])
             ))
             self.assertLessEqual(
-                result["max_ahead"], result["window_bytes"] + next(spec["chunk_size"] for spec in specs if spec["name"] == result["name"]) + result["piece_length"],
+                result["max_ahead"], result["window_bytes"],
             )
         self.assertTrue(any(result["upload_started_early"] for result in results))
         self.assertEqual(storage.attempts[("slow.bin", 1)], 2)
@@ -291,7 +291,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["uploaded"], 4096)
         self.assertLess(result["max_ahead"], result["size"])
         self.assertLessEqual(
-            result["max_ahead"], result["window_bytes"] + 64 + result["piece_length"],
+            result["max_ahead"], result["window_bytes"],
         )
 
     async def test_slow_download_keeps_uploading_each_ready_part_without_waiting_for_eof(self):

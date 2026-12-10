@@ -148,7 +148,8 @@ class TorrentDownloadWindow:
             priorities[piece] = 7
         result = tuple(priorities)
         if result != self._priorities:
-            self.handle.prioritize_pieces(list(result))
+            if self.piece_count:
+                self.handle.prioritize_pieces(list(result))
             self._priorities = result
             self.active_pieces = frozenset(required)
         return result
