@@ -419,10 +419,14 @@ to be committed to PostgreSQL through the existing transfer path.
 A source can register a parent grouping with `upload_manager.register_parent_job(...)`, then register
 each file independently with `await upload_manager.register_file_task(...)`. The returned task ID is
 also the ID of its single global disk-admission ticket. Use `async with upload_manager.admit_file_task(task_id)`
-to enter admission. Update the task's stage with `transition_task(task_id, status)` and byte progress with
-`update_task_progress(task_id, transferred, total)`. Request cancellation with
-`await upload_manager.cancel_file_task(task_id)`; active reservations remain visible and held until the
-writer exits its admission context and cleanup completes.
+to enter admission. Queue or re-queue a known-size task with `await upload_manager.enqueue_file_task(...)`; use
+`retry_file_task(...)` for a drained failed/cancelled attempt or a pre-write size correction, and
+`resize_waiting_file_task(...)` only before a browser writer enters. Update the task's stage with
+`transition_task(task_id, status)` and byte progress with `update_task_progress(task_id, transferred, total)`.
+Request cancellation with `await upload_manager.cancel_file_task(task_id)`; active reservations remain
+visible and held until the writer exits its admission context and cleanup completes. Read-only helpers
+include `snapshot(...)`, `queue_positions()`, `capacity()`, and `current_reservation()`; reservation
+growth is available through `grow_reservation(required_total)` while a task lease is active.
 
 The lifecycle transition contract is explicit:
 
@@ -444,9 +448,10 @@ counts, byte progress, and outcomes; mixed successful and skipped/cancelled chil
 `await upload_manager.snapshot(username=None, user_id=None)` returns one in-memory snapshot with `active_tasks`,
 `waiting_tasks`, all registered task records, parent jobs, dynamic queue ranks, current reservation
 bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
-work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot. This internal
-snapshot API does not alter the existing `/auth/upload-batches` response; current tray clients keep
-their existing contract until a coordinated API/frontend migration.
+work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot.
+`GET /auth/upload-batches` returns the existing `batches` payload together with an account-scoped
+`queue_snapshot`. The frontend maps canonical parent/child task state, progress, and live ranks into
+the existing tray model; the legacy batch fields remain available for compatibility.
 
 The task registry is orchestration state only. It does not persist to Redis or SQLite and does not
 replace PostgreSQL as the authority for durable file metadata. Parent jobs group tasks for display and
@@ -536,7 +541,7 @@ transfer layer.
    with the parent batch. Pending file/session data also uses a time-to-live.
 4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
-5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every **100 ms while active** and every **5 seconds while idle**; that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
+5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every **500 ms while active** and every **5 seconds while idle**; that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
    the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
    pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Cloudflare CDN is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
    `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
@@ -548,7 +553,7 @@ transfer layer.
    only after the complete transfer succeeds and the worker acquires the same finalization lock used by cancellation.
 9. The frontend waits for the active item to reach a terminal state through the same batch snapshot; it does not issue a separate
    `GET /auth/upload-jobs/{job_id}/status` poll.
-10. The dashboard polls `GET /auth/upload-batches` every 100 ms while a queue is active and every 5 seconds while idle. The backend includes the current child status and byte
+10. The dashboard polls `GET /auth/upload-batches` every 500 ms while a queue is active and every 5 seconds while idle. The backend includes the current child status and byte
     counters in that response, including bytes arriving inside unfinished chunk requests. This single snapshot drives the upload tray and wakes the
     browser worker when an item completes. The affected directory is refreshed after the whole batch reaches a terminal state.
 
