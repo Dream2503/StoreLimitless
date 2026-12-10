@@ -469,6 +469,34 @@ def torrent_relative_parts(raw_path: str) -> tuple[str, ...]:
     return parts
 
 
+async def ensure_torrent_directory(
+        username: str,
+        base_directory: Directory,
+        relative_directory_parts: tuple[str, ...],
+) -> Directory:
+    """Create or restore each missing directory beneath the selected destination."""
+
+    current: Directory = base_directory
+
+    for component in relative_directory_parts:
+        next_path: Path = current.path / safe_torrent_component(component)
+        child: Directory | None = await Directory.get(username, path=next_path)
+
+        if child is None:
+            child = await Directory.get(username, path=next_path, trash=True)
+
+            if child is not None:
+                await child.restore()
+
+            else:
+                child = Directory(path=next_path, username=username)
+                await child.save()
+
+        current = cast("Directory", child)
+
+    return current
+
+
 def raise_torrent_error(status: object) -> None:
     """Raise only for a non-zero libtorrent error code.
 
