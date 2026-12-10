@@ -126,7 +126,6 @@ class DiskLease:
     budget: int
     stop: Event = field(default_factory=Event)
     guard: RLock = field(default_factory=RLock)
-    exclusive: bool = False
 
 
 _held: ContextVar[DiskLease | None] = ContextVar("disk_upload_lease", default=None)
@@ -147,7 +146,6 @@ class IngestionUploadTicket:
     ready: Future | None = None
     queued_at: float = field(default_factory=time)
     shared_unknown: bool = False
-    exclusive: bool = False
 
 
 def staging_root(fallback: Path) -> Path:
@@ -376,10 +374,6 @@ async def cache_disk_space(size: int):
         if _unknown_active - _shared_unknown_active:
             yield False
             return
-        if (any(lease.exclusive for lease in _active_leases.values())
-                or any(ticket.exclusive for ticket in _waiting.values())):
-            yield False
-            return
         active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                   for tid, lease in _active_leases.items()]
         available, _ = await _capacity(active)
@@ -406,8 +400,6 @@ async def _schedule() -> None:
                 while _waiting:
                     active = [(tid, {"root": str(lease.root), "budget": lease.budget})
                               for tid, lease in _active_leases.items()]
-                    if any(lease.exclusive for lease in _active_leases.values()):
-                        break
                     if available is None:
                         available, _ = await _capacity(active)
                     # Unguarded/native unknown sources retain exclusive admission.
@@ -422,21 +414,7 @@ async def _schedule() -> None:
                                if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
                     if not waiting:
                         break
-                    exclusive_waiting = next(
-                        (tid for tid, _ in waiting if _waiting[tid].exclusive),
-                        None,
-                    )
-                    if exclusive_waiting is not None:
-                        # An oversized aggregate torrent must drain existing work,
-                        # then own the only staging lease until it finishes.
-                        if active:
-                            break
-                        candidate = exclusive_waiting
-                        exclusive_size = _waiting[candidate].size
-                        if exclusive_size is None or reservation_bytes(exclusive_size) > available:
-                            candidate = None
-                    else:
-                        oldest = _waiting[waiting[0][0]]
+                    oldest = _waiting[waiting[0][0]]
                         aged_head = (MAX_BYPASS_WAIT_SECONDS is not None
                                      and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS)
                         active_by_user: dict[str, int] = {}
@@ -467,10 +445,8 @@ async def _schedule() -> None:
                                       f"smallest_known_required_bytes={min((reservation_bytes(size) for _, size in waiting if size is not None), default=0)}")
                         break
                     ticket = _waiting[candidate]
-                    # Exclusive torrents own the entire currently available
-                    # staging budget; their internal file window sub-allocates it.
-                    budget = available if ticket.exclusive or ticket.size is None else reservation_bytes(ticket.size)
-                    lease = DiskLease(ticket.ticket_id, ticket.root, budget, exclusive=ticket.exclusive)
+                    budget = available if ticket.size is None else reservation_bytes(ticket.size)
+                    lease = DiskLease(ticket.ticket_id, ticket.root, budget)
                     # Track unknown status separately; its real budget remains usable.
                     _active_leases[candidate] = lease
                     _waiting.pop(candidate)
@@ -581,7 +557,6 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
                                    root: Path | None = None,
                                    shared_unknown: bool = False,
-                                   exclusive: bool = False,
                                    independent: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
     if inherited is not None and not independent:
@@ -593,11 +568,9 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     if not root.is_relative_to(TRANSFER_PATH.resolve()):
         raise ValueError("Invalid transfer staging directory")
     size = None if size is None else max(0, int(size))
-    if exclusive and size is None:
-        raise ValueError("Exclusive ingestion requires a known per-file staging size")
     ticket = IngestionUploadTicket(tid, label=str(label)[:160],
                                    username=username, size=size, root=root,
-                                   shared_unknown=shared_unknown, exclusive=exclusive)
+                                   shared_unknown=shared_unknown)
     ticket.ready = get_running_loop().create_future()
     async with _admission:
         usage = disk_usage(TRANSFER_PATH)
@@ -610,7 +583,7 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
     _wakeup.set()
     write_log("INFO", Database, "UPLOAD QUEUE", username or "system",
               f"Queued ticket={tid} name={ticket.label!r} expected_bytes={size if size is not None else 'unknown'} "
-              f"exclusive={exclusive}")
+              f"shared_unknown={shared_unknown}")
     return ticket
 
 
@@ -676,13 +649,11 @@ class UploadManager:
 
     async def register_task(self, label: str = "upload", username: str = "", *,
                             size: int | None = None, task_id: str | None = None,
-                            root: Path | None = None, shared_unknown: bool = False,
-                            exclusive: bool = False) -> IngestionUploadTicket:
+                            root: Path | None = None, shared_unknown: bool = False) -> IngestionUploadTicket:
         """Legacy ticket registration retained for source adapters during migration."""
         return await enqueue_ingestion_upload(label, username, size=size,
                                               ticket_id=task_id, root=root,
-                                              shared_unknown=shared_unknown,
-                                              exclusive=exclusive)
+                                              shared_unknown=shared_unknown)
 
     def register_parent_job(self, job_id: str, *, user_id: str = "", username: str = "",
                             source_type: str = "unknown", name: str = "",
@@ -709,7 +680,6 @@ class UploadManager:
                                  root: Path | None = None,
                                  source_metadata: dict[str, object] | None = None,
                                  shared_unknown: bool = False,
-                                 exclusive: bool = False,
                                  defer_admission: bool = False) -> FileTask:
         """Create one canonical file task and optionally enqueue its disk ticket."""
         identifier = task_id or uuid4().hex
@@ -745,7 +715,7 @@ class UploadManager:
                 await self.enqueue_file_task(
                     identifier, estimated_size=estimated,
                     peak_staging_requirement=peak, root=root,
-                    shared_unknown=shared_unknown, exclusive=exclusive,
+                    shared_unknown=shared_unknown,
                 )
             except Exception as error:
                 task.transition(FileTaskStatus.FAILED, error=str(error),
@@ -759,7 +729,6 @@ class UploadManager:
                                 peak_staging_requirement: int | None = None,
                                 root: Path | None = None,
                                 shared_unknown: bool = False,
-                                exclusive: bool = False,
                                 unknown_size: bool = False) -> FileTask:
         """Queue or re-queue a file task after its source size is known or corrected."""
         task = self._require_task(task_id)
@@ -776,8 +745,7 @@ class UploadManager:
         peak = None if peak is None else max(0, int(peak))
         ticket = await enqueue_ingestion_upload(
             task.original_filename or "upload", task.username, size=peak,
-            ticket_id=task_id, root=root, shared_unknown=shared_unknown,
-            exclusive=exclusive, independent=True,
+            ticket_id=task_id, root=root, shared_unknown=shared_unknown, independent=True,
         )
         task.estimated_size = estimated
         task.peak_staging_requirement = peak
