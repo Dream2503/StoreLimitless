@@ -1,12 +1,27 @@
 """Torrent metadata discovery helper regressions."""
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
 from core.torrent.metadata import metadata_parameters
+
+
+class TorrentMetadataFactoryTests(unittest.TestCase):
+    def test_discovery_factory_is_synchronous(self):
+        """The factory has no async work; callers await resolve(), not the factory."""
+        source_path = Path(__file__).resolve().parents[1] / "core" / "ingestion" / "sources.py"
+        module = ast.parse(source_path.read_text(encoding="utf-8"))
+        factory = next(
+            node for node in module.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "torrent_metadata_discovery"
+        )
+        self.assertIsInstance(factory, ast.FunctionDef)
+        self.assertFalse(any(isinstance(node, ast.Await) for node in ast.walk(factory)))
 
 
 class TorrentMetadataParameterTests(unittest.TestCase):

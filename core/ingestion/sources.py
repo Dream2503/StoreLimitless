@@ -539,7 +539,7 @@ def raise_torrent_error(status: object) -> None:
     raise OSError(f"Torrent engine error: {detail}")
 
 
-async def torrent_metadata_discovery() -> MetadataDiscovery:
+def torrent_metadata_discovery() -> MetadataDiscovery:
     global _metadata_discovery
     if libtorrent is None:
         raise RuntimeError("Torrent preview is unavailable in this Android build; use a server with the torrent engine enabled.")
