@@ -172,7 +172,11 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         active = asyncio.create_task(submit(0))
         await asyncio.wait_for(started.wait(), 2)
         queued = asyncio.create_task(submit(1))
-        await asyncio.sleep(0)
+        for _ in range(20):
+            if scheduler.pending_count == 1:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(scheduler.pending_count, 1)
         active.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await active
@@ -271,6 +275,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         scheduler = FairUploadScheduler(1)
         release = [asyncio.Event() for _ in range(4)]
         started = []
+        second_entered = asyncio.Event()
 
         async def submit(producer, index):
             async def load():
@@ -278,6 +283,8 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
             async def send(payload):
                 started.append((producer, payload))
+                if payload == 3:
+                    second_entered.set()
                 await release[payload].wait()
                 return payload
 
@@ -296,7 +303,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         release[0].set()
         await asyncio.sleep(0)
         release[1].set()
-        await asyncio.sleep(0)
+        await asyncio.wait_for(second_entered.wait(), 2)
         self.assertIn((second_producer, 3), started)
         for event in release:
             event.set()
