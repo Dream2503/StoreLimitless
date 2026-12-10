@@ -450,7 +450,14 @@ their existing contract until a coordinated API/frontend migration.
 
 The task registry is orchestration state only. It does not persist to Redis or SQLite and does not
 replace PostgreSQL as the authority for durable file metadata. Parent jobs group tasks for display and
-aggregate progress; they are never disk-admission units.
+aggregate progress; they are never disk-admission units. Failed or cancelled tasks may be retried only
+after their previous owner, writer, reservation, and staging cleanup have drained. Retry resets transient
+progress/error fields; completed and skipped tasks remain terminal and cannot be downloaded again.
+
+Cancellation interrupts the owning file-task coroutine immediately. Threaded/native staging workers are
+joined before the task staging root is removed. The reservation is released only after cleanup succeeds;
+if cleanup fails, the lease remains held and the scheduler fails closed rather than crediting occupied disk
+space to another task. Cleanup is safe to repeat.
 
 ### Browser and direct HTTP uploads through the Upload Manager
 
@@ -2248,7 +2255,9 @@ For downloads you are authorized to make, the server operator can provision a Ne
 
 ### Disk-space admission notes
 
-The scheduler maintains a safety reserve of 512 MiB to 2 GiB (2% of filesystem capacity, clamped to that range) and a per-job allocation margin of 1% or at least 16 MiB. It subtracts remaining reserved growth from measured free space rather than counting staged bytes twice. Queue positions are global across accounts on the same backend; only the owner's own ranks are returned. Waiting jobs may be bypassed by smaller fitting jobs, so a large job can wait longer under continuous small-job arrivals. YouTube reservations account for muxing and estimates; sources without reliable size estimates are admitted exclusively. Browser files must retain their originating browser tab until transfer finishes. Files larger than the total usable capacity are rejected. Native tools, external processes, filesystem behaviour and inaccurate metadata mean this is application-level protection, not an operating-system hard quota. Keep adequate free space and avoid unrelated heavy writes on the same volume. A paused active browser upload retains its reservation until completion or cancellation.
+The scheduler maintains a safety reserve of 512 MiB to 2 GiB (2% of filesystem capacity, clamped to that range) and a per-job allocation margin of 1% or at least 16 MiB. It subtracts remaining reserved growth from measured free space rather than counting staged bytes twice. Queue positions are global across accounts on the same backend; only the owner's own ranks are returned. Admission is size-aware, allows bounded bypass for fitting work, ages a blocked queue head, and limits each account to three active staging leases so a bulk submitter cannot occupy every slot. Unknown-size sources use conservative admission; guarded writers can request incremental capacity before each over-budget write and block until the grant is available. Media-processing reservations include simultaneous input and output staging. Failed/cancelled tasks release capacity only after writers stop and their private staging roots are removed; cleanup failure retains the lease and fails closed. Browser files must retain their originating browser tab until transfer finishes. Files larger than the total usable capacity are rejected. Native tools, external processes, filesystem behaviour and inaccurate metadata mean this is application-level protection, not an operating-system hard quota. Keep adequate free space and avoid unrelated heavy writes on the same volume. A paused active browser upload retains its reservation until completion or cancellation.
+
+**Restart behavior:** upload tasks, parent jobs, queue ranks, reservations, and in-flight progress are transient process memory. They are discarded when the backend process exits or restarts; they are not reconstructed or persisted. An orderly shutdown moves transfer staging contents out of the active transfer directory and schedules their deletion in a detached cleanup process. An unclean crash can leave abandoned staging data that requires cleanup before relying on the reported free capacity. PostgreSQL file records, Discord chunk references, and other durable file metadata are not part of this transient registry and remain intact.
 
 ### Reservation lifecycle and network security
 

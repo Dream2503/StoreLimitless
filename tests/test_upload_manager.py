@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import threading
 import unittest
 from collections import namedtuple
 from pathlib import Path
@@ -84,6 +85,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         queue.upload_manager._file_tasks.clear()
         queue.upload_manager._parent_jobs.clear()
         queue.upload_manager._task_tickets.clear()
+        queue.upload_manager._task_owners.clear()
         queue._scheduler = None
         queue._scheduler_stopping = False
         queue._admission = asyncio.Lock()
@@ -777,7 +779,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(queue._active_leases), 4)
             await queue.upload_manager.cancel_file_task(selected[0].task_id)
             self.assertEqual(selected[0].status, FileTaskStatus.CANCELLED)
-            self.assertIn(selected[0].task_id, queue._active_leases)
+            self.assertNotIn(selected[0].task_id, queue._active_leases)
         finally:
             release.set()
             await asyncio.gather(*workers)
@@ -788,6 +790,268 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_parent.status, "completed_with_skips")
         self.assertEqual(second_parent.completed_tasks, 1)
         self.assertEqual(second_parent.failed_tasks, 1)
+
+
+    async def test_manager_cancellation_drains_writer_before_cleanup_and_release(self):
+        task_id = "cancel-drains-writer"
+        root = queue.TRANSFER_PATH / "cancel-drains-writer"
+        task = await queue.upload_manager.register_file_task(
+            task_id=task_id, username="alice", source_type="http",
+            original_filename="partial.bin", estimated_size=32 * queue._MIB,
+            root=root,
+        )
+        writer_started = threading.Event()
+        writer_release = threading.Event()
+
+        def slow_writer():
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / "partial.bin").open("wb") as output:
+                output.write(b"before-cancel")
+                writer_started.set()
+                if not writer_release.wait(timeout=3):
+                    raise TimeoutError("test writer was not released")
+                output.write(b"-after-cancel")
+
+        async def run_task():
+            async with queue.upload_manager.admit_file_task(task_id):
+                queue.upload_manager.transition_task(task_id, FileTaskStatus.DOWNLOADING)
+                await queue.run_staging_thread(slow_writer)
+                queue.upload_manager.transition_task(task_id, FileTaskStatus.COMPLETED)
+
+        worker = asyncio.create_task(run_task())
+        self.assertTrue(await asyncio.to_thread(writer_started.wait, 2))
+        cancellation = asyncio.create_task(queue.upload_manager.cancel_file_task(task_id))
+        await asyncio.sleep(0.05)
+        self.assertIn(task_id, queue._active_leases)
+        self.assertFalse(worker.done())
+        self.assertTrue(root.exists())
+        writer_release.set()
+        await asyncio.wait_for(cancellation, timeout=3)
+        await asyncio.gather(worker, return_exceptions=True)
+        self.assertEqual(task.status, FileTaskStatus.CANCELLED)
+        self.assertNotIn(task_id, queue._active_leases)
+        self.assertFalse(root.exists())
+        self.assertNotIn(task_id, queue.upload_manager._task_owners)
+
+    async def test_staging_cleanup_is_idempotent(self):
+        root = queue.TRANSFER_PATH / "idempotent-cleanup"
+        root.mkdir(parents=True)
+        (root / "temporary.bin").write_bytes(b"temporary")
+        queue._cleanup_staging_root(root)
+        queue._cleanup_staging_root(root)
+        self.assertFalse(root.exists())
+
+    async def test_cleanup_failure_keeps_disk_reservation_held(self):
+        task_id = "cleanup-fails-closed"
+        root = queue.TRANSFER_PATH / task_id
+        task = await queue.upload_manager.register_file_task(
+            task_id=task_id, username="alice", source_type="http",
+            original_filename="cleanup.bin", estimated_size=16 * queue._MIB,
+            root=root,
+        )
+        with patch.object(queue, "_cleanup_staging_root", side_effect=OSError("busy file")):
+            with self.assertRaisesRegex(RuntimeError, "reservation retained"):
+                async with queue.upload_manager.admit_file_task(task_id):
+                    queue.upload_manager.transition_task(task_id, FileTaskStatus.DOWNLOADING)
+                    root.mkdir(parents=True, exist_ok=True)
+                    (root / "busy.bin").write_bytes(b"busy")
+                    queue.upload_manager.transition_task(task_id, FileTaskStatus.COMPLETED)
+        self.assertIn(task_id, queue._active_leases)
+        snapshot = await queue.upload_manager.snapshot(username="alice")
+        row = next(item for item in snapshot["tasks"] if item["task_id"] == task_id)
+        self.assertGreater(row["current_reserved_bytes"], 0)
+        queue._cleanup_staging_root(root)
+        await queue._release(queue._tickets[task_id])
+        self.assertNotIn(task_id, queue._active_leases)
+
+    async def test_growth_waits_for_capacity_and_resumes_after_release(self):
+        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
+        first = await queue.upload_manager.register_task(
+            "growth-owner", "alice", size=300 * queue._MIB,
+        )
+        second = await queue.upload_manager.register_task(
+            "capacity-holder", "bob", size=100 * queue._MIB,
+        )
+        entered_first = asyncio.Event()
+        entered_second = asyncio.Event()
+        release_second = asyncio.Event()
+        growth_done = asyncio.Event()
+
+        async def hold_first():
+            async with queue.upload_manager.admit(first):
+                entered_first.set()
+                await queue.upload_manager.grow_reservation(500 * queue._MIB)
+                growth_done.set()
+
+        async def hold_second():
+            async with queue.upload_manager.admit(second):
+                entered_second.set()
+                await release_second.wait()
+
+        first_worker = asyncio.create_task(hold_first())
+        second_worker = asyncio.create_task(hold_second())
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(entered_first.wait(), entered_second.wait()), timeout=2,
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(growth_done.is_set())
+            release_second.set()
+            await asyncio.wait_for(growth_done.wait(), timeout=3)
+            self.assertEqual(queue._active_leases[first.ticket_id].budget, 500 * queue._MIB)
+        finally:
+            release_second.set()
+            await asyncio.gather(first_worker, second_worker, return_exceptions=True)
+
+    async def test_thousands_of_one_users_tasks_do_not_block_another_user(self):
+        alice_tasks = []
+        for index in range(1000):
+            alice_tasks.append(await queue.upload_manager.register_file_task(
+                task_id=f"alice-bulk-{index}", username="alice",
+                source_type="http_directory", original_filename=f"{index}.bin",
+                estimated_size=8 * queue._MIB,
+            ))
+        bob = await queue.upload_manager.register_file_task(
+            task_id="bob-fairness", username="bob", source_type="browser",
+            original_filename="bob.bin", estimated_size=8 * queue._MIB,
+        )
+        release = asyncio.Event()
+        bob_entered = asyncio.Event()
+
+        async def hold(task, signal=None):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                if signal is not None:
+                    signal.set()
+                await release.wait()
+
+        alice_workers = [
+            asyncio.create_task(hold(item))
+            for item in alice_tasks[:queue.MAX_ACTIVE_PER_USER]
+        ]
+        bob_worker = asyncio.create_task(hold(bob, bob_entered))
+        try:
+            await asyncio.wait_for(bob_entered.wait(), timeout=3)
+            self.assertEqual(
+                sum(lease.ticket_id.startswith("alice-bulk-") for lease in queue._active_leases.values()),
+                queue.MAX_ACTIVE_PER_USER,
+            )
+            self.assertIn(bob.task_id, queue._active_leases)
+        finally:
+            release.set()
+            await asyncio.gather(*alice_workers, bob_worker, return_exceptions=True)
+
+    async def test_failed_task_can_retry_after_cleanup_and_resets_attempt_state(self):
+        parent = queue.upload_manager.register_parent_job(
+            "retry-parent", username="alice", source_type="http_directory",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="retry-failed", parent_source_job_id=parent.job_id,
+            username="alice", source_type="http", original_filename="retry.bin",
+            estimated_size=16 * queue._MIB,
+        )
+        with self.assertRaisesRegex(RuntimeError, "first attempt failed"):
+            async with queue.upload_manager.admit_file_task(task.task_id):
+                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                queue.upload_manager.update_task_progress(task.task_id, 8, 16)
+                raise RuntimeError("first attempt failed")
+        self.assertEqual(task.status, FileTaskStatus.FAILED)
+        self.assertEqual(parent.failed_tasks, 1)
+        await queue.upload_manager.retry_file_task(
+            task.task_id, estimated_size=24 * queue._MIB,
+            peak_staging_requirement=24 * queue._MIB,
+        )
+        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertEqual(task.progress_bytes, 0)
+        self.assertEqual(task.error, "")
+        self.assertIsNone(task.completed_at)
+        self.assertEqual(parent.failed_tasks, 0)
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertEqual(parent.completed_tasks, 1)
+
+    async def test_completed_task_cannot_be_retried_or_admitted_again(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="completed-is-terminal", username="alice",
+            source_type="http", original_filename="done.bin",
+            estimated_size=8 * queue._MIB,
+        )
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+        with self.assertRaisesRegex(RuntimeError, "size-corrected waiting, failed, or cancelled"):
+            await queue.upload_manager.retry_file_task(
+                task.task_id, estimated_size=8 * queue._MIB,
+            )
+        with self.assertRaisesRegex(RuntimeError, "Cannot enqueue file task"):
+            await queue.upload_manager.enqueue_file_task(
+                task.task_id, estimated_size=8 * queue._MIB,
+            )
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
+
+    async def test_parent_reports_partial_failures_after_mixed_outcomes(self):
+        parent = queue.upload_manager.register_parent_job(
+            "partial-failure-parent", username="alice", source_type="http_directory",
+        )
+        for task_id in ("partial-ok", "partial-fail", "partial-cancel"):
+            await queue.upload_manager.register_file_task(
+                task_id=task_id, parent_source_job_id=parent.job_id,
+                username="alice", source_type="http", original_filename=task_id,
+                estimated_size=8 * queue._MIB,
+            )
+        async with queue.upload_manager.admit_file_task("partial-ok"):
+            queue.upload_manager.transition_task("partial-ok", FileTaskStatus.COMPLETED)
+        await queue.upload_manager.fail_file_task(
+            "partial-fail", error="upstream unavailable", error_type="HTTPError",
+        )
+        await queue.upload_manager.cancel_file_task("partial-cancel")
+        self.assertEqual(parent.completed_tasks, 1)
+        self.assertEqual(parent.failed_tasks, 1)
+        self.assertEqual(parent.cancelled_tasks, 1)
+        self.assertEqual(parent.status, "completed_with_errors")
+
+
+    async def test_external_failure_interrupts_owner_and_unblocks_waiting_task(self):
+        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
+        failed = await queue.upload_manager.register_file_task(
+            task_id="failing-owner", username="alice", source_type="http",
+            original_filename="large.bin", estimated_size=480 * queue._MIB,
+        )
+        waiting = await queue.upload_manager.register_file_task(
+            task_id="after-failure", username="bob", source_type="browser",
+            original_filename="small.bin", estimated_size=32 * queue._MIB,
+        )
+        entered = asyncio.Event()
+        waiting_entered = asyncio.Event()
+        never = asyncio.Event()
+
+        async def fail_worker():
+            async with queue.upload_manager.admit_file_task(failed.task_id):
+                queue.upload_manager.transition_task(failed.task_id, FileTaskStatus.DOWNLOADING)
+                entered.set()
+                await never.wait()
+
+        async def waiting_worker():
+            async with queue.upload_manager.admit_file_task(waiting.task_id):
+                queue.upload_manager.transition_task(waiting.task_id, FileTaskStatus.DOWNLOADING)
+                waiting_entered.set()
+                queue.upload_manager.transition_task(waiting.task_id, FileTaskStatus.COMPLETED)
+
+        owner = asyncio.create_task(fail_worker())
+        follower = asyncio.create_task(waiting_worker())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+        self.assertFalse(waiting_entered.is_set())
+        await queue.upload_manager.fail_file_task(
+            failed.task_id, error="simulated failure", error_type="RuntimeError",
+        )
+        await asyncio.wait_for(waiting_entered.wait(), timeout=3)
+        await asyncio.gather(owner, follower, return_exceptions=True)
+        self.assertEqual(failed.status, FileTaskStatus.FAILED)
+        self.assertEqual(waiting.status, FileTaskStatus.COMPLETED)
+        self.assertNotIn(failed.task_id, queue._active_leases)
+        self.assertNotIn(waiting.task_id, queue._active_leases)
 
 if __name__ == "__main__":
     unittest.main()

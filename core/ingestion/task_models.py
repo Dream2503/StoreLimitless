@@ -131,6 +131,23 @@ class FileTask:
         elif target != FileTaskStatus.FAILED:
             self.message = target.value.replace("_", " ").title()
 
+    def reset_for_retry(self) -> None:
+        """Reset only a drained failed/cancelled attempt; durable metadata is untouched."""
+        if self.status not in {FileTaskStatus.FAILED, FileTaskStatus.CANCELLED}:
+            raise ValueError("Only failed or cancelled file tasks can be reset for retry")
+        self.status = FileTaskStatus.PENDING
+        self.queue_position = 0
+        self.started_at = None
+        self.completed_at = None
+        self.cancellation_requested = False
+        self.error = ""
+        self.error_type = ""
+        self.current_reserved_bytes = 0
+        self.progress_bytes = 0
+        self.progress_total = 0
+        self.progress_percent = 0.0
+        self.message = "Retry queued"
+
     def update_progress(self, transferred: int, total: int | None = None,
                         message: str = "") -> None:
         self.progress_bytes = max(0, int(transferred))

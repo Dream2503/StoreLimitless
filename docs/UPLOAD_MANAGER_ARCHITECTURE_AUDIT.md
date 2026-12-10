@@ -280,3 +280,14 @@ This document was prepared by reading the current `main` branch source, includin
 - `frontend/src/pages/dashboard/hooks/useUploadJobs.js`, `components/UploadJobsTray.jsx`, and `components/UploadJobCards.jsx`
 
 The audit is source-based and does not claim runtime performance measurements. No application code was changed and no production service or database was contacted. Because this phase is documentation-only, runtime tests/builds are not applicable; validation consists of cross-checking the described call sites, symbols, and current API/frontend fields against the source revision recorded above.
+
+
+### Phase 8 reliability contract
+
+- Cancelling or externally failing an active file task sets its lease stop flag and cancels the owning coroutine immediately. The task's admission context remains responsible for joining threaded/native producers and cleaning its unique staging root.
+- An active disk reservation is removed only after the owner exits and staging cleanup succeeds. Cleanup is idempotent. If cleanup fails, the active lease remains registered and the scheduler fails closed; occupied bytes are never credited back to waiting work.
+- Incremental reservation growth is an absolute per-task budget update under the global admission lock. Guarded writes wait for additional capacity before writing bytes; cancellation wakes the waiter and prevents the write. Media-processing estimates include the input and output files coexisting at peak.
+- Failed and cancelled attempts can be retried only after their previous ticket, owner, lease, and staging cleanup have drained. Retry resets transient progress and error fields. Completed and skipped tasks remain terminal, preventing accidental re-download of durable files.
+- Fairness uses per-account active lease limits, size-aware fitting admission, bounded bypass, and queue-head aging. The per-account limit prevents a single large batch from consuming all active staging slots.
+- The task/parent registry, queue ranks, reservations, and progress are process-local and are discarded on backend restart. PostgreSQL file metadata and Discord storage references remain durable and are not modified by scheduler reset. A graceful shutdown drains active work before releasing the filesystem lock; an unclean shutdown may leave staging artifacts that require startup cleanup.
+

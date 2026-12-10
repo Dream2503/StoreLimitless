@@ -13,7 +13,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from shutil import disk_usage
+from shutil import disk_usage, rmtree
 from threading import Event, RLock
 from time import time
 from datetime import datetime, timezone
@@ -102,6 +102,22 @@ def eligible_for_user(ticket_id: str, active_by_user: dict[str, int]) -> bool:
     return ticket is not None and (
         not ticket.username or active_by_user.get(ticket.username, 0) < MAX_ACTIVE_PER_USER
     )
+
+
+def _cleanup_staging_root(root: Path) -> None:
+    """Remove one task's staging root safely; callers invoke this only after writers drain."""
+    base = TRANSFER_PATH.resolve()
+    candidate = Path(root)
+    if candidate.is_symlink():
+        candidate.unlink(missing_ok=True)
+        return
+    resolved = candidate.resolve()
+    if resolved == base or not resolved.is_relative_to(base):
+        raise ValueError("Refusing to clean a staging path outside its task root")
+    if resolved.is_dir():
+        rmtree(resolved)
+    else:
+        resolved.unlink(missing_ok=True)
 
 
 def _allocated(root: Path, *, logical: bool = False) -> int:
@@ -565,7 +581,8 @@ async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
         raise RuntimeError("Disk scheduler is unavailable; restart the backend")
     tid = ticket_id or uuid4().hex
     root = (root or (TRANSFER_PATH / "reserved-imports" / tid)).resolve()
-    if not root.is_relative_to(TRANSFER_PATH.resolve()):
+    transfer_root = TRANSFER_PATH.resolve()
+    if root == transfer_root or not root.is_relative_to(transfer_root):
         raise ValueError("Invalid transfer staging directory")
     size = None if size is None else max(0, int(size))
     ticket = IngestionUploadTicket(tid, label=str(label)[:160],
@@ -632,11 +649,27 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
         if ticket.heartbeat is not None:
             ticket.heartbeat.cancel()
             await drain_task(ticket.heartbeat)
-        release = create_task(_release(ticket))
-        await drain_task(release)
+        cleanup_error: Exception | None = None
         if lease is not None:
-            write_log("INFO", Database, "UPLOAD QUEUE", ticket.username or "system",
-                      f"Released disk reservation ticket={ticket.ticket_id}")
+            try:
+                # A reservation is not reusable until the producer is stopped and
+                # every byte in its private staging root has been removed.
+                await to_thread(_cleanup_staging_root, lease.root)
+            except Exception as error:
+                cleanup_error = error
+                write_log("ERROR", Database, "UPLOAD QUEUE", ticket.username or "system",
+                          f"Staging cleanup failed; reservation retained ticket={ticket.ticket_id} "
+                          f"error={type(error).__name__}")
+        if cleanup_error is None:
+            release = create_task(_release(ticket))
+            await drain_task(release)
+            if lease is not None:
+                write_log("INFO", Database, "UPLOAD QUEUE", ticket.username or "system",
+                          f"Released disk reservation ticket={ticket.ticket_id}")
+        else:
+            # Fail closed: leave the active lease in the registry so another
+            # task cannot consume space still occupied by an undeleted artifact.
+            raise RuntimeError("Staging cleanup failed; disk reservation retained") from cleanup_error
 
 class UploadManager:
     """Single process-wide authority for file tasks, parent jobs, and disk admission."""
@@ -646,6 +679,9 @@ class UploadManager:
         self._file_tasks: dict[str, FileTask] = {}
         self._parent_jobs: dict[str, ParentSourceJob] = {}
         self._task_tickets: dict[str, IngestionUploadTicket] = {}
+        # The owning coroutine is cancelled directly; the lease still remains
+        # reserved until its context drains writers and removes staging files.
+        self._task_owners: dict[str, Task] = {}
 
     async def register_task(self, label: str = "upload", username: str = "", *,
                             size: int | None = None, task_id: str | None = None,
@@ -762,16 +798,33 @@ class UploadManager:
                               peak_staging_requirement: int | None = None,
                               root: Path | None = None,
                               shared_unknown: bool = False) -> FileTask:
-        """Requeue the same logical task after a pre-write source-size correction."""
+        """Retry a size-corrected task or reset a drained failed/cancelled attempt.
+
+        Completed and skipped tasks are immutable so a retry cannot redownload
+        a file that already has a durable metadata record.
+        """
         task = self._require_task(task_id)
-        if task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
-            raise RuntimeError("Only a size-corrected waiting task can be retried")
-        return await self.enqueue_file_task(
-            task_id, estimated_size=estimated_size,
-            peak_staging_requirement=peak_staging_requirement,
-            root=root, shared_unknown=shared_unknown or estimated_size is None,
-            unknown_size=estimated_size is None,
-        )
+        if task.status in {FileTaskStatus.FAILED, FileTaskStatus.CANCELLED}:
+            if (task_id in self._task_tickets or task_id in _active_leases
+                    or task_id in self._task_owners):
+                raise RuntimeError("Cannot retry a task before its previous attempt has drained")
+            task.reset_for_retry()
+            self._refresh_parent(task.parent_source_job_id)
+        elif task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
+            raise RuntimeError("Only a size-corrected waiting, failed, or cancelled task can be retried")
+        try:
+            return await self.enqueue_file_task(
+                task_id, estimated_size=estimated_size,
+                peak_staging_requirement=peak_staging_requirement,
+                root=root, shared_unknown=shared_unknown or estimated_size is None,
+                unknown_size=estimated_size is None,
+            )
+        except Exception as error:
+            if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
+                task.transition(FileTaskStatus.FAILED, error=str(error),
+                                error_type=type(error).__name__, message="Retry admission failed")
+                self._refresh_parent(task.parent_source_job_id)
+            raise
 
     async def resize_waiting_file_task(self, task_id: str, *, estimated_size: int,
                                         peak_staging_requirement: int | None = None,
@@ -820,18 +873,19 @@ class UploadManager:
     async def fail_file_task(self, task_id: str, *, error: str,
                              error_type: str = "UploadFailed",
                              message: str = "Upload failed") -> None:
-        """Fail a task while preserving any entered writer's reservation until drain."""
+        """Fail a task and interrupt its owner without releasing a live writer's lease."""
         task = self._require_task(task_id)
         if task.status in TERMINAL_TASK_STATUSES:
             return
         ticket = self._task_tickets.get(task_id)
         lease = _active_leases.get(task_id)
-        if lease is not None and ticket is not None and ticket.heartbeat is None:
-            await cancel_ingestion_upload(ticket)
-            self._task_tickets.pop(task_id, None)
-            lease = None
-        elif lease is not None:
+        owner = self._task_owners.get(task_id)
+        if lease is not None:
             lease.stop.set()
+            if ticket is not None and ticket.heartbeat is None:
+                await cancel_ingestion_upload(ticket)
+                self._task_tickets.pop(task_id, None)
+                lease = None
         elif ticket is not None:
             await cancel_ingestion_upload(ticket)
             self._task_tickets.pop(task_id, None)
@@ -839,6 +893,12 @@ class UploadManager:
                         error_type=error_type, message=message)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
         self._refresh_parent(task.parent_source_job_id)
+        _wakeup.set()
+        if owner is not None and owner is not current_task() and not owner.done():
+            owner.cancel()
+            await drain_task(owner)
+        remaining = _active_leases.get(task_id)
+        task.current_reserved_bytes = remaining.budget if remaining is not None else 0
 
     async def cancel_file_task(self, task_id: str, *, message: str = "Cancelled") -> None:
         task = self._require_task(task_id)
@@ -847,20 +907,29 @@ class UploadManager:
         task.cancellation_requested = True
         ticket = self._task_tickets.get(task_id)
         lease = _active_leases.get(task_id)
-        if lease is not None and ticket is not None and ticket.heartbeat is None:
-            # The scheduler granted capacity but the worker has not entered the
-            # writer context yet. No staging I/O can be active, so release now.
-            await cancel_ingestion_upload(ticket)
-            self._task_tickets.pop(task_id, None)
-            lease = None
-        elif lease is not None:
+        owner = self._task_owners.get(task_id)
+        if lease is not None:
             lease.stop.set()
+            if ticket is not None and ticket.heartbeat is None:
+                # Capacity was granted but no admission context has entered.
+                await cancel_ingestion_upload(ticket)
+                self._task_tickets.pop(task_id, None)
+                lease = None
         elif ticket is not None:
             await cancel_ingestion_upload(ticket)
             self._task_tickets.pop(task_id, None)
+
         task.transition(FileTaskStatus.CANCELLED, message=message)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
         self._refresh_parent(task.parent_source_job_id)
+        _wakeup.set()
+
+        # Interrupt the actual file-task coroutine instead of waiting for the
+        # five-second lease heartbeat. Its context drains threaded/native
+        # producers and performs staging cleanup before releasing capacity.
+        if owner is not None and owner is not current_task() and not owner.done():
+            owner.cancel()
+            await drain_task(owner)
 
     def _require_task(self, task_id: str) -> FileTask:
         task = self._file_tasks.get(task_id)
@@ -906,6 +975,7 @@ class UploadManager:
             parent.status = "active"
         elif children:
             parent.status = "waiting"
+            parent.completed_at = None
 
     @asynccontextmanager
     async def admit_file_task(self, task_id: str) -> AsyncIterator[FileTask]:
@@ -913,6 +983,9 @@ class UploadManager:
         ticket = self._task_tickets.get(task_id)
         if ticket is None:
             raise RuntimeError("File task has no disk admission ticket")
+        owner = current_task()
+        if owner is not None:
+            self._task_owners[task_id] = owner
         try:
             async with ingestion_upload_slot(ticket):
                 task.current_reserved_bytes = disk_lease_budget()
@@ -935,6 +1008,8 @@ class UploadManager:
                 task.transition(FileTaskStatus.FAILED, error="Task exited without a terminal status",
                                 error_type="IncompleteTask", message="Task failed")
             self._task_tickets.pop(task_id, None)
+            if self._task_owners.get(task_id) is owner:
+                self._task_owners.pop(task_id, None)
             self._refresh_parent(task.parent_source_job_id)
 
     async def snapshot(self, *, username: str | None = None,
