@@ -42,7 +42,8 @@ _active_leases: dict[str, DiskLease] = {}
 _tickets: dict[str, IngestionUploadTicket] = {}
 # A blocked head task gets priority after this bounded bypass window.
 MAX_BYPASS_WAIT_SECONDS: float | None = 30.0
-# Prevent one account from occupying every active staging lease.
+# Soft fairness cap: applied only while multiple accounts are competing.
+# A sole account may use every lease that fits the global byte budget.
 MAX_ACTIVE_PER_USER = 3
 INSTANCE_ID = uuid4().hex
 _MIB = 1024 ** 2
@@ -102,12 +103,16 @@ def choose_fitting(waiting: list[tuple[str, int | None]], available: int,
 
 
 
-def eligible_for_user(ticket_id: str, active_by_user: dict[str, int]) -> bool:
-    """Apply the deterministic per-account active lease limit."""
+def eligible_for_user(
+        ticket_id: str, active_by_user: dict[str, int], *, competing_users: int = 2,
+) -> bool:
+    """Apply a soft per-account cap only when multiple accounts compete for disk."""
     ticket = _tickets.get(ticket_id)
-    return ticket is not None and (
-        not ticket.username or active_by_user.get(ticket.username, 0) < MAX_ACTIVE_PER_USER
-    )
+    if ticket is None:
+        return False
+    if not ticket.username or competing_users <= 1:
+        return True
+    return active_by_user.get(ticket.username, 0) < MAX_ACTIVE_PER_USER
 
 
 def _cleanup_staging_root(root: Path) -> None:
@@ -447,8 +452,16 @@ async def _schedule() -> None:
                         active_ticket = _tickets.get(lease_id)
                         if active_ticket is not None and active_ticket.username:
                             active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
-                    blocked_ids = {tid for tid, _ in waiting
-                                   if not eligible_for_user(tid, active_by_user)}
+                    competing_users = len({
+                        _waiting[tid].username for tid, _ in waiting
+                        if _waiting[tid].username
+                    })
+                    blocked_ids = {
+                        tid for tid, _ in waiting
+                        if not eligible_for_user(
+                            tid, active_by_user, competing_users=competing_users,
+                        )
+                    }
                     if aged_head and waiting[0][0] not in blocked_ids:
                         # Do not let newer tasks bypass an aged, eligible head.
                         # Per-account limits still apply to prevent monopolization.

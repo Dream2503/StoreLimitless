@@ -36,12 +36,17 @@ class UploadManagerPolicyTests(unittest.TestCase):
         # The scheduler narrows the candidate list to the aged head.
         self.assertIsNone(queue.choose_fitting(waiting[:1], 64 * queue._MIB, 1))
 
-    def test_per_user_active_limit_is_enforced(self):
+    def test_per_user_active_limit_only_applies_when_accounts_compete(self):
         ticket = queue.IngestionUploadTicket("fairness", username="alice")
         queue._tickets[ticket.ticket_id] = ticket
         try:
-            self.assertTrue(queue.eligible_for_user("fairness", {"alice": 1}))
-            self.assertFalse(queue.eligible_for_user("fairness", {"alice": queue.MAX_ACTIVE_PER_USER}))
+            self.assertTrue(queue.eligible_for_user("fairness", {"alice": 1}, competing_users=2))
+            self.assertFalse(queue.eligible_for_user(
+                "fairness", {"alice": queue.MAX_ACTIVE_PER_USER}, competing_users=2,
+            ))
+            self.assertTrue(queue.eligible_for_user(
+                "fairness", {"alice": 100}, competing_users=1,
+            ))
         finally:
             queue._tickets.pop(ticket.ticket_id, None)
 
@@ -158,11 +163,13 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             available = await queue.upload_manager.capacity()
             self.assertLess(available, queue.usable_disk_capacity())
 
-    async def test_account_can_hold_three_active_leases_but_not_a_fourth(self):
-        tickets = [
-            await self.register_task(f"member-{index}", "alice", size=32 * queue._MIB)
+    async def test_per_user_soft_limit_preserves_fairness_when_accounts_compete(self):
+        alice_tickets = [
+            await self.register_task(f"alice-member-{index}", "alice", size=32 * queue._MIB)
             for index in range(4)
         ]
+        bob_ticket = await self.register_task("bob-member", "bob", size=32 * queue._MIB)
+        tickets = [*alice_tickets, bob_ticket]
         release = asyncio.Event()
         entered = [asyncio.Event() for _ in tickets]
 
@@ -175,16 +182,38 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                    for index, ticket in enumerate(tickets)]
         try:
             await asyncio.wait_for(
-                asyncio.gather(entered[0].wait(), entered[1].wait(), entered[2].wait()),
+                asyncio.gather(entered[0].wait(), entered[1].wait(), entered[2].wait(), entered[4].wait()),
                 timeout=2,
             )
             await asyncio.sleep(0.1)
             self.assertFalse(entered[3].is_set())
-            self.assertGreater((await queue.upload_manager.queue_positions())[tickets[3].task_id], 0)
+            self.assertGreater((await queue.upload_manager.queue_positions())[alice_tickets[3].task_id], 0)
         finally:
             release.set()
             await asyncio.gather(*workers)
         self.assertTrue(entered[3].is_set())
+
+    async def test_single_account_can_use_more_than_three_disk_leases(self):
+        tickets = [
+            await self.register_task(f"single-user-{index}", "alice", size=32 * queue._MIB)
+            for index in range(8)
+        ]
+        release = asyncio.Event()
+        entered = [asyncio.Event() for _ in tickets]
+
+        async def hold(ticket, signal):
+            async with queue.upload_manager.admit_file_task(ticket.task_id):
+                signal.set()
+                await release.wait()
+
+        workers = [asyncio.create_task(hold(ticket, entered[index]))
+                   for index, ticket in enumerate(tickets)]
+        try:
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=2)
+            self.assertGreater(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
+        finally:
+            release.set()
+            await asyncio.gather(*workers)
 
     async def test_cancelling_active_worker_releases_after_context_cleanup(self):
         ticket = await self.register_task("active-cancel", "alice", size=32 * queue._MIB)
@@ -352,7 +381,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(queue._tickets), 100)
         self.assertEqual(len(set(task_ids)), 100)
         self.assertTrue(all(task_id in queue.upload_manager._task_tickets for task_id in task_ids))
-        self.assertLessEqual(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
+        self.assertGreater(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
+        self.assertLessEqual(len(queue._active_leases), len(task_ids))
 
 
     async def test_http_drive_youtube_and_torrent_children_share_one_global_queue(self):
