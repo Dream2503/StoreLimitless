@@ -782,7 +782,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(selected[0].task_id, queue._active_leases)
         finally:
             release.set()
-            await asyncio.gather(*workers)
+            await asyncio.gather(*workers, return_exceptions=True)
 
         self.assertEqual(len(queue._active_leases), 0)
         self.assertEqual(first_parent.completed_tasks, 2)
