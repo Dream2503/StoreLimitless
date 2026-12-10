@@ -309,6 +309,9 @@ class File(StoreLimitlessModel):
         rows = await to_thread(query)
         matches: dict[tuple[int, str], File] = {}
         for row in rows:
+            # PostgreSQL may contain NULL for legacy/nullable tags columns.
+            # Pydantic's default_factory only handles a missing field, not None.
+            row["tags"] = list(row.get("tags") or [])
             links = list(row.pop("stored_links") or [])
             row["links"] = links
             row["links_loaded"] = True
