@@ -392,7 +392,7 @@ async def download_torrent_tasks(
                                     if progressive.submitted
                                     else "Downloading selected torrent file"
                                 )
-                                progressive.submit_ready_parts()
+                                await progressive.submit_ready_parts()
                                 await progressive.collect_completed()
                                 sync_group_file_task(item)
 

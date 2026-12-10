@@ -95,7 +95,7 @@ class _Storage:
 async def _drain(uploader, timeout=2):
     deadline = asyncio.get_running_loop().time() + timeout
     while not uploader.complete and asyncio.get_running_loop().time() < deadline:
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         await uploader.collect_completed()
         await asyncio.sleep(0.005)
     return uploader.complete
@@ -133,6 +133,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handle.reads, [])
 
         handle.ready.add(1)
+        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
         self.assertEqual(handle.reads, [0, 1])
 
@@ -142,6 +143,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready={0, 1, 2})
         layout = TorrentPieceLayout(0, 10, 4, 10)
         reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefghij")
 
     async def test_non_aligned_file_offset_slices_shared_boundary_pieces(self):
@@ -150,6 +152,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready={0, 1, 2, 3})
         layout = TorrentPieceLayout(3, 7, 4, 4)
         reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.file_pieces))
         first = await reader.read_part(layout.parts[0])
         second = await reader.read_part(layout.parts[1])
         self.assertEqual(first, b"3456")
@@ -188,7 +191,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upload_starts_before_entire_file_finishes_downloading(self):
         uploader, handle, storage = self.make_uploader(size=12, chunk=4, ready={0})
-        self.assertEqual(uploader.submit_ready_parts(), 1)
+        self.assertEqual(await uploader.submit_ready_parts(), 1)
         await asyncio.wait_for(storage.started.wait(), 1)
         self.assertFalse(uploader.layout.all_pieces_ready(handle))
         self.assertEqual(storage.payloads[0], bytes(range(4)))
@@ -199,8 +202,8 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ready_part_is_submitted_only_once(self):
         uploader, handle, storage = self.make_uploader(size=8, chunk=4, ready={0, 1})
-        self.assertEqual(uploader.submit_ready_parts(), 2)
-        self.assertEqual(uploader.submit_ready_parts(), 0)
+        self.assertEqual(await uploader.submit_ready_parts(), 2)
+        self.assertEqual(await uploader.submit_ready_parts(), 0)
         await asyncio.wait_for(_drain(uploader), 1)
         self.assertEqual(uploader.submitted, {0, 1})
         await uploader.close()
@@ -208,7 +211,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_out_of_order_upload_completion_keeps_final_references_ordered(self):
         storage = _Storage(delays={0: 0.04, 1: 0.01, 2: 0.0})
         uploader, handle, _ = self.make_uploader(size=12, chunk=4, ready={0, 1, 2}, storage=storage)
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         self.assertTrue(await _drain(uploader))
         self.assertEqual(uploader.ordered_references(), [
             "channel/message-1", "channel/message-2", "channel/message-3",
@@ -219,7 +222,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_after_upload_failure_reacquires_scheduler_and_counts_once(self):
         storage = _Storage(fail_once={0})
         uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         self.assertTrue(await _drain(uploader))
         self.assertEqual(storage.attempts[0], 2)
         self.assertEqual(uploader.uploaded_bytes, 4)
@@ -230,7 +233,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         uploader, handle, storage = self.make_uploader(size=8, chunk=4, ready=set())
         async def monitor():
             while True:
-                uploader.submit_ready_parts()
+                await uploader.submit_ready_parts()
                 await asyncio.sleep(0.005)
         worker = asyncio.create_task(monitor())
         await asyncio.sleep(0.02)
@@ -244,7 +247,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_during_upload_cancels_and_drains_active_part(self):
         storage = _Storage(block=True)
         uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         await asyncio.wait_for(storage.started.wait(), 1)
         await uploader.close()
         self.assertEqual(storage.active, 0)
@@ -254,7 +257,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_partial_upload_cleanup_never_reports_completion(self):
         storage = _Storage(block=True)
         uploader, _, _ = self.make_uploader(size=8, chunk=4, ready={0, 1}, storage=storage)
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         await asyncio.wait_for(storage.started.wait(), 1)
         await uploader.close()
         with self.assertRaises(RuntimeError):
@@ -264,7 +267,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_final_byte_count_validation_rejects_missing_acknowledgement(self):
         uploader, _, _ = self.make_uploader(size=8, chunk=4, ready={0, 1})
-        uploader.submit_ready_parts()
+        await uploader.submit_ready_parts()
         await uploader.collect_completed()
         with self.assertRaises(RuntimeError):
             uploader.ordered_references()
@@ -272,7 +275,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_file_finalizes_without_piece_or_upload_tasks(self):
         uploader, handle, _ = self.make_uploader(size=0, chunk=4, ready=set())
-        self.assertEqual(uploader.submit_ready_parts(), 0)
+        self.assertEqual(await uploader.submit_ready_parts(), 0)
         self.assertTrue(uploader.layout.all_pieces_ready(handle))
         self.assertEqual(uploader.ordered_references(), [])
         self.assertTrue(uploader.complete)
@@ -285,7 +288,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
             root = Path(parent) / "task-root"
             root.mkdir()
             (root / "partial.bin").write_bytes(b"partial")
-            uploader.submit_ready_parts()
+            await uploader.submit_ready_parts()
             await asyncio.wait_for(storage.started.wait(), 1)
             await uploader.close()
             shutil.rmtree(root)

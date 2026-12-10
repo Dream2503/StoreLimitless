@@ -88,6 +88,9 @@ class TorrentPieceReader:
         self.timeout = float(timeout)
         self._request_lock = asyncio.Lock()
         self._alert_lock = asyncio.Lock()
+        self._flush_lock = asyncio.Lock()
+        self._flush_future: asyncio.Future | None = None
+        self._flushed_pieces: set[int] = set()
         # Adjacent file chunks can share a boundary piece. Keep only two recent
         # piece buffers so this optimization remains bounded independently of file size.
         self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
@@ -137,6 +140,10 @@ class TorrentPieceReader:
                                 while len(self._piece_cache) > 2:
                                     self._piece_cache.popitem(last=False)
                                 future.set_result(data)
+                elif name == "cache_flushed_alert":
+                    future = self._flush_future
+                    if future is not None and not future.done():
+                        future.set_result(None)
                 elif name in {"file_error_alert", "hash_failed_alert"}:
                     failure = RuntimeError(
                         "libtorrent reported a torrent storage or hash failure while reading a verified piece"
@@ -147,10 +154,15 @@ class TorrentPieceReader:
                         for future in pending:
                             if not future.done():
                                 future.set_exception(failure)
+                    future = self._flush_future
+                    if future is not None and not future.done():
+                        future.set_exception(failure)
 
     async def _read_piece(self, piece: int) -> bytes:
         if not self.handle.have_piece(piece):
             raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
+        if piece not in self._flushed_pieces:
+            raise RuntimeError(f"Torrent piece {piece} has not been confirmed flushed to native storage")
         async with self._request_lock:
             cached = self._piece_cache.get(piece)
             if cached is not None:
@@ -182,10 +194,43 @@ class TorrentPieceReader:
                     future.set_exception(TimeoutError(f"Timed out reading verified torrent piece {piece}"))
         return await asyncio.shield(future)
 
+    async def flush_verified_pieces(self, pieces: set[int] | tuple[int, ...]) -> None:
+        """Flush a ready batch before requesting read_piece() buffers for those pieces."""
+        required = {int(piece) for piece in pieces}
+        if not required:
+            return
+        if any(not self.handle.have_piece(piece) for piece in required):
+            raise RuntimeError("Cannot flush a torrent piece before it is complete and hash-verified")
+        if required.issubset(self._flushed_pieces):
+            return
+        async with self._flush_lock:
+            if required.issubset(self._flushed_pieces):
+                return
+            if any(not self.handle.have_piece(piece) for piece in required):
+                raise RuntimeError("Torrent piece readiness changed before the native flush")
+            future = asyncio.get_running_loop().create_future()
+            self._flush_future = future
+            try:
+                self.handle.flush_cache()
+                deadline = monotonic() + self.timeout
+                while not future.done() and monotonic() < deadline:
+                    await self._dispatch_alerts()
+                    if not future.done():
+                        await asyncio.sleep(0.005)
+                if not future.done():
+                    future.set_exception(TimeoutError("Timed out waiting for torrent cache_flushed_alert"))
+                await asyncio.shield(future)
+                self._flushed_pieces.update(required)
+            finally:
+                if self._flush_future is future:
+                    self._flush_future = None
+
     async def read_part(self, part: TorrentPart) -> bytes:
         """Assemble exactly one file-relative part from its verified absolute pieces."""
         if not self.layout.part_ready(self.handle, part):
             raise RuntimeError(f"Torrent upload part {part.index + 1} was requested before all pieces were ready")
+        if not set(part.pieces).issubset(self._flushed_pieces):
+            raise RuntimeError(f"Torrent upload part {part.index + 1} has not been flushed to native storage")
         if part.length <= 0:
             return b""
 
@@ -255,10 +300,19 @@ class ProgressiveTorrentUploader:
             and self.uploaded_bytes == self.layout.file_size
         )
 
-    def submit_ready_parts(self) -> int:
-        """Submit newly safe parts without loading payload bytes while they wait."""
+    async def submit_ready_parts(self) -> int:
+        """Flush and submit newly safe parts without loading payloads while queued."""
+        ready = self.layout.ready_parts(self.reader.handle, self.submitted)
+        if not ready:
+            return 0
+        required_pieces = {
+            piece for part in ready for piece in part.pieces
+        }
+        await self.reader.flush_verified_pieces(required_pieces)
         added = 0
-        for part in self.layout.ready_parts(self.reader.handle, self.submitted):
+        for part in ready:
+            if part.index in self.submitted:
+                continue
             self.submitted.add(part.index)
             self._tasks[part.index] = asyncio.create_task(self._upload_part(part))
             added += 1

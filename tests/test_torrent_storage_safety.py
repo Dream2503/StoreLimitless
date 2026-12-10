@@ -126,6 +126,19 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 else:
                     self.fail("Native engine did not finish the selected file's pieces")
 
+                handle.flush_cache()
+                deadline = time.monotonic() + 15
+                flushed = False
+                while time.monotonic() < deadline:
+                    for alert in session.pop_alerts():
+                        if type(alert).__name__ == "cache_flushed_alert":
+                            flushed = True
+                        elif type(alert).__name__ == "file_error_alert":
+                            self.fail(f"Native cache flush failed: {alert}")
+                    if flushed:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(flushed, "Native cache flush was not acknowledged")
                 # read_piece() is the safe progressive read path: request a
                 # completed, hash-verified piece while the native handle is active
                 # and validate the exact buffer returned by read_piece_alert.
@@ -152,19 +165,6 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 for piece, data in piece_buffers.items():
                     start = piece * piece_length
                     self.assertEqual(data, all_payload[start:start + len(data)])
-                handle.flush_cache()
-                deadline = time.monotonic() + 15
-                flushed = False
-                while time.monotonic() < deadline:
-                    for alert in session.pop_alerts():
-                        if type(alert).__name__ == "cache_flushed_alert":
-                            flushed = True
-                        elif type(alert).__name__ == "file_error_alert":
-                            self.fail(f"Native cache flush failed: {alert}")
-                    if flushed:
-                        break
-                    time.sleep(0.01)
-                self.assertTrue(flushed, "Native cache flush was not acknowledged")
 
                 progress = list(map(int, handle.file_progress(1)))
                 self.assertEqual(progress[selected_index], selected_size)
