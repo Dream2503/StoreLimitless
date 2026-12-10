@@ -97,9 +97,26 @@ class TorrentPieceReader:
         self._pending_reads: dict[int, asyncio.Future[bytes]] = {}
 
     @staticmethod
+    def _has_error(error) -> bool:
+        if error is None:
+            return False
+        value = getattr(error, "value", None)
+        value = value() if callable(value) else value
+        if value is not None:
+            try:
+                return int(value) != 0
+            except (TypeError, ValueError, OverflowError):
+                pass
+        message = getattr(error, "message", None)
+        message = message() if callable(message) else message
+        if str(message or "").strip().lower() in {"success", "success: 0"}:
+            return False
+        return bool(error)
+
+    @staticmethod
     def _alert_bytes(alert, piece: int) -> bytes:
         error = getattr(alert, "error", getattr(alert, "ec", None))
-        if error is not None and bool(error):
+        if TorrentPieceReader._has_error(error):
             raise RuntimeError(f"libtorrent could not read verified torrent piece {piece}: {error}")
         buffer = getattr(alert, "buffer", None)
         size = int(getattr(alert, "size", 0) or 0)

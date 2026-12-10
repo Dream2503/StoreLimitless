@@ -153,12 +153,17 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                             piece = int(alert.piece)
                             if piece in pending_pieces:
                                 error = getattr(alert, "error", None)
-                                if error is not None and bool(error):
+                                value = getattr(error, "value", None)
+                                value = value() if callable(value) else value
+                                if value is not None and int(value) != 0:
                                     message = getattr(error, "message", None)
                                     message = message() if callable(message) else str(error)
-                                    value = getattr(error, "value", None)
-                                    value = value() if callable(value) else value
                                     self.fail(f"Native progressive piece read failed: {message} (code={value})")
+                                elif value is None and error is not None:
+                                    message = getattr(error, "message", None)
+                                    message = message() if callable(message) else str(error)
+                                    if str(message).strip().lower() not in {"success", "success: 0"} and bool(error):
+                                        self.fail(f"Native progressive piece read failed: {message}")
                                 piece_buffers[piece] = bytes(alert.buffer)[:int(alert.size)]
                                 pending_pieces.remove(piece)
                         elif type(alert).__name__ in {"hash_failed_alert", "file_error_alert"}:
