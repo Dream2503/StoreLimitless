@@ -17,14 +17,35 @@ function shallowRecordEqual(left, right) {
 
 function sameUploadJob(left, right) {
     if (!left || !right) return false;
-    const {items: leftItems = [], managerParent: leftParent, ...leftFields} = left;
-    const {items: rightItems = [], managerParent: rightParent, ...rightFields} = right;
-    if (!shallowRecordEqual(leftFields, rightFields) || leftItems.length !== rightItems.length) return false;
-    if (!shallowRecordEqual(leftParent, rightParent)
-        && !(leftParent && rightParent
-            && shallowRecordEqual({...leftParent, task_ids: undefined}, {...rightParent, task_ids: undefined})
-            && (leftParent.task_ids || []).length === (rightParent.task_ids || []).length
-            && (leftParent.task_ids || []).every((id, index) => id === rightParent.task_ids[index]))) return false;
+    const {
+        items: leftItems = [], managerParent: leftParent, directories: leftDirectories = [],
+        torrentFiles: leftTorrents = [], fileCounts: leftCounts = {}, ...leftFields
+    } = left;
+    const {
+        items: rightItems = [], managerParent: rightParent, directories: rightDirectories = [],
+        torrentFiles: rightTorrents = [], fileCounts: rightCounts = {}, ...rightFields
+    } = right;
+    if (!shallowRecordEqual(leftFields, rightFields) || leftItems.length !== rightItems.length
+        || leftDirectories.length !== rightDirectories.length
+        || !leftDirectories.every((value, index) => value === rightDirectories[index])
+        || leftTorrents.length !== rightTorrents.length
+        || !leftTorrents.every((value, index) => shallowRecordEqual(value, rightTorrents[index]))
+        || !shallowRecordEqual(leftCounts, rightCounts)) return false;
+    if (Boolean(leftParent) !== Boolean(rightParent)) return false;
+    if (leftParent && rightParent) {
+        const parentFields = (parent) => ({
+            job_id: parent.job_id, source_type: parent.source_type, name: parent.name,
+            destination_directory: parent.destination_directory, status: parent.status,
+            total_tasks: parent.total_tasks, completed_tasks: parent.completed_tasks,
+            failed_tasks: parent.failed_tasks, cancelled_tasks: parent.cancelled_tasks,
+            skipped_tasks: parent.skipped_tasks, progress_bytes: parent.progress_bytes,
+            progress_total: parent.progress_total, progress_percent: parent.progress_percent,
+        });
+        if (!shallowRecordEqual(parentFields(leftParent), parentFields(rightParent))) return false;
+        const leftIds = leftParent.task_ids || [];
+        const rightIds = rightParent.task_ids || [];
+        if (leftIds.length !== rightIds.length || !leftIds.every((id, index) => id === rightIds[index])) return false;
+    }
     return leftItems.every((item, index) => shallowRecordEqual(item, rightItems[index]));
 }
 
@@ -396,7 +417,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 }
 
                 if (!cancelled) setUploadJobs((previous) => mergeUploadJobs(
-                    previous.filter((job) => job.localFailure),
+                    previous,
                     [...previous.filter((job) => job.localFailure), ...visibleBatches],
                 ));
 
