@@ -2,7 +2,7 @@
 
 > **Purpose:** Give every coding agent a reliable starting point for understanding, changing, testing, and documenting StoreLimitless.
 >
-> **Last reviewed:** 2026-12-08 against the repository's `main` branch.
+> **Last reviewed:** 2026-12-10 against the repository's `main` branch.
 >
 > These instructions apply to the whole repository. Read this file before making changes. Then inspect the current source code and the relevant parts of `README.md`; this file is a map and a set of rules, not a substitute for investigating the implementation.
 
@@ -317,6 +317,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-10:** Final Global Upload Manager review verified one process-local disk-admission scheduler for browser, direct HTTP, HTTP directory, torrent, Google Drive, YouTube, clipboard, and other staged-file flows. Every staged file is an independent task; parent source jobs only group children. Queue snapshots are exposed with the legacy batch response and projected by the frontend at 500 ms active / 5 s idle cadence. Reservations include peak staging, dynamic free-space sampling, bounded unknown-size growth, per-account fairness, and cleanup-before-release. Removed a stale import of the retired module-level `queue_positions` function from the upload-batch router.
 - **2026-12-10:** HTTP directory, Google Drive, and YouTube ingestion now use one canonical file task and global disk ticket per child file. Source submissions create parent-only grouping records; child workers use the same admission queue as browser/direct HTTP uploads. HTTP directories admit individual files rather than aggregate directory size, preserve exact completed-record skipping and size-corrected retries, and clean each task's staging root before release. Google Drive folder files use guarded gdown writes that grow unknown/underestimated reservations. YouTube single videos and playlist entries use per-video roots, conservative input/merge peak estimates, scheduler-backed media reservation growth, and a final workspace-budget check before upload. Existing folder selection, authentication, media pipelines, batch progress, and cancellation remain intact; torrent ingestion now follows the per-file manager contract documented below.
 - **2026-12-10:** HTTP directory imports now allow multiple files to download, stage and upload concurrently under independent per-file leases. The global scheduler bounds their combined staging usage to currently available dynamic capacity and admits waiting members as completed members release leases. The preview still validates the maximum individual-file size. Workers prefer an HTTP header/range size probe and may use a positive listing size as a provisional reservation when that probe is unavailable; actual response headers are validated before staging, and mismatched or unknown lengths are requeued safely. A retry skips an HTTP member only when its active database record matches the exact destination directory, filename and actual size and contains every expected non-empty Discord chunk reference; missing or incomplete records restart from byte zero. Torrent and HTTP directory selection share a navigable folder-tree picker with folder-level select/deselect and individual file selection; submitted source indexes remain unchanged.
 
@@ -341,7 +342,7 @@ Required maintenance procedure:
 - A staging reservation represents peak simultaneous disk usage, including temporary copies and mux/merge workspace. Producers must request reservation growth before writing beyond the granted budget; guarded writers remain the final fail-closed safety check.
 - Keep task admission process-local and within the single-backend-process/shared-transfer-filesystem boundary. The filesystem ownership lock and scheduler lifecycle remain authoritative.
 - Admission fairness is size-aware, limits each account to three active staging leases, permits smaller fitting tasks to bypass a blocked head for at most 30 seconds, and then prioritizes the aged head. Changes to these constants or policy require deterministic unit tests and matching README updates.
-- Do not migrate ingestion source callers as part of the foundational manager phase unless the implementation prompt explicitly asks for that migration. Preserve the legacy ticket API until each source is migrated in its own phase.
+- All ingestion sources have been migrated to canonical `upload_manager` file tasks. Do not add source-specific admission queues or new call sites for the legacy module-level ticket adapters. The remaining adapter functions are retained only for auxiliary single-file staging entry points and must continue to register/admit/cancel canonical manager tasks through the same scheduler; remove them only after every remaining caller is migrated to the direct manager API.
 
 
 
@@ -364,7 +365,7 @@ Required maintenance procedure:
 - Keep source-specific execution fields in the extensible task `metadata` mapping. Do not add one-off source columns to the common model unless multiple sources genuinely share the field.
 - Use the documented lifecycle transition table. Terminal states are immutable; invalid transitions must fail explicitly. A cancelled active task's reservation remains held and visible until its writer and cleanup leave the admission context.
 - Use `upload_manager.snapshot()` for the canonical in-memory queue snapshot. Queue positions are dynamic ranks, not ETAs. Preserve account ownership filtering and do not expose one user's tasks in another user's snapshot.
-- Do not change the existing upload-batch HTTP response or frontend contract during task-model introduction. Coordinate that migration as a separate phase.
+- `GET /auth/upload-batches` preserves the legacy `batches` shape and adds an account-scoped `queue_snapshot` containing canonical tasks and parent jobs. The frontend maps that snapshot into the existing tray model; keep ownership filtering and avoid duplicate parent/child entries.
 - PostgreSQL remains authoritative for durable file metadata and ordered Discord references. The in-memory task model is orchestration state only.
 
 
