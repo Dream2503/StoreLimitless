@@ -177,13 +177,15 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(0)
         self.assertEqual(scheduler.pending_count, 1)
+        # Cancel the queued request before releasing the active slot; once
+        # the slot opens, the scheduler must immediately start the next live job.
+        queued.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await queued
+        self.assertFalse(queued_loaded)
         active.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await active
-        with self.assertRaises(asyncio.CancelledError):
-            queued.cancel()
-            await queued
-        self.assertFalse(queued_loaded)
         self.assertEqual(scheduler.active_count, 0)
         self.assertEqual(scheduler.pending_count, 0)
 
