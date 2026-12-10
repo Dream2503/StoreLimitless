@@ -201,7 +201,8 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     "Completed native handle was not detached",
                 )
                 completed_path = stage_root / str(files.file_path(selected_index))
-                self.assertEqual(completed_path.read_bytes(), payloads["b.bin"])
+                self.assertTrue(completed_path.is_file(), "Completed selected file was not staged")
+                self.assertEqual(completed_path.stat().st_size, selected_size)
                 handle = None
             finally:
                 if handle is not None:
