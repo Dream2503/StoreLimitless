@@ -54,6 +54,10 @@ from core.ingestion.groups import (
 )
 
 
+# Process-local metadata discovery cache shared by preview and torrent imports.
+_metadata_discovery: MetadataDiscovery | None = None
+
+
 @dataclass
 class ProcessedDownloadProgress:
     """Track the currently active YouTube download stage."""

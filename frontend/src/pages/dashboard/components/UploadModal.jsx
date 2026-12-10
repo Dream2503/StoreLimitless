@@ -95,7 +95,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
     const [queueProgress, setQueueProgress] = useState({current: 0, total: 0});
     const [torrentSelectionQueue, setTorrentSelectionQueue] = useState([]);
     const [torrentSelectionIndex, setTorrentSelectionIndex] = useState(0);
-    const [torrentSelections, setTorrentSelections] = useState({});
     const [torrentSelectionReady, setTorrentSelectionReady] = useState(false);
     const [torrentSelectionModal, setTorrentSelectionModal] = useState(false);
     const [torrentPreviewLoading] = useState(false);
@@ -1096,7 +1095,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             }
 
             /** Create one child upload job, and fully finish it before starting the next item. */
-            const createJob = async (selectedLink, destinationDirectory = directory, displayName = selectedLink) => {
+            const createJob = async (selectedLink, destinationDirectory = directory) => {
                 await waitWhilePaused(cancelToken);
                 if (cancelToken.cancelled) throw new Error("Upload task was cancelled.");
                 const params = new URLSearchParams({link: selectedLink, directory: destinationDirectory, batch_id: batchId});
@@ -1150,7 +1149,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                             item_message: "Queued in browser",
                             message: `Queued ${index + 1} of ${queueItems.length}`
                         });
-                        await createJob(selectedLink, directory, selectedLink);
+                        await createJob(selectedLink, directory);
                     } catch (error) {
                         if (cancelToken.cancelled || /cancelled/i.test(error instanceof Error ? error.message : "")) {
                             // Cancelling one link import leaves following links queued.
@@ -1605,7 +1604,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                         setStatus("idle");
                                         setTorrentSelectionQueue([]);
                                         setTorrentSelectionIndex(0);
-                                        setTorrentSelections({});
                                         setTorrentSelectionReady(false);
                                         setTorrentSelectionModal(false);
                                     }}
@@ -1678,7 +1676,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             };
             const continueSelection = () => {
                 if (currentTorrent.selected.length === 0) return;
-                setTorrentSelections((current) => ({...current, [currentTorrent.link]: currentTorrent.selected}));
                 if (torrentSelectionIndex + 1 < torrentSelectionQueue.length) {
                     setTorrentSelectionIndex((current) => current + 1);
                 } else {
@@ -1723,7 +1720,6 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         <button type="button" onClick={() => {
                             setTorrentSelectionQueue([]);
                             setTorrentSelectionIndex(0);
-                            setTorrentSelections({});
                             setTorrentSelectionReady(false);
                             setTorrentSelectionModal(false);
                         }} className="rounded-md border border-[#363636] px-3 py-2 text-sm text-[#b4b4b4] hover:bg-white/5">Cancel

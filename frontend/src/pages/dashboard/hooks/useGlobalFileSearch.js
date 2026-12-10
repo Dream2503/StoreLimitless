@@ -41,12 +41,7 @@ export default function useGlobalFileSearch(searchQuery, activeTab) {
             cache: "no-store",
             signal: controller.signal,
         }).then(async (response) => {
-            let data = null;
-            try {
-                data = await response.json();
-            } catch {
-                data = null;
-            }
+            const data = await response.json().catch(() => null);
             if (!response.ok) {
                 throw new Error(data?.detail || data?.message || `Search failed (${response.status}).`);
             }

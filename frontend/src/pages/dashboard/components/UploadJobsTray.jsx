@@ -2,9 +2,8 @@ import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {useLocation, useNavigate} from "react-router-dom";
-import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
-import {formatFileSize, getToken} from "../utils.js";
-import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
+import {API_URL} from "../constants.js";
+import {getToken} from "../utils.js";
 
 import {getTorrentKey, TRAY_DOCK_STORAGE_KEY, TRAY_EDGE_GAP_PX, TRAY_DRAG_THRESHOLD_PX, TRAY_DOCK_ANIMATION_MS, clampTrayCoordinate, readSavedTrayDock} from "./uploadTrayHelpers.js";
 import {Icon, patchBatch, runTorrentImport, TorrentSelectionDialog, expandBrowserFileQueue, UploadJobCard} from "./UploadJobCards.jsx";

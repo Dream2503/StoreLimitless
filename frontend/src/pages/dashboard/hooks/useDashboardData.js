@@ -83,9 +83,7 @@ export default function useDashboardData(currentFolder, navigate) {
         readSessionFavoriteCounts(getToken()) ?? {file_count: 0, folder_count: 0, known: false}
     );
     const [directoryMetadata, setDirectoryMetadata] = useState([]);
-    const [loadedDirectoryPaths, setLoadedDirectoryPaths] = useState(() => new Set());
     const [storageUsed, setStorageUsed] = useState(null);
-    const [lastSuccessfulFetchAt, setLastSuccessfulFetchAt] = useState(null);
     const [treeLoaded, setTreeLoaded] = useState(false);
     const [loadingFiles, setLoadingFiles] = useState(true);
     const [loadedFolder, setLoadedFolder] = useState(null);
@@ -124,7 +122,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }, []);
 
     /** Load exactly one directory's direct children for lazy navigation. */
-    const fetchDirectory = useCallback(async (directoryPath, token, {refreshFromPostgres = false} = {}) => {
+    const fetchDirectory = useCallback(async (directoryPath, token) => {
         const path = normalizeDirectoryPath(directoryPath);
         const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}&refresh=true`, token);
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
@@ -241,7 +239,6 @@ export default function useDashboardData(currentFolder, navigate) {
                 };
 
                 const storageTotal = Number(treeData?.storage_used_bytes);
-                const fetchedAt = Date.now();
                 if (requestVersion !== treeVersionRef.current) return;
 
                 const normalizedMetadata = directoryData
@@ -256,8 +253,6 @@ export default function useDashboardData(currentFolder, navigate) {
 
                 if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
                 loadedDirectoryPathsRef.current = nextLoadedPaths;
-                setLoadedDirectoryPaths(nextLoadedPaths);
-                setLastSuccessfulFetchAt(fetchedAt);
 
                 // Refresh the count snapshot before React swaps the visible
                 // listing, so every discovered nested directory has counts ready
@@ -303,7 +298,7 @@ export default function useDashboardData(currentFolder, navigate) {
     /**
      * Refresh one directory from PostgreSQL after navigation or a local write.
      */
-    const refreshDirectory = useCallback(async (requestedPath, {refreshFromPostgres = false} = {}) => {
+    const refreshDirectory = useCallback(async (requestedPath) => {
         const path = normalizeDirectoryPath(requestedPath);
         const pendingFullFetch = fullFetchPromiseRef.current;
         if (pendingFullFetch) {
@@ -322,9 +317,8 @@ export default function useDashboardData(currentFolder, navigate) {
         if (!API_URL) throw new Error("The API URL is not configured.");
 
         const requestVersion = treeVersionRef.current;
-        const result = await fetchDirectory(path, token, {refreshFromPostgres});
+        const result = await fetchDirectory(path, token);
         if (getToken() !== token || requestVersion !== treeVersionRef.current) return;
-        setLastSuccessfulFetchAt(Date.now());
 
         const displayPath = displayDirectoryPath(path);
         const freshFolders = result.directoryRecords
@@ -373,7 +367,6 @@ export default function useDashboardData(currentFolder, navigate) {
         const nextLoadedPaths = new Set(loadedDirectoryPathsRef.current);
         nextLoadedPaths.add(path);
         loadedDirectoryPathsRef.current = nextLoadedPaths;
-        setLoadedDirectoryPaths(nextLoadedPaths);
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
@@ -396,9 +389,7 @@ export default function useDashboardData(currentFolder, navigate) {
         setFavoriteFolders([]);
         setDirectoryMetadata([]);
         loadedDirectoryPathsRef.current = new Set();
-        setLoadedDirectoryPaths(new Set());
         setStorageUsed(null);
-        setLastSuccessfulFetchAt(null);
         setTreeLoaded(false);
         setLoadingFiles(Boolean(token));
         setLoadedFolder(null);

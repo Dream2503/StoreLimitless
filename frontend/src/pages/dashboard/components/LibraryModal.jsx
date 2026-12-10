@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../../../api.js";

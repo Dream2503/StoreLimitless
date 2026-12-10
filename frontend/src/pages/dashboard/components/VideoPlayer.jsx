@@ -231,7 +231,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const playerTrackGroups = bridgePlayback ? nativeTracks : browserTracks;
     const saveSelectedTrack = useCallback((kind, track) => {
         if (kind !== "audio" && kind !== "text") return;
-        const prefix = kind === "audio" ? "audio" : "subtitle";
         const tracks = playerTrackGroups[kind] || [];
         const foundIndex = track ? tracks.findIndex((item) => item.id === track.id) : -1;
         const index = track
@@ -1530,13 +1529,14 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 finally {
                     // Browser fullscreenchange may have already cleared the
                     // animation. Native layout still needs its next paint.
-                    if (!motion.busy) return;
-                    const exitSequence = motion.sequence;
-                    motion.frame = window.requestAnimationFrame(() => {
+                    if (motion.busy) {
+                        const exitSequence = motion.sequence;
                         motion.frame = window.requestAnimationFrame(() => {
-                            if (motion.sequence === exitSequence) finish();
+                            motion.frame = window.requestAnimationFrame(() => {
+                                if (motion.sequence === exitSequence) finish();
+                            });
                         });
-                    });
+                    }
                 }
             });
         } else {

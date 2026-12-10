@@ -1,11 +1,10 @@
+/* eslint-disable react-refresh/only-export-components */
 import {useEffect, useMemo, useRef, useState} from "react";
-import {createPortal} from "react-dom";
-import {useLocation, useNavigate} from "react-router-dom";
 import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getToken} from "../utils.js";
 import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
-import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
+import {num, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Small building blocks                                                     */
@@ -294,44 +293,6 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
 function patchBatch(token, jobId, body) {
     return fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(jobId)}`, {
         method: "PATCH", headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"}, body: JSON.stringify(body),
-    });
-}
-
-function mergeTorrentProgress(items, owns, progressItems) {
-    const byIndex = new Map(progressItems.map((p) => [Number(p.file_index), p]));
-    return items.map((item) => {
-        if (!owns(item)) return item;
-
-        // The API reports paths relative to the torrent root while the picker stores the
-        // full path. Match by stable file index first, then normalize both names as fallback.
-        const p = byIndex.get(Number(item.file_index)) || progressItems.find((candidate) =>
-            normalizePath(candidate.name).toLowerCase() === normalizePath(item.path || item.name).toLowerCase() ||
-            getFileName(candidate) === getFileName(item)
-        );
-        if (!p) return item;
-
-        const status = String(p.status || "downloading");
-        const message = status === "downloaded"
-            ? "Downloaded · waiting to upload"
-            : status === "downloading"
-                ? "Downloading"
-                : String(p.message || item.message || (status === "uploading" ? "Uploading" : status));
-        return {
-            ...item,
-            status,
-            message,
-            transfer: num(p.transfer),
-            total: num(p.total) || num(item.size),
-            download_transfer: num(p.download_transfer ?? p.transfer),
-            download_total: num(p.download_total ?? p.total) || num(item.size),
-            download_complete: typeof p.download_complete === "boolean" ? p.download_complete : item.download_complete,
-            download_speed: num(p.download_speed),
-            download_eta: nullableMetric(p.download_eta),
-            upload_transfer: num(p.upload_transfer),
-            upload_total: num(p.upload_total ?? p.total) || num(item.size),
-            upload_speed: num(p.upload_speed),
-            upload_eta: nullableMetric(p.upload_eta),
-        };
     });
 }
 

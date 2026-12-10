@@ -187,14 +187,11 @@ export default function PublicFolder() {
         return candidates.filter((folder) =>
             !isSearching || (String(folder.name) + " " + String(folder.path)).toLocaleLowerCase().includes(normalizedQuery)
         ).slice().sort((a, b) => {
-            let comparison = 0;
-            if (sortState.key === "size") {
-                comparison = (folderSizes.get(String(a.path || "")) || 0) - (folderSizes.get(String(b.path || "")) || 0);
-            } else if (sortState.key === "modified") {
-                comparison = new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime();
-            } else {
-                comparison = String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
-            }
+            const comparison = sortState.key === "size"
+                ? (folderSizes.get(String(a.path || "")) || 0) - (folderSizes.get(String(b.path || "")) || 0)
+                : sortState.key === "modified"
+                    ? new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime()
+                    : String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
             return comparison * (sortState.direction === "desc" ? -1 : 1);
         });
     }, [allFolders, currentPath, folderSizes, isSearching, normalizedQuery, sortState]);
@@ -206,16 +203,13 @@ export default function PublicFolder() {
         return candidates.filter((file) =>
             !isSearching || (String(file.name) + " " + String(file.folder_path || "")).toLocaleLowerCase().includes(normalizedQuery)
         ).slice().sort((a, b) => {
-            let comparison = 0;
-            if (sortState.key === "size") {
-                comparison = (Number(a.size) || 0) - (Number(b.size) || 0);
-            } else if (sortState.key === "modified") {
-                comparison = new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime();
-            } else if (sortState.key === "description") {
-                comparison = String(a.description || "").localeCompare(String(b.description || ""), undefined, {sensitivity: "base"});
-            } else {
-                comparison = String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
-            }
+            const comparison = sortState.key === "size"
+                ? (Number(a.size) || 0) - (Number(b.size) || 0)
+                : sortState.key === "modified"
+                    ? new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime()
+                    : sortState.key === "description"
+                        ? String(a.description || "").localeCompare(String(b.description || ""), undefined, {sensitivity: "base"})
+                        : String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
             return comparison * (sortState.direction === "desc" ? -1 : 1);
         });
     }, [allFiles, currentPath, isSearching, normalizedQuery, sortState]);

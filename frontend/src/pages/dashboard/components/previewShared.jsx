@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {API_URL} from "../../../api.js";
 import {endAuthSession} from "../utils.js";
 

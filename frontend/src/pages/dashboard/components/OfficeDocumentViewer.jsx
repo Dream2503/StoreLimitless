@@ -157,7 +157,7 @@ function LazySlide({data,path,scale}) {
     return <Slide slide={slide} width={data.width} height={data.height} scale={scale}/>;
 }
 
-export default function OfficeDocumentViewer({fileId,publicToken,kind,fileName,resumeState,onResumeStateChange}) {
+export default function OfficeDocumentViewer({fileId,publicToken,kind,resumeState,onResumeStateChange}) {
     const [data,setData]=useState(null),[error,setError]=useState(""),[index,setIndex]=useState(0),[zoom,setZoom]=useState(1),[width,setWidth]=useState(0);
     const [visible,setVisible]=useState({first:0,last:0});
     const viewport=useRef(null);

@@ -23,6 +23,20 @@ class TorrentMetadataFactoryTests(unittest.TestCase):
         self.assertIsInstance(factory, ast.FunctionDef)
         self.assertFalse(any(isinstance(node, ast.Await) for node in ast.walk(factory)))
 
+    def test_discovery_cache_is_initialized_at_module_scope(self):
+        """The synchronous factory must have a defined process-local cache."""
+        source_path = Path(__file__).resolve().parents[1] / "core" / "ingestion" / "sources.py"
+        module = ast.parse(source_path.read_text(encoding="utf-8"))
+        module_names = set()
+        for node in module.body:
+            if isinstance(node, ast.Assign):
+                module_names.update(
+                    target.id for target in node.targets if isinstance(target, ast.Name)
+                )
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                module_names.add(node.target.id)
+        self.assertIn("_metadata_discovery", module_names)
+
 
 class TorrentMetadataParameterTests(unittest.TestCase):
     def test_metadata_discovery_is_paused_and_payload_disabled(self):
