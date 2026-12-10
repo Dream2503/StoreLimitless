@@ -243,11 +243,12 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         if (!task) return sourceItem;
                         const state = String(task.status || "pending");
                         const mappedStatus = ({pending:"queued", waiting_for_disk_capacity:"queued", admitted:"connecting", downloading:"downloading", processing:"downloading", uploading:"uploading", completed:"completed", failed:"error", cancelled:"cancelled", skipped:"skipped"})[state] || sourceItem?.status || "queued";
+                        const managerHasProgress = Number(task.progress_total) > 0;
                         return {...sourceItem, status:mappedStatus, queue_position:Number(task.queue_position)>0?Number(task.queue_position):null,
-                            progress:state==="completed"?100:Number(task.progress_percent ?? sourceItem?.progress ?? 0),
-                            transfer:Number(task.progress_bytes ?? sourceItem?.transfer ?? 0),
-                            total:Number(task.progress_total ?? sourceItem?.total ?? sourceItem?.size ?? 0),
-                            message:String(task.error || task.message || sourceItem?.message || mappedStatus),
+                            progress:state==="completed"?100:managerHasProgress?Number(task.progress_percent || 0):Number(sourceItem?.progress || 0),
+                            transfer:managerHasProgress?Number(task.progress_bytes || 0):Number(sourceItem?.transfer || 0),
+                            total:managerHasProgress?Number(task.progress_total || 0):Number(sourceItem?.total || sourceItem?.size || 0),
+                            message:String(task.error || (managerHasProgress ? task.message : "") || sourceItem?.message || mappedStatus),
                             error:String(task.error || ""), source_type:String(task.source_type || managerParent?.source_type || batch.ingestion_type || "unknown"),
                             task_id:String(task.task_id)};
                     });
