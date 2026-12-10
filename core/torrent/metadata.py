@@ -10,7 +10,18 @@ from time import monotonic
 from uuid import uuid4
 
 from core.torrent.performance import create_torrent_session
-from core.torrent.window import metadata_parameters
+
+
+
+def metadata_parameters(engine, link, stage):
+    """Build a metadata-only magnet handle without enabling payload downloads."""
+    params = engine.parse_magnet_uri(link)
+    flags = engine.torrent_flags
+    params.save_path = str(Path(stage).resolve())
+    params.flags = (
+        params.flags | flags.upload_mode | flags.default_dont_download
+    ) & ~flags.auto_managed & ~flags.paused
+    return params
 
 CACHE_TTL = 900
 CACHE_ENTRIES = 8
