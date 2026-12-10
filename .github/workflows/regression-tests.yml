@@ -25,7 +25,7 @@ jobs:
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
       - name: Run upload manager tests
-        run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_ordinary_upload_scheduler tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission
+        run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_ordinary_upload_scheduler tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline
 
   torrent-storage-safety:
     name: Native libtorrent storage safety tests

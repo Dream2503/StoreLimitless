@@ -31,6 +31,7 @@ from core.ingestion.queue import guard_reserved_space, max_staging_file_size
 from core.torrent.performance import create_torrent_session
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
+    TorrentDownloadWindow,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
@@ -225,10 +226,11 @@ async def download_torrent_tasks(
         handle.flush_cache()
         await wait_alert(session, "cache_flushed_alert", set(), timeout=45)
 
-    async def abort_handle(session, handle, file_count: int) -> None:
-        """Disable every file priority, flush, then delete this task's native storage."""
+    async def abort_handle(session, handle, file_count: int, piece_count: int) -> None:
+        """Disable file and piece requests, flush, then delete this task's native storage."""
         try:
             session.pop_alerts()
+            handle.prioritize_pieces([0] * piece_count)
             handle.prioritize_files([0] * file_count)
             await wait_alert(session, "file_prio_alert", {"file_error_alert"}, timeout=20)
             await flush_handle(session, handle)
@@ -386,6 +388,28 @@ async def download_torrent_tasks(
                     if actual_priorities != priorities:
                         raise RuntimeError("libtorrent did not apply the admitted file priority")
 
+                    offset = int(torrent_files.file_offset(index))
+                    layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
+                    download_window = TorrentDownloadWindow(
+                        handle, layout, int(info.num_pieces()), chunks_ahead=2,
+                    )
+
+                    def acknowledge_upload(uploaded_bytes: int) -> None:
+                        # Only a successful Discord acknowledgement advances the
+                        # native request window. Slow uploads therefore apply
+                        # backpressure without blocking already-ready part uploads.
+                        download_window.update_uploaded_bytes(uploaded_bytes)
+                        item["upload_transfer"] = uploaded_bytes
+                        item["transfer"] = uploaded_bytes
+                        item["upload_total"] = size
+                        item["upload_active"] = uploaded_bytes < size
+                        item["progress_transfer"] = (
+                            int(item.get("download_transfer") or 0) + uploaded_bytes
+                        ) // 2
+                        item["status"] = "uploading"
+                        item["message"] = "Uploading verified torrent parts to Discord"
+                        sync_group_file_task(item)
+
                     item.update(status="downloading", message="Downloading selected torrent file")
                     sync_group_file_task(item)
                     handle.resume()
@@ -394,18 +418,6 @@ async def download_torrent_tasks(
                             handle.connect_peer(peer)
                         except (RuntimeError, TypeError, ValueError):
                             pass
-
-                    offset = int(torrent_files.file_offset(index))
-                    layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
-
-                    def acknowledge_upload(uploaded_bytes: int) -> None:
-                        item["upload_transfer"] = uploaded_bytes
-                        item["transfer"] = uploaded_bytes
-                        item["upload_total"] = size
-                        item["upload_active"] = uploaded_bytes < size
-                        item["status"] = "uploading"
-                        item["message"] = "Uploading verified torrent parts to Discord"
-                        sync_group_file_task(item)
 
                     progressive = ProgressiveTorrentUploader(
                         handle=handle,
@@ -432,6 +444,9 @@ async def download_torrent_tasks(
                             item["download_complete"] = pieces_complete
                             item["download_active"] = not pieces_complete
                             item["upload_active"] = not progressive.complete
+                            item["progress_transfer"] = (
+                                downloaded + int(item.get("upload_transfer") or 0)
+                            ) // 2
                             item["status"] = (
                                 "uploading" if progressive.submitted else "downloading"
                             )
@@ -481,7 +496,10 @@ async def download_torrent_tasks(
                 finally:
                     if handle is not None:
                         await shield_cleanup(
-                            abort_handle(native_session, handle, int(torrent_files.num_files()))
+                            abort_handle(
+                                native_session, handle,
+                                int(torrent_files.num_files()), int(info.num_pieces()),
+                            )
                         )
 
                 if not local_path.exists() and size == 0:
@@ -518,7 +536,7 @@ async def download_torrent_tasks(
                 item.update(
                     status="completed", message="Completed",
                     download_transfer=size, download_complete=True,
-                    upload_transfer=size, transfer=size,
+                    upload_transfer=size, transfer=size, progress_transfer=size,
                 )
                 sync_group_file_task(item)
                 write_log(

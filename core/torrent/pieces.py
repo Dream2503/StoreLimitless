@@ -93,6 +93,67 @@ class TorrentPieceLayout:
         return all(bool(handle.have_piece(piece)) for piece in self.file_pieces)
 
 
+class TorrentDownloadWindow:
+    """Bound native piece requests to a small number of not-yet-uploaded chunks.
+
+    Libtorrent owns and may rewrite its selected file and boundary part-file until
+    the handle is detached. Uploaded byte ranges therefore cannot be unlinked
+    safely while this handle is alive. Instead, piece priorities apply backpressure:
+    only the next two upload chunks (plus piece-boundary allowance) are requested.
+    Successful Discord acknowledgements advance the window and permit more pieces.
+    """
+
+    def __init__(
+        self,
+        handle,
+        layout: TorrentPieceLayout,
+        piece_count: int,
+        *,
+        chunks_ahead: int = 2,
+    ):
+        self.handle = handle
+        self.layout = layout
+        self.piece_count = int(piece_count)
+        self.chunks_ahead = max(1, int(chunks_ahead))
+        self.window_bytes = (
+            self.chunks_ahead * layout.chunk_size + 2 * layout.piece_length
+        )
+        self.uploaded_bytes = 0
+        self.active_pieces: frozenset[int] = frozenset()
+        self._priorities: tuple[int, ...] | None = None
+        if self.piece_count < 0 or any(piece >= self.piece_count for piece in layout.file_pieces):
+            raise ValueError("Torrent piece count does not cover the selected file")
+        if not callable(getattr(handle, "prioritize_pieces", None)):
+            raise RuntimeError(
+                "Installed libtorrent binding must support prioritize_pieces for bounded torrent backpressure"
+            )
+        self.update_uploaded_bytes(0)
+
+    def update_uploaded_bytes(self, uploaded_bytes: int) -> tuple[int, ...]:
+        """Advance the request window only after acknowledged Discord uploads."""
+        acknowledged = int(uploaded_bytes)
+        if acknowledged < self.uploaded_bytes or acknowledged > self.layout.file_size:
+            raise ValueError("Acknowledged torrent bytes must be monotonic and within the file size")
+        self.uploaded_bytes = acknowledged
+        window_end = min(self.layout.file_size, acknowledged + self.window_bytes)
+        required: set[int] = set()
+        for part in self.layout.parts:
+            part_end = part.offset + part.length
+            if part_end <= acknowledged or part.offset >= window_end:
+                continue
+            required.update(part.pieces)
+
+        priorities = [0] * self.piece_count
+        for piece in required:
+            priorities[piece] = 7
+        result = tuple(priorities)
+        if result != self._priorities:
+            self.handle.prioritize_pieces(list(result))
+            self._priorities = result
+            self.active_pieces = frozenset(required)
+        return result
+
+
 class TorrentPieceReader:
     """Read verified piece buffers from libtorrent without racing native writes."""
 

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
+    TorrentDownloadWindow,
     TorrentPieceLayout,
     TorrentPieceReader,
 )
@@ -44,6 +45,12 @@ class _Handle:
         self.piece_length = piece_length
         self.ready = set(ready)
         self.reads = []
+        self.piece_priorities = [0] * ((len(torrent_bytes) + piece_length - 1) // piece_length)
+
+    def prioritize_pieces(self, priorities):
+        if len(priorities) != len(self.piece_priorities):
+            raise ValueError("piece priority vector has the wrong length")
+        self.piece_priorities = list(map(int, priorities))
 
     def flush_cache(self):
         self.session.alerts.append(cache_flushed_alert())
@@ -126,6 +133,59 @@ class TorrentPieceLayoutTests(unittest.TestCase):
         self.assertEqual(small.parts[0].pieces, (0,))
         self.assertEqual(empty.parts, ())
         self.assertEqual(empty.file_pieces, ())
+
+
+class TorrentDownloadWindowTests(unittest.TestCase):
+    def test_only_two_chunks_ahead_are_prioritized_until_upload_acknowledgements(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefghijklmnopqrstuvwx", 4)
+        layout = TorrentPieceLayout(0, 24, 4, 4)
+        window = TorrentDownloadWindow(handle, layout, 6, chunks_ahead=2)
+
+        self.assertEqual(window.window_bytes, 16)
+        self.assertEqual(window.active_pieces, frozenset({0, 1, 2, 3}))
+        self.assertEqual(handle.piece_priorities, [7, 7, 7, 7, 0, 0])
+
+        # Download progress alone cannot advance the window. Only a successful
+        # upload acknowledgement can make later native pieces requestable.
+        window.update_uploaded_bytes(0)
+        self.assertEqual(window.active_pieces, frozenset({0, 1, 2, 3}))
+        window.update_uploaded_bytes(4)
+        self.assertEqual(window.active_pieces, frozenset({1, 2, 3, 4}))
+        self.assertEqual(handle.piece_priorities, [0, 7, 7, 7, 7, 0])
+
+        window.update_uploaded_bytes(24)
+        self.assertEqual(window.active_pieces, frozenset())
+        self.assertEqual(handle.piece_priorities, [0, 0, 0, 0, 0, 0])
+
+    def test_window_handles_non_aligned_file_offsets_and_chunk_boundaries(self):
+        session = _Session()
+        handle = _Handle(session, b"0123456789ABCDEFGHIJKLMNOP", 8)
+        layout = TorrentPieceLayout(3, 17, 8, 5)
+        window = TorrentDownloadWindow(handle, layout, 4, chunks_ahead=1)
+        expected = {
+            piece
+            for part in layout.parts
+            if part.offset < window.window_bytes
+            for piece in part.pieces
+        }
+        self.assertEqual(window.active_pieces, frozenset(expected))
+        self.assertTrue(all(handle.piece_priorities[piece] == 7 for piece in expected))
+        self.assertTrue(all(
+            priority == (7 if piece in expected else 0)
+            for piece, priority in enumerate(handle.piece_priorities)
+        ))
+
+    def test_acknowledgement_cannot_move_window_backwards_or_past_file_end(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefgh", 4)
+        layout = TorrentPieceLayout(0, 8, 4, 4)
+        window = TorrentDownloadWindow(handle, layout, 2)
+        window.update_uploaded_bytes(4)
+        with self.assertRaises(ValueError):
+            window.update_uploaded_bytes(0)
+        with self.assertRaises(ValueError):
+            window.update_uploaded_bytes(9)
 
 
 class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):

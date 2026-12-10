@@ -249,8 +249,11 @@ def sync_group_file_task(item: dict) -> None:
             message=str(item.get("message") or ""),
         )
     transferred = max(
-        0, int(item.get("download_transfer") or 0),
-        int(item.get("upload_transfer") or item.get("transfer") or 0),
+        0,
+        int(item.get("progress_transfer") if item.get("progress_transfer") is not None else max(
+            int(item.get("download_transfer") or 0),
+            int(item.get("upload_transfer") or item.get("transfer") or 0),
+        )),
     )
     total = max(
         0, int(item.get("download_total") or 0),
