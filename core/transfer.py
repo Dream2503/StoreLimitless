@@ -37,6 +37,7 @@ async def file_upload(
         bypass_queue: bool = False,
         total_size: int = 0,
         download_from_path: bool = False,
+        progress_state: Progress | None = None,
 ) -> AsyncGenerator[Progress]:
     """Upload a file, optionally bypassing the shared FIFO for interactive edits."""
 
@@ -61,7 +62,7 @@ async def file_upload(
 
         try:
             write_log("INFO", storage, "UPLOAD", file.username, f"Found local upload source {file_path.name!r}")
-            progress: Progress = Progress(file.name, "Uploading File", max(0, int(total_size or 0)))
+            progress: Progress = progress_state or Progress(file.name, "Uploading File", max(0, int(total_size or 0)))
 
             async with aclosing(upload_growing_file(
                     file,

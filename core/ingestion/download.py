@@ -11,6 +11,7 @@ import re
 from traceback import format_exc
 from typing import cast
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from urllib.parse import parse_qs, unquote, urlparse, ParseResult
 from uuid import uuid4
 
@@ -32,7 +33,7 @@ from core.ingestion.sources import (
     stream_response
 )
 from core.utils.env import GOOGLE_API_KEY
-from core.transfers.progress import Progress, upload_growing_file
+from core.transfers.progress import Progress
 from core.ingestion.queue import (
     IngestionUploadTicket,
     cancel_ingestion_upload,
@@ -354,18 +355,26 @@ async def download_unprocessed_link(
             progress.download_active = True
             progress.download_total = total_size
 
-            async for progress_value in upload_growing_file(
-                file,
-                output,
-                storage,
-                progress,
-                download_task,
-                total_size,
-                track_download=True,
-                download_total=total_size,
-                download_from_path=True,
-            ):
-                yield progress_value
+            # Direct HTTP and Google Drive downloads use the same file-level
+            # upload entry point as browser, local, folder and YouTube imports.
+            # file_upload delegates chunk reads/sends to upload_growing_file, which
+            # submits every ready part to Discord's single process-wide scheduler.
+            from core.transfer import file_upload
+
+            async with aclosing(file_upload(
+                    file,
+                    output,
+                    upload_task=download_task,
+                    intermediate=True,
+                    track_download=True,
+                    download_total=total_size,
+                    queue_slot_held=True,
+                    total_size=total_size,
+                    download_from_path=True,
+                    progress_state=progress,
+            )) as upload_stream:
+                async for progress_value in upload_stream:
+                    yield progress_value
 
         if output is None:
             raise RuntimeError("Source download completed without an output path")
