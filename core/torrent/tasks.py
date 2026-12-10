@@ -357,9 +357,10 @@ async def download_torrent_tasks(
                     params = libtorrent.parse_magnet_uri(link)
                     params.ti = info
                     params.save_path = str(resolved_root)
-                    # Start with every file disabled, then explicitly enable
-                    # the admitted file below and await its priority alert.
-                    params.file_priorities = [0] * int(torrent_files.num_files())
+                    # Apply the admitted file's priorities atomically as the
+                    # handle is added; libtorrent exposes the resulting priorities
+                    # synchronously through get_file_priorities().
+                    params.file_priorities = priorities
                     params.storage_mode = libtorrent.storage_mode_t.storage_mode_sparse
                     flags = libtorrent.torrent_flags
                     params.flags = (
@@ -371,13 +372,17 @@ async def download_torrent_tasks(
                             params.flags &= ~flag
 
                     handle = native_session.add_torrent(params)
-                    # add_torrent() may already queue the initial file_prio_alert
-                    # for params.file_priorities. Do not discard it before waiting.
-                    handle.prioritize_files(priorities)
-                    await wait_alert(
-                        native_session, "file_prio_alert", {"file_error_alert"}, timeout=30,
-                    )
                     actual_priorities = list(map(int, handle.get_file_priorities()))
+                    if actual_priorities != priorities:
+                        # If the binding did not apply add_torrent_params
+                        # priorities immediately, request the change explicitly
+                        # and wait for libtorrent's asynchronous acknowledgement.
+                        native_session.pop_alerts()
+                        handle.prioritize_files(priorities)
+                        await wait_alert(
+                            native_session, "file_prio_alert", {"file_error_alert"}, timeout=30,
+                        )
+                        actual_priorities = list(map(int, handle.get_file_priorities()))
                     if actual_priorities != priorities:
                         raise RuntimeError("libtorrent did not apply the admitted file priority")
 
