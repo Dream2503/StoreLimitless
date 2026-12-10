@@ -17,8 +17,8 @@ READ_BLOCK_SIZE = 256 * 1024
 DEFAULT_PAYLOAD_BUDGET = 128 * MIB
 
 
-class ByteBudget:
-    """Shared reservation budget for transfers on the application's event loop."""
+class MemoryByteBudget:
+    """In-memory payload budget; it does not reserve staging disk."""
 
     def __init__(self, capacity: int):
         if capacity <= 0:
@@ -83,7 +83,7 @@ async def upload_binary_stream(
     chunk_size: int,
     send: Callable[[int, bytes], Awaitable[str]],
     acknowledge: Callable[[AcknowledgedPart], Awaitable[None]],
-    budget: ByteBudget,
+    budget: MemoryByteBudget,
     expected_size: int | None = None,
     block_size: int = READ_BLOCK_SIZE,
     pause_check: Callable[[], Awaitable[bool]] | None = None,

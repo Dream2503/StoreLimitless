@@ -1097,5 +1097,49 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             release_second.set()
             await asyncio.gather(second_worker, return_exceptions=True)
 
+    async def test_legacy_ingestion_api_registers_a_canonical_manager_task(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "legacy-adapter.bin", "alice", size=32 * queue._MIB,
+        )
+        task = queue.upload_manager.get_file_task(ticket.ticket_id)
+        self.assertTrue(ticket.manager_task)
+        self.assertIsNotNone(task)
+        self.assertEqual(task.source_type, "staging")
+        self.assertEqual(task.username, "alice")
+        async with queue.ingestion_upload_slot(ticket):
+            queue.upload_manager.transition_task(
+                task.task_id, FileTaskStatus.DOWNLOADING, message="Writing",
+            )
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
+        self.assertNotIn(task.task_id, queue._active_leases)
+
+    async def test_nested_legacy_ingestion_api_inherits_one_manager_lease(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "outer.bin", "alice", size=32 * queue._MIB,
+        )
+        async with queue.ingestion_upload_slot(ticket):
+            nested = await queue.enqueue_ingestion_upload(
+                "nested.bin", "alice", size=16 * queue._MIB,
+            )
+            self.assertTrue(nested.inherited)
+            self.assertEqual(nested.ticket_id, ticket.ticket_id)
+            async with queue.ingestion_upload_slot(nested):
+                pass
+            self.assertEqual(len(queue.upload_manager._file_tasks), 1)
+        self.assertEqual(
+            queue.upload_manager.get_file_task(ticket.ticket_id).status,
+            FileTaskStatus.COMPLETED,
+        )
+
+    async def test_legacy_ingestion_cancellation_updates_manager_task(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "cancel-adapter.bin", "alice", size=32 * queue._MIB,
+        )
+        await queue.cancel_ingestion_upload(ticket)
+        task = queue.upload_manager.get_file_task(ticket.ticket_id)
+        self.assertEqual(task.status, FileTaskStatus.CANCELLED)
+        self.assertNotIn(ticket.ticket_id, queue._waiting)
+        self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
 if __name__ == "__main__":
     unittest.main()

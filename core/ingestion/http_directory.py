@@ -452,10 +452,9 @@ async def download_http_directory(
             )
 
     try:
-        # Each file owns an independent disk lease. The global scheduler admits
-        # every file that fits the currently usable staging budget and keeps the
-        # remaining members queued. As uploads finish and leases are released,
-        # the next fitting files enter the rolling byte-budgeted window.
+        # Every child is a separate Upload Manager file task. The manager owns
+        # size-aware global admission and queue positions across all sources; this
+        # worker only coordinates source progress and parent-job presentation.
         for work in work_items:
             workers.append(start_group_member(group_id, work[3], lambda work=work: download_worker(work)))
 

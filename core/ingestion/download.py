@@ -62,6 +62,26 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
 
         return
 
+    # A direct YouTube invocation still enters the same global scheduler. The
+    # source routes that already own a file-task lease pass queue_slot_held=True.
+    if not queue_slot_held:
+        ticket = await enqueue_ingestion_upload(
+            file.name, file.username, size=None, shared_unknown=True,
+        )
+        try:
+            async with ingestion_upload_slot(ticket):
+                async for progress_value in download_processed_link(
+                    file, link, selected_torrent_files,
+                    playlist_metrics=playlist_metrics,
+                    queue_slot_held=True,
+                    staging_directory=ticket.root,
+                ):
+                    yield progress_value
+        finally:
+            if not ticket.claimed:
+                await cancel_ingestion_upload(ticket)
+        return
+
     # Android's Chaquopy runtime is not a desktop Linux environment: it has
     # no apt-get, and the APK does not bundle the FFmpeg/FFprobe CLI tools.
     # The Android downloader therefore selects a single muxed YouTube format.

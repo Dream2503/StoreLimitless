@@ -1,8 +1,11 @@
-"""Machine-wide disk admission for all accounts sharing this backend.
+"""The single staging-disk admission authority for every ingestion source.
 
-The process-local registry orders pending jobs for this single backend process. A short admission lock serializes
-capacity decisions, not transfers. Active leases reserve their future disk
-growth until producers and staging cleanup have finished.
+UploadManager owns file-task and parent-job lifecycle. Its private admission
+scheduler owns the only staging-disk queue, capacity policy, and active leases.
+Legacy ingestion functions below are compatibility adapters that create and
+enter canonical Upload Manager file tasks; they do not maintain another queue.
+A short admission lock serializes capacity decisions, not transfers. Active
+leases reserve future disk growth until producers and staging cleanup finish.
 """
 from __future__ import annotations
 
@@ -150,6 +153,8 @@ _staging_loop: ContextVar[object | None] = ContextVar("disk_staging_loop", defau
 
 @dataclass(slots=True)
 class IngestionUploadTicket:
+    """Compatibility handle for a canonical Upload Manager file task."""
+
     ticket_id: str
     label: str = "upload"
     username: str = ""
@@ -162,6 +167,7 @@ class IngestionUploadTicket:
     ready: Future | None = None
     queued_at: float = field(default_factory=time)
     shared_unknown: bool = False
+    manager_task: bool = False
 
 
 def staging_root(fallback: Path) -> Path:
@@ -569,7 +575,7 @@ async def _heartbeat(ticket: IngestionUploadTicket, owner: Task, lease: DiskLeas
             owner.cancel()
 
 
-async def enqueue_ingestion_upload(label: str = "upload", username: str = "",
+async def _enqueue_ingestion_ticket(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
                                    root: Path | None = None,
                                    shared_unknown: bool = False,
@@ -617,7 +623,7 @@ async def _release(ticket: IngestionUploadTicket) -> None:
     _wakeup.set()
 
 
-async def cancel_ingestion_upload(ticket: IngestionUploadTicket) -> None:
+async def _cancel_ingestion_ticket(ticket: IngestionUploadTicket) -> None:
     if not ticket.inherited and not ticket.closed:
         # A job can be granted before its coroutine first runs. Its done
         # callback may release that unused grant, but never an entered lease.
@@ -626,7 +632,7 @@ async def cancel_ingestion_upload(ticket: IngestionUploadTicket) -> None:
 
 
 @asynccontextmanager
-async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[None]:
+async def _ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[None]:
     if ticket.inherited:
         yield
         return
@@ -671,8 +677,57 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
             # task cannot consume space still occupied by an undeleted artifact.
             raise RuntimeError("Staging cleanup failed; disk reservation retained") from cleanup_error
 
+
+async def enqueue_ingestion_upload(label: str = "upload", username: str = "", *,
+                                   size: int | None = None, ticket_id: str | None = None,
+                                   root: Path | None = None, shared_unknown: bool = False,
+                                   independent: bool = False) -> IngestionUploadTicket:
+    """Compatibility adapter that registers every standalone transfer as a manager file task."""
+    inherited = _held.get()
+    if inherited is not None and not independent:
+        return IngestionUploadTicket(inherited.ticket_id, claimed=True, inherited=True)
+    task_id = ticket_id or uuid4().hex
+    task = await upload_manager.register_file_task(
+        task_id=task_id, username=username, source_type="staging",
+        original_filename=str(label)[:500], estimated_size=size,
+        peak_staging_requirement=size, root=root, shared_unknown=shared_unknown,
+    )
+    ticket = upload_manager._task_tickets.get(task.task_id)
+    if ticket is None:
+        raise RuntimeError("Upload Manager did not create a disk ticket for the staging task")
+    ticket.manager_task = True
+    return ticket
+
+
+async def cancel_ingestion_upload(ticket: IngestionUploadTicket) -> None:
+    """Compatibility adapter; cancellation always updates the canonical file task."""
+    if ticket.inherited or ticket.closed:
+        return
+    if ticket.manager_task:
+        await upload_manager.cancel_file_task(ticket.ticket_id, message="Transfer cancelled")
+    else:
+        await _cancel_ingestion_ticket(ticket)
+
+
+@asynccontextmanager
+async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[None]:
+    """Compatibility adapter over the single Upload Manager admission context."""
+    if ticket.inherited:
+        yield
+        return
+    if ticket.manager_task:
+        async with upload_manager.admit_file_task(ticket.ticket_id) as task:
+            yield
+            if task.status not in TERMINAL_TASK_STATUSES:
+                upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED,
+                                               message="Completed")
+        return
+    async with _ingestion_upload_slot(ticket):
+        yield
+
+
 class UploadManager:
-    """Single process-wide authority for file tasks, parent jobs, and disk admission."""
+    """Single process-wide authority for file tasks, parent jobs, and staging-disk admission."""
 
     def __init__(self) -> None:
         # Transient orchestration records intentionally live only in this process.
@@ -686,7 +741,7 @@ class UploadManager:
     async def register_task(self, label: str = "upload", username: str = "", *,
                             size: int | None = None, task_id: str | None = None,
                             root: Path | None = None, shared_unknown: bool = False) -> IngestionUploadTicket:
-        """Legacy ticket registration retained for source adapters during migration."""
+        """Compatibility registration that returns a handle to a canonical file task."""
         return await enqueue_ingestion_upload(label, username, size=size,
                                               ticket_id=task_id, root=root,
                                               shared_unknown=shared_unknown)
@@ -779,7 +834,7 @@ class UploadManager:
         if peak is None and not unknown_size:
             peak = estimated
         peak = None if peak is None else max(0, int(peak))
-        ticket = await enqueue_ingestion_upload(
+        ticket = await _enqueue_ingestion_ticket(
             task.original_filename or "upload", task.username, size=peak,
             ticket_id=task_id, root=root, shared_unknown=shared_unknown, independent=True,
         )
@@ -836,7 +891,7 @@ class UploadManager:
             raise RuntimeError("Only a waiting file task can have its reservation resized")
         if ticket.heartbeat is not None:
             raise RuntimeError("Cannot resize a file task after its writer has entered")
-        await cancel_ingestion_upload(ticket)
+        await _cancel_ingestion_ticket(ticket)
         self._task_tickets.pop(task_id, None)
         task.current_reserved_bytes = 0
         return await self.enqueue_file_task(
@@ -883,11 +938,11 @@ class UploadManager:
         if lease is not None:
             lease.stop.set()
             if ticket is not None and ticket.heartbeat is None:
-                await cancel_ingestion_upload(ticket)
+                await _cancel_ingestion_ticket(ticket)
                 self._task_tickets.pop(task_id, None)
                 lease = None
         elif ticket is not None:
-            await cancel_ingestion_upload(ticket)
+            await _cancel_ingestion_ticket(ticket)
             self._task_tickets.pop(task_id, None)
         task.transition(FileTaskStatus.FAILED, error=error,
                         error_type=error_type, message=message)
@@ -912,11 +967,11 @@ class UploadManager:
             lease.stop.set()
             if ticket is not None and ticket.heartbeat is None:
                 # Capacity was granted but no admission context has entered.
-                await cancel_ingestion_upload(ticket)
+                await _cancel_ingestion_ticket(ticket)
                 self._task_tickets.pop(task_id, None)
                 lease = None
         elif ticket is not None:
-            await cancel_ingestion_upload(ticket)
+            await _cancel_ingestion_ticket(ticket)
             self._task_tickets.pop(task_id, None)
 
         task.transition(FileTaskStatus.CANCELLED, message=message)
@@ -987,7 +1042,7 @@ class UploadManager:
         if owner is not None:
             self._task_owners[task_id] = owner
         try:
-            async with ingestion_upload_slot(ticket):
+            async with _ingestion_upload_slot(ticket):
                 task.current_reserved_bytes = disk_lease_budget()
                 if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
                     task.transition(FileTaskStatus.ADMITTED, message="Admitted")
@@ -1052,11 +1107,11 @@ class UploadManager:
         return ingestion_upload_slot(ticket)
 
     async def cancel(self, ticket: IngestionUploadTicket) -> None:
-        await cancel_ingestion_upload(ticket)
+        await _cancel_ingestion_ticket(ticket)
 
     async def release(self, ticket: IngestionUploadTicket) -> None:
         """Release an unentered grant or waiting task; entered leases release on context exit."""
-        await cancel_ingestion_upload(ticket)
+        await _cancel_ingestion_ticket(ticket)
 
     async def queue_positions(self) -> dict[str, int]:
         return await queue_positions()

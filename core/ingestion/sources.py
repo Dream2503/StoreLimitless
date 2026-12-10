@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import CancelledError, Queue, Task, create_task, gather, sleep, to_thread
+from asyncio import CancelledError, Task, create_task, gather, sleep, to_thread
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field

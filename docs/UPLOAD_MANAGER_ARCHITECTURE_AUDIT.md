@@ -291,3 +291,20 @@ The Phase 7 baseline audit above was source-based and did not claim runtime perf
 - Fairness uses per-account active lease limits, size-aware fitting admission, bounded bypass, and queue-head aging. The per-account limit prevents a single large batch from consuming all active staging slots.
 - The task/parent registry, queue ranks, reservations, and progress are process-local and are discarded on backend restart. PostgreSQL file metadata and Discord storage references remain durable and are not modified by scheduler reset. A graceful shutdown drains active work before releasing the filesystem lock; an unclean shutdown may leave staging artifacts that require startup cleanup.
 
+## Phase 9: single admission authority audit
+
+The repository has one staging-disk admission scheduler in core/ingestion/queue.py. UploadManager owns canonical file-task and parent-job state; its private scheduler owns the only waiting queue, disk-capacity sampling, size-aware admission, per-user active lease limit, queue ranks, incremental reservation growth, and lease release.
+
+All source families were checked against their task-entry paths:
+
+- Browser uploads and browser batches register direct file tasks in backend/server/routers/uploads.py and upload_batches.py.
+- Direct HTTP and HTTP directory children use the manager; directory entries are registered and admitted individually through group_file_slot.
+- Torrent files are registered as individual children and admitted through group_file_slot; torrent session/handle locks remain source lifecycle controls, not disk admission.
+- Google Drive files/folders and YouTube files/playlists use manager file tasks or grouped child tasks. Native yt-dlp/FFmpeg writes are guarded by the active manager lease and incremental growth hooks.
+- Generic local staging uploads, direct downloader entrypoints, clipboard uploads, and directory chunk writers previously used the low-level ticket API. That API is now a compatibility adapter over UploadManager.register_file_task and UploadManager.admit_file_task; it creates no independent scheduler or queue.
+
+guard_disk_space, guard_reserved_space, require_staging_size, grow_staging_reservation, and max_staging_file_size are enforcement/estimation helpers used under the active manager lease. They do not grant admission. core/ingestion/streaming.py has a bounded in-memory chunk budget, not a disk reservation system. Group worker tasks, HTTP listing probe semaphores, Discord chunk transfer slots, and torrent session locks bound non-disk resources and are intentionally retained.
+
+HTTP directory and torrent workers do not implement source-specific rolling disk windows. They submit every file as an individual task; the central scheduler decides which tasks fit. No source maintains its own queue-position calculation: displayed positions are derived from the manager's live waiting queue.
+
+Concurrency invariant: a file task must obtain its manager lease before any staging write; every guarded or native writer must remain within that lease, and the lease is not reusable until the producer has drained and its task staging root has been cleaned. Source-level semaphores may limit network or metadata concurrency, but may not reserve staging disk.
