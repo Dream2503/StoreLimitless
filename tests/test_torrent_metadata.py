@@ -37,6 +37,31 @@ class TorrentMetadataFactoryTests(unittest.TestCase):
                 module_names.add(node.target.id)
         self.assertIn("_metadata_discovery", module_names)
 
+    def test_torrent_directory_helper_remains_available_to_ingestion_modules(self):
+        """Catch missing shared helpers before runtime imports fail at API startup."""
+        root = Path(__file__).resolve().parents[1]
+        sources = ast.parse((root / "core" / "ingestion" / "sources.py").read_text(encoding="utf-8"))
+        definitions = {
+            node.name for node in sources.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self.assertIn("ensure_torrent_directory", definitions)
+
+        for relative_path in (
+            "core/ingestion/http_directory.py",
+            "core/ingestion/http_directory_listing.py",
+            "core/ingestion/youtube_playlist.py",
+        ):
+            with self.subTest(module=relative_path):
+                module = ast.parse((root / relative_path).read_text(encoding="utf-8"))
+                imports_helper = any(
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == "core.ingestion.sources"
+                    and any(alias.name == "ensure_torrent_directory" for alias in node.names)
+                    for node in module.body
+                )
+                self.assertTrue(imports_helper, f"{relative_path} must import ensure_torrent_directory")
+
 
 class TorrentMetadataParameterTests(unittest.TestCase):
     def test_metadata_discovery_is_paused_and_payload_disabled(self):

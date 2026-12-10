@@ -4,7 +4,7 @@ import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getToken} from "../utils.js";
 import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
-import {num, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
+import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Small building blocks                                                     */
