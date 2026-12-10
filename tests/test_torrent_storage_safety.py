@@ -191,14 +191,13 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                         break
                     time.sleep(0.01)
                 self.assertTrue(flushed)
-                handle_id = int(handle.id())
                 session.remove_torrent(handle)
                 deadline = time.monotonic() + 15
-                while (any(int(candidate.id()) == handle_id for candidate in session.get_torrents())
+                while (any(candidate == handle for candidate in session.get_torrents())
                        and time.monotonic() < deadline):
                     time.sleep(0.01)
                 self.assertFalse(
-                    any(int(candidate.id()) == handle_id for candidate in session.get_torrents()),
+                    any(candidate == handle for candidate in session.get_torrents()),
                     "Completed native handle was not detached",
                 )
                 completed_path = stage_root / str(files.file_path(selected_index))
@@ -346,7 +345,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertTrue(deleted, "Cancelled native storage was not deleted")
                 self.assertFalse(
-                    any(int(candidate.id()) == int(handle.id()) for candidate in session.get_torrents()),
+                    any(candidate == handle for candidate in session.get_torrents()),
                     "Cancelled native handle remained in the session",
                 )
                 handle = None
