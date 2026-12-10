@@ -624,7 +624,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(lease.budget, 2 * queue._MIB)
             # The yt-dlp progress hook reserves room for a coexisting merged output.
             await queue.run_staging_thread(queue.guard_media_progress)
-            self.assertGreaterEqual(lease.budget, 18 * queue._MIB)
+            self.assertGreaterEqual(lease.budget, 20 * queue._MIB)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue._active_leases)
 
@@ -1052,6 +1052,50 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waiting.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(failed.task_id, queue._active_leases)
         self.assertNotIn(waiting.task_id, queue._active_leases)
+
+
+    async def test_guarded_writer_waits_for_incremental_capacity_before_writing(self):
+        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
+        first = await queue.upload_manager.register_task(
+            "guarded-growth", "alice", size=0,
+        )
+        second = await queue.upload_manager.register_task(
+            "growth-capacity-holder", "bob", size=480 * queue._MIB,
+        )
+        second_entered = asyncio.Event()
+        release_second = asyncio.Event()
+
+        async def hold_capacity():
+            async with queue.upload_manager.admit(second):
+                second_entered.set()
+                await release_second.wait()
+
+        second_worker = asyncio.create_task(hold_capacity())
+        root = first.root
+        output_path = root / "payload.bin"
+        writer_started = threading.Event()
+
+        def write_payload():
+            root.mkdir(parents=True, exist_ok=True)
+            with output_path.open("wb", buffering=0) as output:
+                writer_started.set()
+                queue.guarded_write(output, b"x" * (20 * queue._MIB))
+
+        try:
+            await asyncio.wait_for(second_entered.wait(), timeout=2)
+            async with queue.upload_manager.admit(first):
+                writer = asyncio.create_task(queue.run_staging_thread(write_payload))
+                self.assertTrue(await asyncio.to_thread(writer_started.wait, 2))
+                await asyncio.sleep(0.05)
+                self.assertFalse(writer.done())
+                self.assertEqual(output_path.stat().st_size, 0)
+                release_second.set()
+                await asyncio.wait_for(writer, timeout=3)
+                self.assertEqual(output_path.stat().st_size, 20 * queue._MIB)
+                self.assertGreaterEqual(queue.upload_manager.current_reservation(), 20 * queue._MIB)
+        finally:
+            release_second.set()
+            await asyncio.gather(second_worker, return_exceptions=True)
 
 if __name__ == "__main__":
     unittest.main()
