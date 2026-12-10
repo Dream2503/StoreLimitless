@@ -164,10 +164,10 @@ class TorrentPieceReader:
                     self.handle.read_piece(piece)
                 except Exception as error:
                     self._pending_reads.pop(piece, None)
-                    future.set_exception(
-                        RuntimeError(f"Could not request verified torrent piece {piece}")
-                    )
-                    raise RuntimeError(f"Could not request verified torrent piece {piece}") from error
+                    failure = RuntimeError(f"Could not request verified torrent piece {piece}")
+                    future.set_exception(failure)
+                    future.exception()
+                    raise failure from error
 
         deadline = monotonic() + self.timeout
         while not future.done() and monotonic() < deadline:

@@ -192,6 +192,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(storage.started.wait(), 1)
         self.assertFalse(uploader.layout.all_pieces_ready(handle))
         self.assertEqual(storage.payloads[0], bytes(range(4)))
+        handle.ready.update({1, 2})
         storage.release.set()
         self.assertTrue(await _drain(uploader))
         await uploader.close()

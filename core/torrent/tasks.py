@@ -79,18 +79,21 @@ async def download_torrent_tasks(
         progress.download_transfer = sum(int(item.get("download_transfer") or 0) for item in items)
         progress.total = sum(int(item.get("size") or 0) for item in items)
         progress.download_total = progress.total
-        progress.download_active = any(item.get("status") == "downloading" for item in items)
+        progress.download_active = any(
+            bool(item.get("download_active", item.get("status") == "downloading"))
+            for item in items
+        )
         for item in items:
             index = int(item["file_index"])
             download_tracker, upload_tracker = trackers[index]
             size = int(item.get("size") or 0)
             down, down_eta = download_tracker.sample(
                 int(item.get("download_transfer") or 0), size,
-                active=item.get("status") == "downloading",
+                active=bool(item.get("download_active", item.get("status") == "downloading")),
             )
             up, up_eta = upload_tracker.sample(
                 int(item.get("upload_transfer") or 0), size,
-                active=item.get("status") == "uploading",
+                active=bool(item.get("upload_active", item.get("status") == "uploading")),
             )
             item["download_speed"], item["download_eta"] = down, down_eta
             item["upload_speed"], item["upload_eta"] = up, up_eta
@@ -351,6 +354,7 @@ async def download_torrent_tasks(
                             item["upload_transfer"] = uploaded_bytes
                             item["transfer"] = uploaded_bytes
                             item["upload_total"] = size
+                            item["upload_active"] = uploaded_bytes < size
                             item["status"] = "uploading"
                             item["message"] = "Uploading verified torrent parts to Discord"
                             sync_group_file_task(item)
@@ -378,6 +382,8 @@ async def download_torrent_tasks(
                                 item["download_transfer"] = downloaded
                                 item["download_total"] = size
                                 item["download_complete"] = pieces_complete
+                                item["download_active"] = not pieces_complete
+                                item["upload_active"] = not progressive.complete
                                 item["status"] = (
                                     "uploading" if progressive.submitted else "downloading"
                                 )
@@ -582,6 +588,8 @@ async def download_torrent_tasks(
                 "download_total": size,
                 "download_transfer": size if already_uploaded else 0,
                 "download_complete": already_uploaded,
+                "download_active": False,
+                "upload_active": False,
                 "upload_total": size,
                 "upload_transfer": size if already_uploaded else 0,
                 "download_speed": 0.0,
