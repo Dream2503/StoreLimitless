@@ -33,6 +33,10 @@ class _Session:
         return alerts
 
 
+class cache_flushed_alert:
+    pass
+
+
 class _Handle:
     def __init__(self, session, torrent_bytes, piece_length, ready=()):
         self.session = session
@@ -40,6 +44,9 @@ class _Handle:
         self.piece_length = piece_length
         self.ready = set(ready)
         self.reads = []
+
+    def flush_cache(self):
+        self.session.alerts.append(cache_flushed_alert())
 
     def have_piece(self, piece):
         return piece in self.ready
