@@ -127,6 +127,11 @@ async def download_torrent_tasks(
             await sleep(.05)
         raise TimeoutError("Native torrent storage operation timed out: " + success)
 
+    def handle_is_in_session(session, handle) -> bool:
+        """Check membership through the session API exposed by libtorrent 2.1.x."""
+        handle_id = int(handle.id())
+        return any(int(candidate.id()) == handle_id for candidate in session.get_torrents())
+
     async def remove_handle(session, handle, *, delete_files: bool) -> None:
         """Close native file handles before a task root can be read or removed."""
         if handle is None:
@@ -153,8 +158,11 @@ async def download_torrent_tasks(
                     session.remove_torrent(handle)
                 except Exception:
                     pass
-                while handle.in_session():
+                deadline = monotonic() + 30
+                while handle_is_in_session(session, handle) and monotonic() < deadline:
                     await sleep(.05)
+                if handle_is_in_session(session, handle):
+                    raise TimeoutError("Native torrent handle remained in session after cancellation")
                 return
             # The task reservation stays held until libtorrent confirms that
             # deletion has finished (or failed) and no native handle owns the root.
@@ -179,12 +187,15 @@ async def download_torrent_tasks(
                 "Waiting for native torrent handle shutdown: "
                 + sanitize_sensitive_urls(str(error))[:160],
             )
-        while handle.in_session():
+        deadline = monotonic() + 30
+        while handle_is_in_session(session, handle) and monotonic() < deadline:
             try:
                 session.remove_torrent(handle)
             except Exception:
                 pass
             await sleep(.02)
+        if handle_is_in_session(session, handle):
+            raise TimeoutError("Native torrent handle remained in session after removal")
 
     async def shield_cleanup(awaitable) -> None:
         cleanup_task = create_task(awaitable)
