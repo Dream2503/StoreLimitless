@@ -750,14 +750,6 @@ class UploadManager:
         # reserved until its context drains writers and removes staging files.
         self._task_owners: dict[str, Task] = {}
 
-    async def register_task(self, label: str = "upload", username: str = "", *,
-                            size: int | None = None, task_id: str | None = None,
-                            root: Path | None = None, shared_unknown: bool = False) -> IngestionUploadTicket:
-        """Compatibility registration that returns a handle to a canonical file task."""
-        return await enqueue_ingestion_upload(label, username, size=size,
-                                              ticket_id=task_id, root=root,
-                                              shared_unknown=shared_unknown)
-
     def register_parent_job(self, job_id: str, *, user_id: str = "", username: str = "",
                             source_type: str = "unknown", name: str = "",
                             destination_directory: str = "",
@@ -1114,16 +1106,6 @@ class UploadManager:
             "parent_jobs": parents,
             "captured_at": datetime.now(timezone.utc).isoformat(),
         }
-
-    def admit(self, ticket: IngestionUploadTicket) -> AbstractAsyncContextManager[None]:
-        return ingestion_upload_slot(ticket)
-
-    async def cancel(self, ticket: IngestionUploadTicket) -> None:
-        await _cancel_ingestion_ticket(ticket)
-
-    async def release(self, ticket: IngestionUploadTicket) -> None:
-        """Release an unentered grant or waiting task; entered leases release on context exit."""
-        await _cancel_ingestion_ticket(ticket)
 
     async def queue_positions(self) -> dict[str, int]:
         return await _queue_positions()
