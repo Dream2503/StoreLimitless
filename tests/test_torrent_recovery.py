@@ -1,6 +1,7 @@
 import unittest
+from types import SimpleNamespace
 
-from backend.database.models.file import File
+
 from core.torrent.recovery import is_completed_torrent_file
 
 
@@ -16,7 +17,7 @@ class CompletedTorrentFileTests(unittest.TestCase):
             "username": "tester",
         }
         values.update(overrides)
-        return File(**values)
+        return SimpleNamespace(**values)
 
     def matches(self, existing, **overrides):
         expected = {

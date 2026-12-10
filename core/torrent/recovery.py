@@ -1,6 +1,11 @@
 """Helpers for deciding whether a torrent member is already durably stored."""
 
-from backend.database.models.file import File
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from backend.database.models.file import File
 
 
 def is_completed_torrent_file(
