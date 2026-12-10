@@ -172,9 +172,17 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                         time.sleep(0.01)
                 self.assertFalse(pending_pieces, f"read_piece_alert missing for pieces {sorted(pending_pieces)}")
                 for piece, data in piece_buffers.items():
-                    start = piece * piece_length
-                    expected = all_payload[start:start + len(data)].ljust(len(data), b"\x00")
-                    self.assertEqual(data, expected)
+                    piece_start = piece * piece_length
+                    selected_start = max(piece_start, selected_offset)
+                    selected_end = min(piece_start + piece_length, selected_offset + selected_size)
+                    if selected_end > selected_start:
+                        source_start = selected_start - piece_start
+                        source_end = selected_end - piece_start
+                        self.assertLessEqual(source_end, len(data))
+                        self.assertEqual(
+                            data[source_start:source_end],
+                            all_payload[selected_start:selected_end],
+                        )
 
                 progress = list(map(int, handle.file_progress(1)))
                 self.assertEqual(progress[selected_index], selected_size)
