@@ -319,16 +319,24 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 handle.prioritize_files(priorities)
                 deadline = time.monotonic() + 15
                 saw_priority = False
+                observed_alerts = []
                 while time.monotonic() < deadline:
                     for alert in session.pop_alerts():
-                        if type(alert).__name__ == "file_prio_alert":
+                        alert_name = type(alert).__name__
+                        observed_alerts.append(alert_name)
+                        if alert_name == "file_prio_alert":
                             saw_priority = True
-                        elif type(alert).__name__ == "file_error_alert":
+                        elif alert_name == "file_error_alert":
                             self.fail(f"Isolated session priority failed: {alert}")
-                    if saw_priority and list(map(int, handle.get_file_priorities())) == priorities:
+                    actual_priorities = list(map(int, handle.get_file_priorities()))
+                    if saw_priority and actual_priorities == priorities:
                         return session, handle, priorities
                     time.sleep(0.01)
-                self.fail("Isolated session did not acknowledge selected file priorities")
+                self.fail(
+                    "Isolated session did not acknowledge selected file priorities: "
+                    f"saw_alert={saw_priority}, actual={actual_priorities}, expected={priorities}, "
+                    f"alerts={observed_alerts[-12:]}"
+                )
 
             session_a = handle_a = session_b = handle_b = None
             try:
