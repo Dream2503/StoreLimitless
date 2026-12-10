@@ -1,0 +1,300 @@
+"""Piece-aware torrent part planning and progressive upload primitives.
+
+A part is eligible only after every libtorrent piece intersecting its absolute
+torrent byte range is complete and hash-verified. Payload bytes are obtained
+through read_piece_alert, not by reading a file that libtorrent may still be
+writing. Native staging is retained until the handle is closed and every part
+has been acknowledged; no unsafe per-piece truncation is attempted.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
+from time import monotonic
+from typing import Callable
+
+
+@dataclass(frozen=True, slots=True)
+class TorrentPart:
+    """One immutable file-relative upload range and its absolute torrent pieces."""
+
+    index: int
+    offset: int
+    length: int
+    pieces: tuple[int, ...]
+
+
+class TorrentPieceLayout:
+    """Map file-relative Discord parts to the absolute libtorrent piece indexes."""
+
+    def __init__(self, file_offset: int, file_size: int, piece_length: int, chunk_size: int):
+        self.file_offset = int(file_offset)
+        self.file_size = int(file_size)
+        self.piece_length = int(piece_length)
+        self.chunk_size = int(chunk_size)
+        if self.file_offset < 0 or self.file_size < 0:
+            raise ValueError("Torrent file offset and size must be non-negative")
+        if self.piece_length <= 0 or self.chunk_size <= 0:
+            raise ValueError("Torrent piece length and upload chunk size must be positive")
+
+        parts = []
+        for index, offset in enumerate(range(0, self.file_size, self.chunk_size)):
+            length = min(self.chunk_size, self.file_size - offset)
+            absolute_start = self.file_offset + offset
+            absolute_end = absolute_start + length
+            first_piece = absolute_start // self.piece_length
+            last_piece = (absolute_end - 1) // self.piece_length
+            parts.append(TorrentPart(
+                index=index,
+                offset=offset,
+                length=length,
+                pieces=tuple(range(first_piece, last_piece + 1)),
+            ))
+        self.parts = tuple(parts)
+        if sum(part.length for part in self.parts) != self.file_size:
+            raise RuntimeError("Torrent part layout does not cover the selected file exactly")
+
+        if self.file_size:
+            first_piece = self.file_offset // self.piece_length
+            last_piece = (self.file_offset + self.file_size - 1) // self.piece_length
+            self.file_pieces = tuple(range(first_piece, last_piece + 1))
+        else:
+            self.file_pieces = ()
+
+    def part_ready(self, handle, part: TorrentPart) -> bool:
+        """have_piece() is the readiness gate; file_progress is never sufficient."""
+        return all(bool(handle.have_piece(piece)) for piece in part.pieces)
+
+    def ready_parts(self, handle, submitted: set[int]) -> tuple[TorrentPart, ...]:
+        """Return each newly ready part once, in original file order."""
+        ready = []
+        for part in self.parts:
+            if part.index not in submitted and self.part_ready(handle, part):
+                ready.append(part)
+        return tuple(ready)
+
+    def all_pieces_ready(self, handle) -> bool:
+        return all(bool(handle.have_piece(piece)) for piece in self.file_pieces)
+
+
+class TorrentPieceReader:
+    """Read verified piece buffers from libtorrent without racing native writes."""
+
+    def __init__(self, handle, session, layout: TorrentPieceLayout, *, timeout: float = 45.0):
+        self.handle = handle
+        self.session = session
+        self.layout = layout
+        self.timeout = float(timeout)
+        self._lock = asyncio.Lock()
+        # Adjacent file chunks can share a boundary piece. Keep only two recent
+        # piece buffers so this optimization remains bounded independently of file size.
+        self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
+        self._pending_alerts: dict[int, object] = {}
+
+    async def _read_piece(self, piece: int) -> bytes:
+        if not self.handle.have_piece(piece):
+            raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
+        cached = self._piece_cache.get(piece)
+        if cached is not None:
+            self._piece_cache.move_to_end(piece)
+            return cached
+
+        try:
+            self.handle.read_piece(piece)
+        except Exception as error:
+            raise RuntimeError(f"Could not request verified torrent piece {piece}") from error
+
+        deadline = monotonic() + self.timeout
+        alert = self._pending_alerts.pop(piece, None)
+        while alert is None and monotonic() < deadline:
+            for candidate in self.session.pop_alerts():
+                name = type(candidate).__name__
+                if name == "read_piece_alert":
+                    candidate_piece = int(candidate.piece)
+                    if candidate_piece == piece:
+                        alert = candidate
+                    else:
+                        self._pending_alerts[candidate_piece] = candidate
+                elif name in {"file_error_alert", "hash_failed_alert"}:
+                    raise RuntimeError(
+                        "libtorrent reported a torrent storage or hash failure while reading a verified piece"
+                    )
+            if alert is None:
+                await asyncio.sleep(0.01)
+
+        if alert is None:
+            raise TimeoutError(f"Timed out reading verified torrent piece {piece}")
+        error = getattr(alert, "error", getattr(alert, "ec", None))
+        if error is not None and bool(error):
+            raise RuntimeError(f"libtorrent could not read verified torrent piece {piece}: {error}")
+        buffer = getattr(alert, "buffer", None)
+        size = int(getattr(alert, "size", 0) or 0)
+        if buffer is None or size <= 0:
+            raise RuntimeError(f"libtorrent returned an empty buffer for verified torrent piece {piece}")
+        try:
+            data = bytes(buffer)[:size]
+        except (TypeError, ValueError, BufferError) as error:
+            raise RuntimeError(f"libtorrent returned an invalid buffer for torrent piece {piece}") from error
+        if len(data) != size:
+            raise RuntimeError(
+                f"libtorrent returned a truncated torrent piece {piece}: expected={size}, got={len(data)}"
+            )
+        self._piece_cache[piece] = data
+        self._piece_cache.move_to_end(piece)
+        while len(self._piece_cache) > 2:
+            self._piece_cache.popitem(last=False)
+        return data
+
+    async def read_part(self, part: TorrentPart) -> bytes:
+        """Assemble exactly one file-relative part from its verified absolute pieces."""
+        if not self.layout.part_ready(self.handle, part):
+            raise RuntimeError(f"Torrent upload part {part.index + 1} was requested before all pieces were ready")
+        if part.length <= 0:
+            return b""
+
+        async with self._lock:
+            # Recheck under the read lock immediately before asking libtorrent for
+            # buffers. A progress counter or piece-finished alert is not a substitute.
+            if not self.layout.part_ready(self.handle, part):
+                raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
+            absolute_start = self.layout.file_offset + part.offset
+            absolute_end = absolute_start + part.length
+            payload = bytearray(part.length)
+            copied = 0
+            for piece in part.pieces:
+                piece_data = await self._read_piece(piece)
+                piece_start = piece * self.layout.piece_length
+                overlap_start = max(absolute_start, piece_start)
+                overlap_end = min(absolute_end, piece_start + len(piece_data))
+                if overlap_end <= overlap_start:
+                    raise RuntimeError(f"Verified torrent piece {piece} does not cover its expected byte range")
+                source_start = overlap_start - piece_start
+                destination_start = overlap_start - absolute_start
+                amount = overlap_end - overlap_start
+                if source_start < 0 or source_start + amount > len(piece_data):
+                    raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
+                payload[destination_start:destination_start + amount] = piece_data[source_start:source_start + amount]
+                copied += amount
+            if copied != part.length:
+                raise RuntimeError(
+                    f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
+                )
+            return bytes(payload)
+
+
+class ProgressiveTorrentUploader:
+    """Schedule newly-ready torrent parts on the shared Discord part scheduler."""
+
+    def __init__(
+        self,
+        *,
+        handle,
+        session,
+        layout: TorrentPieceLayout,
+        storage,
+        filename: str,
+        progress,
+        producer,
+        on_acknowledged: Callable[[int], None] | None = None,
+        retry_delay: float = 2.0,
+    ):
+        self.layout = layout
+        self.reader = TorrentPieceReader(handle, session, layout)
+        self.storage = storage
+        self.filename = filename
+        self.progress = progress
+        self.producer = producer
+        self.on_acknowledged = on_acknowledged
+        self.retry_delay = max(0.0, float(retry_delay))
+        self.submitted: set[int] = set()
+        self.references: dict[int, str] = {}
+        self.uploaded_bytes = 0
+        self._tasks: dict[int, asyncio.Task] = {}
+
+    @property
+    def complete(self) -> bool:
+        return (
+            len(self.references) == len(self.layout.parts)
+            and not self._tasks
+            and self.uploaded_bytes == self.layout.file_size
+        )
+
+    def submit_ready_parts(self) -> int:
+        """Submit newly safe parts without loading payload bytes while they wait."""
+        added = 0
+        for part in self.layout.ready_parts(self.reader.handle, self.submitted):
+            self.submitted.add(part.index)
+            self._tasks[part.index] = asyncio.create_task(self._upload_part(part))
+            added += 1
+        return added
+
+    async def _upload_part(self, part: TorrentPart) -> str:
+        part_number = part.index + 1
+        filename = f"{self.filename}.part{part_number:03d}"
+        while True:
+            try:
+                schedule = getattr(self.storage, "upload_part", None)
+                if callable(schedule):
+                    reference = await schedule(
+                        lambda: self.reader.read_part(part),
+                        filename,
+                        self.progress,
+                        producer=self.producer,
+                    )
+                else:
+                    payload = await self.reader.read_part(part)
+                    reference = await self.storage.upload(payload, filename, self.progress)
+                if not isinstance(reference, str) or not reference:
+                    raise RuntimeError(
+                        f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
+                    )
+                return reference
+            except OSError:
+                # Match the ordinary growing-file retry contract: the failed
+                # scheduler attempt has released its slot before this part retries.
+                await asyncio.sleep(self.retry_delay)
+
+    async def collect_completed(self) -> int:
+        """Collect successful acknowledgements once, regardless of completion order."""
+        completed = 0
+        for index, task in tuple(self._tasks.items()):
+            if not task.done():
+                continue
+            del self._tasks[index]
+            reference = task.result()
+            if index in self.references:
+                raise RuntimeError(f"Duplicate torrent upload acknowledgement for part {index + 1}")
+            part = self.layout.parts[index]
+            self.references[index] = reference
+            self.uploaded_bytes += part.length
+            completed += part.length
+            if self.on_acknowledged is not None:
+                self.on_acknowledged(self.uploaded_bytes)
+        return completed
+
+    def ordered_references(self) -> list[str]:
+        """Validate all acknowledgements and return references in file byte order."""
+        expected_parts = len(self.layout.parts)
+        expected_bytes = sum(part.length for part in self.layout.parts)
+        if self._tasks or len(self.references) != expected_parts:
+            raise RuntimeError(
+                f"Torrent upload acknowledged {len(self.references)}/{expected_parts} parts"
+            )
+        if self.uploaded_bytes != self.layout.file_size or expected_bytes != self.layout.file_size:
+            raise RuntimeError(
+                f"Torrent upload acknowledged {self.uploaded_bytes} bytes; expected {self.layout.file_size}"
+            )
+        if set(self.references) != set(range(expected_parts)):
+            raise RuntimeError("Torrent upload acknowledgements contain missing or unexpected part indexes")
+        return [self.references[index] for index in range(expected_parts)]
+
+    async def close(self) -> None:
+        """Cancel and drain every scheduled part before native storage can be removed."""
+        pending = tuple(self._tasks.values())
+        self._tasks.clear()
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)

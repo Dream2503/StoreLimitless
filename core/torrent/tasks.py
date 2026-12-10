@@ -31,6 +31,7 @@ from core.ingestion.groups import (
 )
 from core.ingestion.queue import guard_reserved_space, max_staging_file_size
 from core.torrent.performance import create_torrent_session
+from core.torrent.pieces import ProgressiveTorrentUploader, TorrentPieceLayout
 from core.torrent.recovery import is_completed_torrent_file
 from core.transfers.progress import Progress, TransferRateTracker
 from core.utils import get_file_mime_type, read_chunk, sanitize_sensitive_urls, write_log
@@ -344,31 +345,71 @@ async def download_torrent_tasks(
                                 pass
 
                         offset = int(torrent_files.file_offset(index))
-                        first_piece = offset // piece_length if size else 0
-                        last_piece = (offset + size - 1) // piece_length if size else -1
-                        while True:
-                            guard_reserved_space()
-                            status = handle.status()
-                            raise_torrent_error(status)
-                            received = handle.file_progress(1)
-                            downloaded = min(size, max(0, int(received[index])))
-                            item["download_transfer"] = downloaded
-                            item["download_total"] = size
-                            item["status"] = "downloading"
-                            item["message"] = "Downloading selected torrent file"
+                        layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
+
+                        def acknowledge_upload(uploaded_bytes: int) -> None:
+                            item["upload_transfer"] = uploaded_bytes
+                            item["transfer"] = uploaded_bytes
+                            item["upload_total"] = size
+                            item["status"] = "uploading"
+                            item["message"] = "Uploading verified torrent parts to Discord"
                             sync_group_file_task(item)
 
-                            pieces_complete = (
-                                size == 0
-                                or all(handle.have_piece(piece) for piece in range(first_piece, last_piece + 1))
-                            )
-                            if downloaded >= size and pieces_complete:
-                                break
-                            await sleep(.1)
+                        progressive = ProgressiveTorrentUploader(
+                            handle=handle,
+                            session=session,
+                            layout=layout,
+                            storage=storage,
+                            filename=model.name,
+                            progress=progress,
+                            producer=item,
+                            on_acknowledged=acknowledge_upload,
+                        )
+                        try:
+                            while True:
+                                guard_reserved_space()
+                                status = handle.status()
+                                raise_torrent_error(status)
+                                received = handle.file_progress(1)
+                                downloaded = min(size, max(0, int(received[index])))
+                                pieces_complete = layout.all_pieces_ready(handle)
+                                if pieces_complete:
+                                    downloaded = size
+                                item["download_transfer"] = downloaded
+                                item["download_total"] = size
+                                item["download_complete"] = pieces_complete
+                                item["status"] = (
+                                    "uploading" if progressive.submitted else "downloading"
+                                )
+                                item["message"] = (
+                                    "Uploading verified torrent parts to Discord"
+                                    if progressive.submitted
+                                    else "Downloading selected torrent file"
+                                )
+                                progressive.submit_ready_parts()
+                                await progressive.collect_completed()
+                                sync_group_file_task(item)
 
-                        # Flush verified bytes before exposing the file to the
-                        # uploader. Then disable this file and wait for libtorrent
-                        # to acknowledge the priority change before closing it.
+                                if pieces_complete and progressive.complete:
+                                    break
+                                await sleep(.05)
+
+                            # Every file byte is represented by a complete, hash-verified
+                            # piece and every Discord part has an acknowledgement.
+                            if not layout.all_pieces_ready(handle):
+                                raise RuntimeError("Torrent file ended before all required pieces were verified")
+                            references = progressive.ordered_references()
+                            if len(references) != len(layout.parts) or progressive.uploaded_bytes != size:
+                                raise RuntimeError("Torrent upload acknowledgements do not match the selected file")
+                        finally:
+                            # Stop/drain every read or upload worker before closing
+                            # the native handle or releasing the staging reservation.
+                            await shield_cleanup(progressive.close())
+
+                        # read_piece_alert serves bytes from verified libtorrent storage
+                        # while the handle remains active. The full staged file is flushed
+                        # only after progressive uploads finish; individual native ranges
+                        # are never unlinked or truncated while libtorrent owns the root.
                         await flush_handle(session, handle)
                         priorities[index] = 0
                         session.pop_alerts()
@@ -398,45 +439,7 @@ async def download_torrent_tasks(
                         f"expected={size}, actual={local_path.stat().st_size if local_path.exists() else -1}"
                     )
 
-                item.update(status="uploading", message="Uploading verified file to Discord")
-                sync_group_file_task(item)
                 expected_parts = (size + chunk_size - 1) // chunk_size
-                references: list[str] = []
-                for part_number, start in enumerate(range(0, size, chunk_size), start=1):
-                    expected_length = min(chunk_size, size - start)
-
-                    async def load_payload(offset=start, length=expected_length):
-                        payload = await to_thread(read_chunk, local_path, offset, length)
-                        if len(payload) != length:
-                            raise RuntimeError(
-                                f"Short read from staged torrent file {model.name}"
-                            )
-                        return payload
-
-                    schedule_part = getattr(storage, "upload_part", None)
-                    if callable(schedule_part):
-                        reference = await schedule_part(
-                            load_payload,
-                            f"{model.name}.part{part_number:03d}",
-                            progress,
-                            producer=item,
-                        )
-                    else:
-                        payload = await load_payload()
-                        reference = await storage.upload(
-                            payload, f"{model.name}.part{part_number:03d}", progress,
-                        )
-                    if not isinstance(reference, str) or not reference:
-                        raise RuntimeError(
-                            f"{storage.NAME} must return a non-empty Discord message reference "
-                            f"for {model.name}.part{part_number:03d}"
-                        )
-                    references.append(reference)
-                    item["upload_transfer"] = int(item["upload_transfer"]) + expected_length
-                    item["transfer"] = item["upload_transfer"]
-                    item["upload_total"] = size
-                    sync_group_file_task(item)
-
                 if len(references) != expected_parts or sum(
                     min(chunk_size, size - part * chunk_size)
                     for part in range(expected_parts)
