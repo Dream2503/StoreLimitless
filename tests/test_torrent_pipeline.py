@@ -19,7 +19,7 @@ from core.torrent.pieces import (
 from core.transfers.upload_scheduler import FairUploadScheduler
 
 
-class _ReadPieceAlert:
+class read_piece_alert:
     def __init__(self, piece, data):
         self.piece = piece
         self.buffer = data
@@ -27,7 +27,7 @@ class _ReadPieceAlert:
         self.error = None
 
 
-class _CacheFlushedAlert:
+class cache_flushed_alert:
     pass
 
 
@@ -58,7 +58,7 @@ class _Handle:
         return piece in self.ready
 
     def flush_cache(self):
-        self.session.alerts.append(_CacheFlushedAlert())
+        self.session.alerts.append(cache_flushed_alert())
 
     def read_piece(self, piece):
         if piece not in self.ready:
@@ -66,16 +66,17 @@ class _Handle:
         self.reads.append(piece)
         start = piece * self.piece_length
         payload = self.torrent_bytes[start:start + self.piece_length]
-        self.session.alerts.append(_ReadPieceAlert(piece, payload))
+        self.session.alerts.append(read_piece_alert(piece, payload))
 
 
 class _SharedStorage:
     NAME = "simulated-discord"
 
-    def __init__(self, *, delay=0.0, fail_once=(), block=False):
+    def __init__(self, *, delay=0.0, fail_once=(), fail_permanent=(), block=False):
         self.scheduler = FairUploadScheduler(limit=48)
         self.delay = delay
-        self.fail_once = set(fail_once)
+        self.fail_once = set(fail_once);
+        self.fail_permanent = set(fail_permanent)
         self.block = block
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -103,6 +104,8 @@ class _SharedStorage:
             try:
                 await asyncio.sleep(self.delay)
                 await self.release.wait()
+                if key in self.fail_permanent:
+                    raise RuntimeError('injected permanent per-file upload failure')
                 attempt = self.attempts.get(key, 0) + 1
                 self.attempts[key] = attempt
                 if key in self.fail_once and attempt == 1:
@@ -319,6 +322,47 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.scheduler.active_count, 0)
         self.assertEqual(storage.scheduler.pending_count, 0)
 
+    async def test_one_file_upload_failure_does_not_stop_sibling_pipeline(self):
+        storage = _SharedStorage(fail_permanent={("broken.bin", 1)}, delay=0.001)
+        failed, sibling = await asyncio.gather(
+            _run_file(
+                storage, name="broken.bin", size=96,
+                piece_length=8, chunk_size=16, download_batch=64,
+            ),
+            _run_file(
+                storage, name="healthy.bin", size=113,
+                piece_length=16, chunk_size=19, download_batch=64,
+            ),
+            return_exceptions=True,
+        )
+        self.assertIsInstance(failed, RuntimeError)
+        self.assertIsInstance(sibling, dict)
+        self.assertEqual(sibling["uploaded"], sibling["size"])
+        self.assertEqual(storage.scheduler.active_count, 0)
+
+    async def test_cancelling_one_file_keeps_admitted_sibling_running(self):
+        storage = _SharedStorage(block=True)
+        cancelled = asyncio.create_task(_run_file(
+            storage, name="cancel-one.bin", size=64,
+            piece_length=4, chunk_size=4, download_batch=64,
+        ))
+        sibling = asyncio.create_task(_run_file(
+            storage, name="keep-going.bin", size=64,
+            piece_length=8, chunk_size=8, download_batch=64,
+        ))
+        await asyncio.wait_for(storage.started.wait(), 1)
+        deadline = asyncio.get_running_loop().time() + 1
+        while storage.active_uploads < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.001)
+        self.assertGreaterEqual(storage.active_uploads, 2)
+        cancelled.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await cancelled
+        self.assertFalse(sibling.done())
+        storage.release.set()
+        result = await asyncio.wait_for(sibling, 2)
+        self.assertEqual(result["uploaded"], result["size"])
+        self.assertEqual(storage.scheduler.active_count, 0)
     async def test_cancellation_drains_scheduler_workers_before_staging_release(self):
         storage = _SharedStorage(block=True)
         task = asyncio.create_task(_run_file(
