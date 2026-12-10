@@ -258,6 +258,65 @@ class File(StoreLimitlessModel):
         result.sort(key=lambda file: file.name.casefold())
         return result
 
+    @classmethod
+    async def get_many_by_directory_names(
+            cls, username: str, names_by_directory: dict[int, set[str] | list[str] | tuple[str, ...]],
+    ) -> dict[tuple[int, str], "File"]:
+        """Fetch matching active files and their chunk references with one indexed query.
+
+        Folder imports can contain thousands of files. Calling File.get for each
+        name repeatedly scans the process cache and hydrates links one file at a time.
+        This method sends every destination/name pair to PostgreSQL together and
+        returns only exact matches, with links already loaded for completion checks.
+        """
+        pairs = sorted({
+            (int(directory_id), str(name))
+            for directory_id, names in names_by_directory.items()
+            for name in names
+            if int(directory_id) > 0 and str(name)
+        })
+        if not pairs:
+            return {}
+
+        directory_ids = [directory_id for directory_id, _ in pairs]
+        file_names = [name for _, name in pairs]
+
+        def query() -> list[dict[str, Any]]:
+            with POOL.connection() as connection:
+                connection.execute("SET LOCAL statement_timeout = '30s';")
+                connection.execute("SET LOCAL idle_in_transaction_session_timeout = '60s';")
+                rows = connection.execute(
+                    """
+                    WITH requested AS (
+                        SELECT *
+                        FROM unnest(%s::bigint[], %s::text[]) AS pair(directory_id, name)
+                    )
+                    SELECT files.*, file_links.links AS stored_links
+                    FROM requested
+                    INNER JOIN public.files AS files
+                        ON files.directory_id = requested.directory_id
+                       AND files.name = requested.name
+                       AND files.username = %s
+                       AND files.deleted_at IS NULL
+                    LEFT JOIN public.file_links AS file_links
+                        ON file_links.file_id = files.id;
+                    """,
+                    (directory_ids, file_names, username),
+                ).fetchall()
+                connection.commit()
+            return [dict(row) for row in rows]
+
+        rows = await to_thread(query)
+        matches: dict[tuple[int, str], File] = {}
+        for row in rows:
+            links = list(row.pop("stored_links") or [])
+            row["links"] = links
+            row["links_loaded"] = True
+            row["cached_part_count"] = len(links)
+            existing = cls.model_validate(row)
+            matches[(int(existing.directory_id), existing.name)] = existing
+        return matches
+
     async def update(
         self, *, include_links: bool = True, refresh_metadata: bool = True,
         allow_deleted_transition: bool = False,

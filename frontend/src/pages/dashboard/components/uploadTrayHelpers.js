@@ -24,7 +24,10 @@ function getFileName(file) {
 
 const getTorrentKey = (torrent, index) => String(torrent?.queueIndex ?? index);
 const getItemSize = (item) => num(item?.total) || num(item?.size);
+const isAlreadyUploadedSkip = (item) => ["skipped", "completed"].includes(String(item?.status || ""))
+    && /already uploaded/i.test(String(item?.message || ""));
 const isItemDownloadComplete = (item) => item?.download_complete === true
+    || isAlreadyUploadedSkip(item)
     || item?.download_complete == null
         && ["downloaded", "waiting_upload", "uploading", "completed"].includes(String(item?.status || ""));
 const isHttpUrl = (value) => /^https?:\/\//i.test(String(value ?? "").trim());
@@ -151,4 +154,4 @@ const ITEM_STATUS = {
 
 const ROW_SELECTOR = '[data-torrent-file-row="true"]';
 
-export {num, MAX_REASONABLE_ETA_SECONDS, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isHttpUrl, isYouTubeUrl, PLACEHOLDER_NAMES, isUnresolvedName, LINK_STAGES, STAGES_WITH_PERCENT, TRAY_DOCK_STORAGE_KEY, TRAY_EDGE_GAP_PX, TRAY_DRAG_THRESHOLD_PX, TRAY_DOCK_ANIMATION_MS, clampTrayCoordinate, readSavedTrayDock, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR};
+export {num, MAX_REASONABLE_ETA_SECONDS, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isHttpUrl, isYouTubeUrl, PLACEHOLDER_NAMES, isUnresolvedName, LINK_STAGES, STAGES_WITH_PERCENT, TRAY_DOCK_STORAGE_KEY, TRAY_EDGE_GAP_PX, TRAY_DRAG_THRESHOLD_PX, TRAY_DOCK_ANIMATION_MS, clampTrayCoordinate, readSavedTrayDock, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR};

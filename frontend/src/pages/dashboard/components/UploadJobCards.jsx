@@ -1,10 +1,10 @@
 /* eslint-disable react-refresh/only-export-components */
 import {useEffect, useMemo, useRef, useState} from "react";
 import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
-import {formatFileSize, getToken} from "../utils.js";
+import {formatFileSize, getFileIcon, getToken} from "../utils.js";
 import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
-import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
+import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Small building blocks                                                     */
@@ -84,8 +84,10 @@ function ItemRow({
     defaultDownloadEta = null,
     defaultUploadEta = null,
 }) {
-    const meta = ITEM_STATUS[status] || ITEM_STATUS.queued;
-    const {size, percent, transfer} = getItemProgress(item, status);
+    const alreadyUploaded = isAlreadyUploadedSkip(item);
+    const displayStatus = alreadyUploaded ? "completed" : status;
+    const meta = ITEM_STATUS[displayStatus] || ITEM_STATUS.queued;
+    const {size, percent, transfer} = getItemProgress(item, displayStatus);
     const name = getFileName(item);
     const downloading = status === "downloading";
     const uploading = status === "uploading";
@@ -103,11 +105,11 @@ function ItemRow({
     const downloadTransfer = downloadComplete
         ? downloadTotal || size || num(item.download_transfer)
         : Math.min(downloadTotal || size || Number.MAX_SAFE_INTEGER, num(item.download_transfer ?? (downloading ? item.transfer : 0)));
-    const uploadTransfer = status === "completed"
+    const uploadTransfer = status === "completed" || alreadyUploaded
         ? uploadTotal || size || num(item.upload_transfer)
         : Math.min(uploadTotal || size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
     const downloadPercent = downloadTotal > 0 ? Math.min(100, downloadTransfer * 100 / downloadTotal) : 0;
-    const uploadPercent = confirmedUploadPercent(uploadTransfer, uploadTotal, status === "completed");
+    const uploadPercent = confirmedUploadPercent(uploadTransfer, uploadTotal, status === "completed" || alreadyUploaded);
     const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
     const uploadSpeed = item.upload_speed == null ? num(defaultUploadSpeed) : num(item.upload_speed);
     const downloadEta = nullableMetric(item.download_eta == null ? defaultDownloadEta : item.download_eta);
@@ -119,7 +121,8 @@ function ItemRow({
             && num(item.download_stage_transfer) === 0));
     const showPercent = Boolean(meta.transferring) && !preparingDownload;
     const rank = Number(item.queue_position);
-    const statusLabel = rank > 0 && ["queued", "waiting_slot", "connecting"].includes(status)
+    const statusLabel = alreadyUploaded ? "Skipped · already uploaded" :
+        rank > 0 && ["queued", "waiting_slot", "connecting"].includes(status)
         ? `Q${rank} · Waiting for disk space` :
         status === "waiting_slot" ? "Waiting for disk space" :
         preparingDownload ? "Preparing to download" :
@@ -140,9 +143,10 @@ function ItemRow({
                 <Icon name={canceling ? "hourglass_top" : "close"} className="text-[16px]"/>
             </button>}
         </div>
-        {["error", "failed", "skipped"].includes(status) && item.message && <p
+        {(["error", "failed"].includes(status) || status === "skipped" && !alreadyUploaded) && item.message && <p
             className="ml-[23px] mt-1 break-words text-[11px] text-[#ff9298]"
             title={String(item.message)}>{String(item.message)}</p>}
+        {alreadyUploaded && <p className="ml-[23px] mt-1 break-words text-[11px] text-[#3ecf8e]">Already uploaded; skipped</p>}
         {showTwoPhaseProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-2">
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
@@ -201,7 +205,8 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     const has = (status) => torrentItems.some((item) => item.status === status);
     const isDownloaded = isItemDownloadComplete;
     const downloadedCount = torrentItems.filter(isDownloaded).length;
-    const allComplete = selectedCount > 0 && torrentItems.every((item) => item.status === "completed");
+    const isStored = (item) => item.status === "completed" || isAlreadyUploadedSkip(item);
+    const allComplete = selectedCount > 0 && torrentItems.every(isStored);
     const hasError = has("error");
     const hasDownloading = torrentItems.some((item) =>
         ["downloading", "uploading"].includes(item.status) && !isDownloaded(item)
@@ -217,7 +222,7 @@ function TorrentLinkPanel({torrent, items, parentStatus, index}) {
     }, 0);
     const uploadedBytes = torrentItems.reduce((sum, item) => {
         const size = getItemSize(item);
-        return sum + (item.status === "completed"
+        return sum + (isStored(item)
             ? size
             : Math.min(size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (item.status === "uploading" ? item.transfer : 0))));
     }, 0);
@@ -475,6 +480,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
     const dialogRef = useRef(null);
     const startRef = useRef(null);
     const [currentPath, setCurrentPath] = useState("");
+    const [searchQuery, setSearchQuery] = useState("");
 
     const torrents = job.torrentFiles;
     const torrent = torrents[torrentIndex];
@@ -507,6 +513,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
 
     useEffect(() => {
         setCurrentPath("");
+        setSearchQuery("");
     }, [key]);
 
     useEffect(() => {
@@ -527,7 +534,7 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
         if (event.key === "Enter") {
             // Let focused file/folder controls activate naturally. Enter on the
             // dialog itself remains the quick action for starting the import.
-            if (event.target instanceof HTMLElement && event.target.matches(ROW_SELECTOR)) return;
+            if (event.target instanceof HTMLElement && event.target.matches(`${ROW_SELECTOR}, [data-torrent-navigation-row="true"]`)) return;
             stop();
             if (!starting) startRef.current?.click();
             return;
@@ -567,175 +574,164 @@ function TorrentSelectionDialog({job, torrentIndex, selection, starting, error, 
         onSetAll(key, [...next]);
     };
 
-    const folderLabel = (folder) => {
+    const folderCard = (folder) => {
         const state = selectionState(folder.fileIndexes);
-        return (
-            <div key={`folder-${folder.path}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-4 py-2.5 transition-colors hover:bg-[#19231c]">
-                <button
-                    type="button"
-                    data-torrent-file-row="true"
-                    role="checkbox"
+        return <div key={`folder-${folder.path}`} className={`group relative min-w-0 rounded-lg border p-4 transition-all duration-200 ${state.checked || state.mixed ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30" : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]"}`}>
+            <button type="button" data-torrent-file-row="true" role="checkbox"
                     aria-checked={state.mixed ? "mixed" : state.checked}
-                    aria-label={`${state.checked ? "Deselect" : "Select"} folder ${folder.name}`}
-                    tabIndex={0}
+                    aria-label={`${state.checked ? "Deselect" : "Select"} folder ${folder.name}`} tabIndex={0}
                     onClick={() => toggleIndexes(folder.fileIndexes, !state.checked)}
-                    className="flex h-8 w-8 items-center justify-center rounded-md text-[#9bbba7] hover:bg-white/5 focus:outline focus:outline-1 focus:outline-[#3ecf8e]/60"
-                >
-                    <Icon
-                        name={state.mixed ? "indeterminate_check_box" : state.checked ? "check_box" : "check_box_outline_blank"}
-                        className={`text-[19px] ${state.checked || state.mixed ? TEXT.success : "text-[#5f7567]"}`}
-                        style={state.checked ? {fontVariationSettings: "'FILL' 1"} : undefined}
-                    />
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setCurrentPath(folder.path)}
-                    className="flex min-w-0 items-center gap-3 rounded-md py-1 text-left focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#3ecf8e]/60"
-                    aria-label={`Open folder ${folder.name}`}
-                >
-                    <Icon name="folder" className="text-[20px] text-[#e4bd67]"/>
-                    <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-[#e5eee8]">{folder.name}</span>
-                        <span className="mt-0.5 block text-[11px] text-[#789083]">
-                            {folder.fileIndexes.length} file{folder.fileIndexes.length === 1 ? "" : "s"}
-                        </span>
-                    </span>
-                    <Icon name="chevron_right" className="text-[18px] text-[#668071]"/>
-                </button>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{formatFileSize(folder.size)}</span>
-            </div>
-        );
+                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-md text-[#898989] transition-colors hover:bg-white/10">
+                <Icon name={state.mixed ? "indeterminate_check_box" : state.checked ? "check_box" : "check_box_outline_blank"}
+                      className={`text-[19px] ${state.checked || state.mixed ? "text-[#3ecf8e]" : "text-[#777]"}`}/>
+            </button>
+            <button type="button" data-torrent-navigation-row="true" onClick={() => setCurrentPath(folder.path)} className="block w-full min-w-0 text-left">
+                <Icon name="folder" className="text-[36px] text-[#898989] transition-colors group-hover:text-[#3ecf8e]" style={{fontVariationSettings: "'FILL' 1"}}/>
+                <p className="mt-3 truncate pr-7 text-sm text-[#fafafa]" title={folder.name}>{folder.name}</p>
+                <p className="mt-1 text-[11px] text-[#858585]">{folder.fileIndexes.length} file{folder.fileIndexes.length === 1 ? "" : "s"}</p>
+                <p className="mt-2 font-mono text-xs tabular-nums text-[#898989]">{formatFileSize(folder.size)}</p>
+            </button>
+        </div>;
     };
 
     const fileRow = (file) => {
         const fileIndex = Number(file.index);
         const checked = selected.has(fileIndex);
         const label = String(file.name || getFileName(file) || selectionFileName(torrent, file));
+        const {icon, color} = getFileIcon(label);
         const sizeLabel = isPlaylist
             ? (Number(file.duration) > 0
                 ? `${Math.floor(Number(file.duration) / 60)}:${String(Math.floor(Number(file.duration) % 60)).padStart(2, "0")}`
                 : "Duration unknown")
             : file.size_known === false ? "Size unknown" : formatFileSize(Number(file.size) || 0);
-        return (
-            <button
-                key={`file-${fileIndex}`}
-                type="button"
-                data-torrent-file-row="true"
-                role="checkbox"
-                aria-checked={checked}
-                aria-label={`${checked ? "Deselect" : "Select"} ${label}`}
-                tabIndex={0}
-                onClick={() => onToggle(key, fileIndex)}
-                className={`grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#19231c] focus:outline focus:outline-1 focus:-outline-offset-2 focus:outline-[#3ecf8e]/60 ${checked ? "bg-[#3ecf8e]/[0.04]" : ""}`}
-            >
-                <Icon
-                    name={checked ? "check_box" : "check_box_outline_blank"}
-                    className={`text-[19px] ${checked ? TEXT.success : "text-[#5f7567]"}`}
-                    style={checked ? {fontVariationSettings: "'FILL' 1"} : undefined}
-                />
-                <span className="flex min-w-0 items-center gap-2.5">
-                    <Icon name="draft" className="text-[18px] text-[#829889]"/>
-                    <span className={`min-w-0 flex-1 break-words text-sm ${checked ? "text-[#f3f7f4]" : "text-[#b9c7be]"}`} title={label}>
-                        {label}
-                    </span>
-                </span>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-[#7f9586]">{sizeLabel}</span>
-            </button>
-        );
+        return <button key={`file-${fileIndex}`} type="button" data-torrent-file-row="true"
+                       role="checkbox" aria-checked={checked}
+                       aria-label={`${checked ? "Deselect" : "Select"} ${label}`} tabIndex={0}
+                       onClick={() => onToggle(key, fileIndex)}
+                       className={`group relative grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 text-left transition-all duration-200 sm:px-4 sm:py-2.5 ${checked ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"}`}>
+            <Icon name={checked ? "check_box" : "check_box_outline_blank"} className={`text-[19px] ${checked ? "text-[#3ecf8e]" : "text-[#777]"}`}/>
+            <span className="flex min-w-0 items-center gap-3">
+                <Icon name={icon} className={`shrink-0 text-[18px] ${color}`}/>
+                <span className="min-w-0 flex-1 truncate text-sm text-[#fafafa]" title={label}>{label}</span>
+            </span>
+            <span className="shrink-0 font-mono text-xs tabular-nums text-[#898989]">{sizeLabel}</span>
+        </button>;
     };
 
-    const currentEntries = isTreeSource
-        ? [...currentNode.folders.map((folder) => ({type: "folder", value: folder})),
-            ...currentNode.files.map((file) => ({type: "file", value: file}))]
-        : torrent.files.map((file) => ({type: "file", value: file}));
+    const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+    const visibleFolders = isTreeSource ? currentNode.folders.filter((folder) => !normalizedSearch || folder.name.toLocaleLowerCase().includes(normalizedSearch)) : [];
+    const visibleFiles = (isTreeSource ? currentNode.files : torrent.files).filter((file) => {
+        const label = String(file.name || getFileName(file) || selectionFileName(torrent, file));
+        return !normalizedSearch || label.toLocaleLowerCase().includes(normalizedSearch);
+    });
+    const visibleCount = visibleFolders.length + visibleFiles.length;
 
-    return <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+    return <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5">
         <section ref={dialogRef} tabIndex={-1} onKeyDown={handleKeyDown} role="dialog" aria-modal="true" aria-labelledby="torrent-selection-title"
-                 className="flex max-h-[min(88dvh,54rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#303b34] bg-[#111713] shadow-2xl shadow-black/50 outline-none">
-            <header className="flex items-start justify-between gap-3 border-b border-[#29362e] px-5 py-4">
-                <div className="min-w-0">
-                    {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">{sourceLabel} {torrentIndex + 1} of {torrents.length}</p>}
-                    <h2 id="torrent-selection-title" className="mt-1 truncate text-base font-medium text-[#e8f0eb]"
-                        title={torrent.name}>{torrent.name}</h2>
-                    <p className="mt-1 text-xs text-[#8ca296]">
-                        {isTreeSource
-                            ? "Browse folders, select an entire folder, or choose individual files."
-                            : "Choose which videos to import."}
-                        {torrents.length > 1 ? " The next source opens when you continue." : ""}
-                    </p>
+                 className="dashboard-selection-surface flex max-h-[min(92dvh,64rem)] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#343434] bg-[#171717] text-[#fafafa] shadow-2xl outline-none">
+            <header className="flex items-start justify-between gap-3 border-b border-[#2e2e2e] px-4 py-3.5 sm:px-5">
+                <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]">
+                        <Icon name={isPlaylist ? "video_library" : "folder_open"} className="text-[20px]"/>
+                    </div>
+                    <div className="min-w-0">
+                        {torrents.length > 1 && <p className="text-xs text-[#3ecf8e]">{sourceLabel} {torrentIndex + 1} of {torrents.length}</p>}
+                        <h2 id="torrent-selection-title" className="truncate text-sm font-medium text-[#fafafa]" title={torrent.name}>{torrent.name}</h2>
+                        <p className="mt-0.5 text-xs text-[#898989]">Select folders or individual files to import.</p>
+                    </div>
                 </div>
                 <button type="button" disabled={starting} onClick={onClose} aria-label="Close file selection"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#9bbba7] transition-colors hover:bg-white/5 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#898989] transition-colors hover:bg-white/5 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
                     <Icon name="close" className="text-[18px]"/>
                 </button>
             </header>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#29362e] bg-[#151d18] px-5 py-2 text-xs">
-                <span className="tabular-nums text-[#8ca296]">
-                    {selected.size} of {torrent.files.length} selected
-                    {selected.size && !isPlaylist
-                        ? `, ${hasUnknownSize ? "some sizes unknown" : formatFileSize(selectedSize)}`
-                        : ""}
-                </span>
-                <div className="flex items-center gap-2">
-                    {isTreeSource && currentPath && (() => {
-                        const state = selectionState(currentNode.fileIndexes);
-                        return (
-                            <button type="button"
-                                    onClick={() => toggleIndexes(currentNode.fileIndexes, !state.checked)}
-                                    className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
-                                {state.checked ? "Clear this folder" : "Select this folder"}
-                            </button>
-                        );
-                    })()}
-                    <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((file) => Number(file.index)))}
-                            className="rounded px-2 py-1 font-medium text-[#9be8bd] transition-colors hover:bg-white/5">
-                        {allSelected ? "Clear all" : "Select all"}
-                    </button>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+                <div className="dashboard-location-banner mb-4 w-full rounded-xl border border-[#343434] bg-gradient-to-r from-[#202020] via-[#1d1d1d] to-[#191919] px-4 py-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.12)]">
+                    <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#3ecf8e]/20 bg-[#3ecf8e]/10 text-[#3ecf8e]">
+                            <Icon name="folder_open" className="text-[21px]"/>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#707070]">Current location</p>
+                            <nav aria-label="Folder path" className="mt-1 flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+                                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                                    <button type="button" onClick={() => setCurrentPath("")} aria-current={!currentPath ? "location" : undefined}
+                                            className={`max-w-full truncate rounded px-1 py-0.5 transition-colors hover:bg-white/[0.06] hover:text-[#fafafa] ${!currentPath ? "font-medium text-[#fafafa]" : "text-[#929292]"}`}>
+                                        {torrent.name || "Root"}
+                                    </button>
+                                </span>
+                                {breadcrumbs.map((crumb) => <span key={crumb.path} className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                                    <Icon name="chevron_right" className="text-[16px] text-[#555555]"/>
+                                    <button type="button" onClick={() => setCurrentPath(crumb.path)} aria-current={crumb.path === currentPath ? "location" : undefined}
+                                            className={`max-w-full truncate rounded px-1 py-0.5 transition-colors hover:bg-white/[0.06] hover:text-[#fafafa] ${crumb.path === currentPath ? "font-medium text-[#fafafa]" : "text-[#929292]"}`}>{crumb.name}</button>
+                                </span>)}
+                            </nav>
+                        </div>
+                    </div>
                 </div>
-            </div>
 
-            {isTreeSource && <nav aria-label="Folder path" className="flex flex-wrap items-center gap-1 border-b border-[#29362e] bg-[#111913] px-4 py-2 text-xs">
-                <button type="button" onClick={() => setCurrentPath("")}
-                        className={`rounded px-2 py-1 ${currentPath ? "text-[#9bbba7] hover:bg-white/5" : "font-medium text-[#e7f2eb]"}`}>
-                    {torrent.name || "Root"}
-                </button>
-                {breadcrumbs.map((crumb) => (
-                    <span key={crumb.path} className="inline-flex min-w-0 items-center gap-1">
-                        <Icon name="chevron_right" className="text-[15px] text-[#5e7567]"/>
-                        <button type="button" onClick={() => setCurrentPath(crumb.path)}
-                                className={`max-w-[180px] truncate rounded px-2 py-1 hover:bg-white/5 ${crumb.path === currentPath ? "font-medium text-[#e7f2eb]" : "text-[#9bbba7]"}`}
-                                title={crumb.name}>
-                            {crumb.name}
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="relative min-w-[220px] flex-1">
+                        <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#707070]"/>
+                        <input type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)}
+                               placeholder="Search this folder…" aria-label="Search selected source"
+                               className="h-10 w-full rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] pl-10 pr-3 text-sm text-[#fafafa] outline-none transition-colors placeholder:text-[#707070] focus:border-[#707070] focus:ring-2 focus:ring-[#4d4d4d]/50"/>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="mr-1 tabular-nums text-[#898989]">{selected.size} of {torrent.files.length} selected · {hasUnknownSize ? "Some sizes unknown" : formatFileSize(selectedSize)}</span>
+                        {isTreeSource && currentPath && (() => {
+                            const state = selectionState(currentNode.fileIndexes);
+                            return <button type="button" onClick={() => toggleIndexes(currentNode.fileIndexes, !state.checked)}
+                                           className="rounded-md border border-[#363636] px-2.5 py-2 text-xs text-[#b4b4b4] transition-colors hover:border-[#4d4d4d] hover:text-[#fafafa]">
+                                {state.checked ? "Clear folder" : "Select folder"}
+                            </button>;
+                        })()}
+                        <button type="button" onClick={() => onSetAll(key, allSelected ? [] : torrent.files.map((file) => Number(file.index)))}
+                                className="rounded-md border border-[#363636] px-2.5 py-2 text-xs text-[#b4b4b4] transition-colors hover:border-[#4d4d4d] hover:text-[#fafafa]">
+                            {allSelected ? "Clear all" : "Select all"}
                         </button>
-                    </span>
-                ))}
-            </nav>}
+                    </div>
+                </div>
 
-            <div className="upload-tray-scrollbar min-h-0 flex-1 divide-y divide-[#222d26] overflow-y-auto">
-                {currentEntries.length === 0 && (
-                    <p className="px-5 py-10 text-center text-sm text-[#789083]">
-                        {isTreeSource ? "This folder is empty." : "No selectable files."}
-                    </p>
-                )}
-                {currentEntries.map((entry) => entry.type === "folder"
-                    ? folderLabel(entry.value)
-                    : fileRow(entry.value))}
+                {visibleFolders.length > 0 && <section className="mb-7">
+                    <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                        <Icon name="folder" className="text-[18px] text-[#898989]"/> Folders
+                    </h3>
+                    <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                        {visibleFolders.map(folderCard)}
+                    </div>
+                </section>}
+
+                {visibleFiles.length > 0 && <section>
+                    <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-[#b4b4b4]">
+                        <Icon name="draft" className="text-[18px] text-[#898989]"/> Files
+                    </h3>
+                    <div className="overflow-hidden rounded-lg border border-[#2e2e2e] bg-[#1f1f1f]">
+                        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-[#2e2e2e] px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#707070] sm:px-4">
+                            <span className="w-[19px]"/> <span>Name</span> <span>Size</span>
+                        </div>
+                        <div className="divide-y divide-[#2e2e2e]">{visibleFiles.map(fileRow)}</div>
+                    </div>
+                </section>}
+
+                {visibleCount === 0 && <div className="flex flex-col items-center justify-center py-20 text-[#898989]">
+                    <Icon name={normalizedSearch ? "search_off" : "folder_open"} className="mb-3 text-[42px] text-[#4d4d4d]"/>
+                    <p className="text-sm">{normalizedSearch ? "No matching files or folders." : isTreeSource ? "This folder is empty." : "No selectable files."}</p>
+                </div>}
             </div>
 
-            {error && <p role="alert" className="border-t border-[#29362e] px-5 py-3 text-xs text-[#ff7278]">{error}</p>}
+            {error && <p role="alert" className="border-t border-[#e5484d]/30 bg-[#e5484d]/10 px-5 py-3 text-sm text-[#ff6369]">{error}</p>}
 
-            <footer className="flex items-center justify-between gap-3 border-t border-[#29362e] px-5 py-3.5">
-                <div className="text-[11px] text-[#718477]">
-                    {isTreeSource && currentPath ? `${currentNode.fileIndexes.length} files in this folder` : ""}
+            <footer className="flex items-center justify-between gap-3 border-t border-[#2e2e2e] bg-[#171717] px-4 py-3.5 sm:px-5">
+                <div className="text-xs text-[#898989]">
+                    {isTreeSource && currentPath ? `${currentNode.fileIndexes.length} files in this folder` : `${torrent.files.length} files available`}
                 </div>
                 <div className="ml-auto flex items-center gap-2">
                     <button type="button" disabled={starting} onClick={onClose}
-                            className="rounded-md border border-[#713b3d] bg-[#3a1c20] px-3.5 py-2 text-xs font-medium text-[#ff9298] transition-colors hover:border-[#a94a50] hover:bg-[#512329] disabled:cursor-not-allowed disabled:opacity-50">
-                        Cancel
-                    </button>
+                            className="rounded-md border border-[#363636] px-3.5 py-2 text-xs font-medium text-[#b4b4b4] transition-colors hover:bg-[#2a2a2a] hover:text-[#fafafa] disabled:cursor-not-allowed disabled:opacity-50">Cancel</button>
                     <button ref={startRef} type="button" disabled={starting || (isLast && nothingSelected)} onClick={isLast ? onStart : onNext}
-                            className="rounded-md border border-[#2e8058] bg-[#17643d] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1d794a] disabled:cursor-not-allowed disabled:opacity-50">
+                            className="rounded-md border border-[#3ecf8e]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#007a46] disabled:cursor-not-allowed disabled:opacity-50">
                         {starting ? "Starting…" : isLast ? "Start import" : "Next source"}
                     </button>
                 </div>
@@ -803,11 +799,11 @@ function describeJob(job) {
     // storage upload, count completed files plus the bytes transferred for the
     // currently uploading file; do not count a fully downloaded-but-not-yet-stored
     // file as completed upload progress.
-    const torrentUploadPhase = hasTorrentItems && items.some((item) => item.status === "uploading" || item.status === "completed");
+    const torrentUploadPhase = hasTorrentItems && items.some((item) => item.status === "uploading" || item.status === "completed" || isAlreadyUploadedSkip(item));
     const itemTransfer = hasDetailedItems ? items.reduce((sum, item) => {
         const size = num(item.size) || num(item.total);
         let transferred;
-        if (item.status === "completed") {
+        if (item.status === "completed" || isAlreadyUploadedSkip(item)) {
             transferred = size;
         } else if (torrentUploadPhase && hasTorrentItems) {
             transferred = item.status === "uploading" ? num(item.transfer) : 0;
@@ -837,7 +833,7 @@ function describeJob(job) {
     const torrentUploadTransfer = hasTorrentItems ? items.reduce((sum, item) => {
         const size = num(item.size) || num(item.total);
         const status = String(item.status || "queued");
-        const uploaded = status === "completed" ? size : status === "uploading" ? num(item.upload_transfer ?? item.transfer) : 0;
+        const uploaded = status === "completed" || isAlreadyUploadedSkip(item) ? size : status === "uploading" ? num(item.upload_transfer ?? item.transfer) : 0;
         return sum + (size > 0 ? Math.min(size, uploaded) : uploaded);
     }, 0) : 0;
     const torrentDownloadPercent = isComplete ? 100 : total > 0
@@ -863,7 +859,7 @@ function describeJob(job) {
         : itemCount > 0
             ? items.reduce((sum, item) => {
                 const status = String(item.status || "queued");
-                if (status === "completed") return sum + 1;
+                if (status === "completed" || isAlreadyUploadedSkip(item)) return sum + 1;
                 if (status !== "uploading") return sum;
 
                 const size = num(item.upload_total) || num(item.total) || num(item.size);
@@ -876,7 +872,7 @@ function describeJob(job) {
     const progressWeightedByItem = hasExplicitItemProgress ? items.reduce((sum, item) => {
         const size = num(item.size) || num(item.total);
         if (size <= 0) return sum;
-        const itemPercent = item.status === "completed"
+        const itemPercent = item.status === "completed" || isAlreadyUploadedSkip(item)
             ? 100
             : item.progress !== undefined && item.progress !== null
                 ? Math.max(0, Math.min(100, num(item.progress)))
@@ -902,7 +898,7 @@ function describeJob(job) {
         : Number(job.completedItems) || 0;
     const downloadedCount = Math.min(itemCount, downloadedFromItems);
     const finished = Math.min(itemCount, hasTorrentItems
-        ? items.filter((item) => item.status === "completed").length
+        ? items.filter((item) => item.status === "completed" || isAlreadyUploadedSkip(item)).length
         : Number(job.completedItems) || 0);
     const itemsLabel = `${itemCount} items`;
 

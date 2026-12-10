@@ -142,6 +142,14 @@ async def download_http_directory(
         )
         work_items.append((index, entry, target_directory, item))
 
+    names_by_directory: dict[int, set[str]] = {}
+    for _, entry, target_directory, _ in work_items:
+        if target_directory.id is not None:
+            names_by_directory.setdefault(int(target_directory.id), set()).add(entry.relative_parts[-1])
+    # Resolve all destination/name matches in one indexed query before workers
+    # start. Workers only need the source-size probe to validate an exact match.
+    existing_files = await File.get_many_by_directory_names(file.username, names_by_directory)
+
     def refresh_snapshot(message: str | None = None) -> None:
         """Publish aggregate download/storage progress and per-file details."""
 
@@ -268,12 +276,7 @@ async def download_http_directory(
             probed_size = await probe_size(_http_size, entry.url, entry.referer)
             if probed_size is not None:
                 remote_file.size = probed_size
-                existing = await File.get(
-                    file.username,
-                    did=int(target_directory.id),
-                    name=local_file_name,
-                    load_links=True,
-                )
+                existing = existing_files.get((int(target_directory.id), local_file_name))
                 expected_parts = (probed_size + int(storage.MAX_SIZE) - 1) // int(storage.MAX_SIZE)
                 if is_completed_torrent_file(
                     existing,

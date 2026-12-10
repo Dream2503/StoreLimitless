@@ -522,6 +522,18 @@ async def download_torrent_tasks(
         )
 
         max_file_size = max_staging_file_size(2 * piece_length)
+        names_by_directory: dict[int, set[str]] = {}
+        for index in requested_selected:
+            directory_path = str(base_directory.path.joinpath(*destination_parts[index]))
+            destination = directories.get(directory_path)
+            if destination is None or destination.id is None:
+                raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
+            names_by_directory.setdefault(int(destination.id), set()).add(
+                safe_torrent_component(file_paths[index][-1])
+            )
+        # One indexed PostgreSQL lookup checks every selected filename and hydrates
+        # all matching chunk references. Avoid one full cache scan/link query per file.
+        existing_files = await File.get_many_by_directory_names(file.username, names_by_directory)
         completed_existing = 0
         rejected_oversized = 0
         for index in requested_selected:
@@ -531,9 +543,7 @@ async def download_torrent_tasks(
             if directory is None or directory.id is None:
                 raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
             size = int(torrent_files.file_size(index))
-            existing = await File.get(
-                file.username, did=directory.id, name=safe_torrent_component(parts[-1]), load_links=True,
-            )
+            existing = existing_files.get((int(directory.id), safe_torrent_component(parts[-1])))
             expected_existing_parts = (size + chunk_size - 1) // chunk_size
             already_uploaded = is_completed_torrent_file(
                 existing,

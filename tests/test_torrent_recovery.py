@@ -1,4 +1,6 @@
+import ast
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -56,6 +58,38 @@ class CompletedTorrentFileTests(unittest.TestCase):
     def test_trashed_file_is_not_skipped(self):
         from datetime import datetime, timezone
         self.assertFalse(self.matches(self.make_file(deleted_at=datetime.now(timezone.utc))))
+
+    def test_folder_imports_use_one_bulk_database_lookup(self):
+        """Torrent and HTTP directory retries must not perform one DB/cache lookup per file."""
+        root = Path(__file__).resolve().parents[1]
+        file_module = ast.parse((root / "backend" / "database" / "models" / "file.py").read_text(encoding="utf-8"))
+        file_class = next(node for node in file_module.body if isinstance(node, ast.ClassDef) and node.name == "File")
+        bulk_lookup = next(
+            node for node in file_class.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_many_by_directory_names"
+        )
+        calls = {
+            node.func.id for node in ast.walk(bulk_lookup)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        self.assertIn("to_thread", calls)
+        self.assertIn("unnest", (root / "backend" / "database" / "models" / "file.py").read_text(encoding="utf-8"))
+
+        for relative_path in ("core/torrent/tasks.py", "core/ingestion/http_directory.py"):
+            source = (root / relative_path).read_text(encoding="utf-8")
+            module = ast.parse(source)
+            self.assertIn("get_many_by_directory_names", source)
+            self.assertFalse(
+                any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "File"
+                    for node in ast.walk(module)
+                ),
+                f"{relative_path} must not query existing files one at a time",
+            )
 
 
 if __name__ == "__main__":
