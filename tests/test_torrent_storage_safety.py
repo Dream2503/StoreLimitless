@@ -215,8 +215,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
 
     def test_cancellation_after_partial_piece_disables_priorities_and_deletes_storage(self):
         self.assertTrue(hasattr(lt, "file_prio_alert"))
-        with tempfile.TemporaryDirectory(prefix="sl-lt-cancel-seed-") as seed_name, \\
-                tempfile.TemporaryDirectory(prefix="sl-lt-cancel-stage-") as stage_name:
+        with tempfile.TemporaryDirectory(prefix="sl-lt-cancel-seed-") as seed_name, tempfile.TemporaryDirectory(prefix="sl-lt-cancel-stage-") as stage_name:
             seed_root = Path(seed_name)
             stage_root = Path(stage_name)
             bundle = seed_root / "bundle"
