@@ -10,12 +10,66 @@ import math
 import unittest
 
 from core.ingestion.queue import reservation_bytes, choose_fitting
+from core.torrent.performance import enable_torrent_alert_categories
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
 from core.transfers.upload_scheduler import FairUploadScheduler
+
+
+
+class _AlertCategoriesLegacy:
+    storage_notification = 1
+    error_notification = 2
+    status_notification = 4
+
+
+class _AlertCategoriesModern:
+    storage = 8
+    error = 16
+    status = 32
+
+
+class _FakeAlert:
+    def __init__(self, categories):
+        self.category_t = categories
+
+
+class _AlertMaskSession:
+    def __init__(self):
+        self.settings = {"alert_mask": 0}
+
+    def get_settings(self):
+        return dict(self.settings)
+
+    def apply_settings(self, changes):
+        self.settings.update(changes)
+
+
+class TorrentAlertCategoryCompatibilityTests(unittest.TestCase):
+    def test_enables_legacy_python_libtorrent_category_names(self):
+        session = _AlertMaskSession()
+        engine = type("Engine", (), {"alert": _FakeAlert(_AlertCategoriesLegacy)})()
+        enabled = enable_torrent_alert_categories(session, engine)
+        self.assertIn("storage_notification", enabled)
+        self.assertEqual(session.settings["alert_mask"], 7)
+
+    def test_enables_modern_cpp_category_names(self):
+        session = _AlertMaskSession()
+        engine = type("Engine", (), {"alert": _FakeAlert(_AlertCategoriesModern)})()
+        enabled = enable_torrent_alert_categories(session, engine)
+        self.assertIn("storage", enabled)
+        self.assertEqual(session.settings["alert_mask"], 56)
+
+    def test_fails_fast_when_storage_alert_category_is_missing(self):
+        session = _AlertMaskSession()
+        categories = type("Categories", (), {"error": 1, "status": 2})()
+        engine = type("Engine", (), {"alert": _FakeAlert(categories)})()
+        with self.assertRaisesRegex(RuntimeError, "no storage alert category"):
+            enable_torrent_alert_categories(session, engine)
+
 
 
 class read_piece_alert:
