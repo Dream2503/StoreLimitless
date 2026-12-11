@@ -31,7 +31,6 @@ from core.ingestion.queue import guard_reserved_space, max_staging_file_size
 from core.torrent.performance import create_torrent_session
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
-    TorrentDownloadWindow,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
@@ -391,16 +390,6 @@ async def download_torrent_tasks(
 
                     offset = int(torrent_files.file_offset(index))
                     layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
-                    download_window = TorrentDownloadWindow(
-                        handle, layout, int(info.num_pieces()), chunks_ahead=2,
-                    )
-
-                    def acknowledge_part(part_index: int, _uploaded_bytes: int) -> None:
-                        # Advance the native request window only through a contiguous
-                        # prefix of successfully acknowledged chunks. Out-of-order
-                        # CDN completions must not skip an earlier unacknowledged part.
-                        download_window.acknowledge_part(part_index)
-
                     def acknowledge_upload(uploaded_bytes: int) -> None:
                         item["upload_transfer"] = uploaded_bytes
                         item["transfer"] = uploaded_bytes
@@ -431,7 +420,6 @@ async def download_torrent_tasks(
                         progress=progress,
                         producer=item,
                         on_acknowledged=acknowledge_upload,
-                        on_part_acknowledged=acknowledge_part,
                     )
                     try:
                         while True:

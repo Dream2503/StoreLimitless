@@ -12,7 +12,6 @@ import unittest
 from core.ingestion.queue import reservation_bytes, choose_fitting
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
-    TorrentDownloadWindow,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
@@ -173,15 +172,9 @@ async def _run_file(
     session = _Session()
     handle = _Handle(session, torrent_bytes, piece_length)
     layout = TorrentPieceLayout(file_offset, size, piece_length, chunk_size)
-    window = TorrentDownloadWindow(
-        handle, layout, len(handle.priorities), chunks_ahead=2,
-    )
     progress = object()
     producer = object()
-    state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0}
-
-    def acknowledge_part(part_index, _uploaded):
-        window.acknowledge_part(part_index)
+    state = {"downloaded": 0, "upload_started_early": False}
 
     uploader = ProgressiveTorrentUploader(
         handle=handle,
@@ -191,7 +184,6 @@ async def _run_file(
         filename=name,
         progress=progress,
         producer=producer,
-        on_part_acknowledged=acknowledge_part,
         retry_delay=0.001,
     )
     file_start = file_offset
@@ -211,28 +203,22 @@ async def _run_file(
             iterations += 1
             if iterations > 20000:
                 raise TimeoutError(f"simulated torrent worker stalled: {name}")
+            # Simulate libtorrent's freedom to select any piece in the
+            # admitted file, including a piece at either end of the file.
             missing = [
-                piece for piece in sorted(window.active_pieces)
+                piece for piece in layout.file_pieces
                 if piece not in handle.ready
             ]
-            for piece in missing[:max(1, int(download_batch))]:
+            if missing:
+                piece = missing[-1] if iterations % 2 else missing[0]
                 handle.ready.add(piece)
             await uploader.submit_ready_parts()
             await uploader.collect_completed()
 
             downloaded = downloaded_file_bytes()
             state["downloaded"] = downloaded
-            outstanding = max(0, downloaded - window.uploaded_bytes)
-            state["max_ahead"] = max(state["max_ahead"], outstanding)
             if uploader.submitted and not layout.all_pieces_ready(handle):
                 state["upload_started_early"] = True
-            # The final chunk intersecting the byte window can extend
-            # by one upload chunk, and its final piece can cross the file range.
-            allowed = window.window_bytes
-            if outstanding > allowed:
-                raise AssertionError(
-                    f"{name} downloaded {outstanding} unacknowledged bytes; window={allowed}"
-                )
             if download_delay:
                 await asyncio.sleep(download_delay)
             else:
@@ -246,8 +232,6 @@ async def _run_file(
             "uploaded": uploader.uploaded_bytes,
             "downloaded": state["downloaded"],
             "upload_started_early": state["upload_started_early"],
-            "max_ahead": state["max_ahead"],
-            "window_bytes": window.window_bytes,
             "piece_length": piece_length,
         }
     finally:
@@ -274,25 +258,24 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(result["references"]), math.ceil(
                 result["size"] / next(spec["chunk_size"] for spec in specs if spec["name"] == result["name"])
             ))
-            self.assertLessEqual(
-                result["max_ahead"], result["window_bytes"],
-            )
         self.assertTrue(any(result["upload_started_early"] for result in results))
         self.assertEqual(storage.attempts[("slow.bin", 1)], 2)
         self.assertLessEqual(storage.peak_scheduler_slots, 48)
         self.assertLessEqual(storage.peak_uploads, 48)
 
-    async def test_fast_download_is_backpressured_by_slow_upload_acknowledgements(self):
-        storage = _SharedStorage(delay=0.01)
-        result = await _run_file(
-            storage, name="fast-source.bin", size=4096,
+    async def test_all_file_pieces_download_before_slow_upload_acknowledgements(self):
+        storage = _SharedStorage(block=True)
+        task = asyncio.create_task(_run_file(
+            storage, name="all-pieces.bin", size=4096,
             piece_length=32, chunk_size=64, download_batch=10000,
-        )
-        self.assertEqual(result["uploaded"], 4096)
-        self.assertLess(result["max_ahead"], result["size"])
-        self.assertLessEqual(
-            result["max_ahead"], result["window_bytes"],
-        )
+        ))
+        await asyncio.wait_for(storage.started.wait(), 2)
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done())
+        storage.release.set()
+        result = await asyncio.wait_for(task, 3)
+        self.assertEqual(result["downloaded"], result["size"])
+        self.assertEqual(result["uploaded"], result["size"])
 
     async def test_slow_download_keeps_uploading_each_ready_part_without_waiting_for_eof(self):
         storage = _SharedStorage(delay=0.0)

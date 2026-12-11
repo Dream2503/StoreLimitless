@@ -110,23 +110,14 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     if index not in pieces:
                         self.assertEqual(piece_priorities[index], 0)
 
-                # Piece priorities are the native backpressure control. They
-                # must override the file-derived priorities so a slow CDN does
-                # not let this handle request the entire selected file.
-                self.assertTrue(callable(getattr(handle, "prioritize_pieces", None)))
-                window_priorities = [0] * len(piece_priorities)
-                window_priorities[pieces[0]] = 7
-                handle.prioritize_pieces(window_priorities)
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    if list(map(int, handle.get_piece_priorities())) == window_priorities:
-                        break
-                    time.sleep(0.01)
-                self.assertEqual(
-                    list(map(int, handle.get_piece_priorities())),
-                    window_priorities,
-                    "libtorrent must apply bounded per-piece priorities",
-                )
+                # Selected-file priorities leave all intersecting pieces eligible.
+                # No upload-driven per-piece priority window is applied.
+                self.assertTrue(all(piece_priorities[index] > 0 for index in pieces))
+                self.assertTrue(all(
+                    piece_priorities[index] == 0
+                    for index in range(len(piece_priorities))
+                    if index not in pieces
+                ))
 
                 for piece in pieces:
                     start = piece * piece_length
