@@ -438,6 +438,22 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.uploaded_bytes, 4)
         self.assertEqual(sibling.uploaded_bytes, 4)
 
+    async def test_concurrent_dispatch_calls_do_not_duplicate_ready_parts(self):
+        uploader, _, _ = self.make_uploader(
+            size=24, chunk=4, ready={0, 2, 5},
+        )
+        submitted = await asyncio.gather(
+            uploader.submit_ready_parts(),
+            uploader.submit_ready_parts(),
+        )
+        self.assertEqual(sum(submitted), 3)
+        self.assertEqual(uploader.submitted, {0, 2, 5})
+        self.assertEqual(set(uploader._tasks), {0, 2, 5})
+
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(len(uploader.ordered_references()), 6)
+        await uploader.close()
+
     async def test_ready_part_is_submitted_only_once(self):
         uploader, handle, storage = self.make_uploader(size=8, chunk=4, ready={0, 1})
         self.assertEqual(await uploader.submit_ready_parts(), 2)
