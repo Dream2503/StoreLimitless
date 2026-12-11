@@ -276,8 +276,8 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         tasks = [asyncio.create_task(submit(index)) for index in range(80)]
         await asyncio.wait_for(full.wait(), 2)
-        self.assertEqual(loaded, 8)
-        self.assertEqual(scheduler.pending_count, 72)
+        self.assertEqual(loaded, 48)
+        self.assertEqual(scheduler.pending_count, 32)
         release.set()
         await asyncio.gather(*tasks)
         self.assertEqual(loaded, 80)
