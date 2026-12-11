@@ -1,4 +1,4 @@
-"""Deploy the CDN Worker via Cloudflare's documented multipart API."""
+"""Deploy the CDN and WebDAV Workers via Cloudflare's multipart API."""
 import json
 import os
 import secrets
@@ -21,7 +21,10 @@ REGISTER_TOKEN = derive_registration_key(secret_key)
 del secret_key
 
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
-SOURCE = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes()
+SOURCES = {
+    "cdn": (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes(),
+    "webdav": (ROOT / "backend" / "cloudflare" / "webdav-worker.mjs").read_bytes(),
+}
 
 def api(method, path, body=None, content_type="application/json"):
     request = urllib.request.Request(BASE + path, method=method, data=body,
@@ -37,7 +40,7 @@ def api(method, path, body=None, content_type="application/json"):
 
 if api("GET", "/workers/subdomain").get("subdomain") != "storelimitless":
     raise SystemExit("Expected the account's Workers subdomain to be storelimitless.")
-for role in ("cdn",):
+for role, source in SOURCES.items():
     bindings = [
         {"type":"kv_namespace", "name":"REGISTRY", "namespace_id":NAMESPACE},
         {"type":"plain_text", "name":"ROLE", "text":role},
@@ -48,7 +51,7 @@ for role in ("cdn",):
     boundary = secrets.token_hex(24)
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n".encode()
         + json.dumps(metadata).encode() + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"worker.mjs\"; filename=\"worker.mjs\"\r\nContent-Type: application/javascript+module\r\n\r\n".encode()
-        + SOURCE + f"\r\n--{boundary}--\r\n".encode())
+        + source + f"\r\n--{boundary}--\r\n".encode())
     api("PUT", f"/workers/scripts/{role}", body, f"multipart/form-data; boundary={boundary}")
     api("POST", f"/workers/scripts/{role}/subdomain", json.dumps({"enabled":True,"previews_enabled":False}).encode())
     print(f"Deployed https://{role}.storelimitless.workers.dev (Quick Tunnel registry enabled)")
