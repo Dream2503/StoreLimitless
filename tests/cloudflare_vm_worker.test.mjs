@@ -2,30 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, {tunnelOrigin} from "../backend/cloudflare/worker.mjs";
 
-test("tunnel origin accepts named hostnames and Quick Tunnels but rejects unsafe values", () => {
-  assert.equal(tunnelOrigin("https://vm-origin.example.com"), "https://vm-origin.example.com");
+test("tunnel origin accepts only random HTTPS Quick Tunnels", () => {
   assert.equal(tunnelOrigin("https://random.trycloudflare.com"), "https://random.trycloudflare.com");
   for (const value of [
-    "http://vm-origin.example.com",
-    "https://cdn.storelimitless.workers.dev",
-    "https://user:pass@vm-origin.example.com",
-    "https://vm-origin.example.com/path",
-    "https://vm-origin.example.com:8443",
+    "https://vm-origin.example.com",
+    "http://random.trycloudflare.com",
+    "https://user:pass@random.trycloudflare.com",
+    "https://random.trycloudflare.com/path",
+    "https://random.trycloudflare.com:8443",
     "https://not a hostname",
   ]) assert.equal(tunnelOrigin(value), null, value);
 });
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const registryRecord = {api_url:"https://random.trycloudflare.com",updated_at:"2026-12-11T00:00:00.000Z"};
+let writtenRecord;
 const env = {
   ROLE:"cdn",
   TUNNEL_REGISTRATION_KEY:"a".repeat(64),
-  REGISTRY:{get:async()=>registryRecord},
-  TUNNEL_REGISTRY:{
-    idFromName:()=> "current",
-    get:()=>({fetch:async()=>Response.json(registryRecord)}),
-  },
+  REGISTRY:{get:async()=>registryRecord,put:async(_key,value)=>{writtenRecord=JSON.parse(value);}},
 };
 
 test("registered Quick Tunnel is used as the application origin", async () => {
@@ -43,7 +38,7 @@ test("registered Quick Tunnel is used as the application origin", async () => {
 test("Quick Tunnel registration updates registry with authenticated request", async()=>{
  const oldFetch=globalThis.fetch;
  let written;
- const registerEnv={...env,TUNNEL_REGISTRY:{idFromName:()=> "current",get:()=>({fetch:async(_url,req)=>{written=JSON.parse(req.body);return Response.json(written);}})}};
+ const registerEnv={...env,REGISTRY:{...env.REGISTRY,put:async(_key,value)=>{written=JSON.parse(value);}}};
  globalThis.fetch=oldFetch;
  try {
   const res=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/api/register",{
