@@ -204,9 +204,7 @@ async def main() -> None:
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
     # This handle is also inspected during unconditional shutdown cleanup.
-    # Initialize it for VM/CLOUD modes, where no Vite process is started.
     frontend_process: Popen[bytes] | None = None
-    tunnel_registration_url: str | None = None
 
     if not frozen and HOST == "LOCAL":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
@@ -426,7 +424,6 @@ async def main() -> None:
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             elif HOST == "CLOUD":
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
-                endpoints.append(("Named Tunnel", tunnel_registration_url or "starting"))
 
             endpoints.append(("Website", website_url))
 
