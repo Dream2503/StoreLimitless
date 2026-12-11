@@ -10,9 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "scripts" / "internal" / "deploy-cloudflare.py"
 WORKER = ROOT / "backend" / "cloudflare" / "worker.mjs"
+WEBDAV_WORKER = ROOT / "backend" / "cloudflare" / "webdav-worker.mjs"
 
 
-class CloudflareVMDeployTests(unittest.TestCase):
+class CloudflareQuickTunnelDeployTests(unittest.TestCase):
     def run_script(self, **extra: str) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         for key in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_BACKEND_MODE", "VM_BACKEND_ORIGIN"):
@@ -38,6 +39,22 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn("REGISTRY", source)
         self.assertNotIn("BACKEND_MODE", source)
         self.assertNotIn("VM_BACKEND_ORIGIN", source)
+
+    def test_deploy_helper_includes_both_worker_entrypoints(self) -> None:
+        source = DEPLOY.read_text(encoding="utf-8")
+        self.assertIn('"cdn":', source)
+        self.assertIn('"webdav":', source)
+        self.assertIn('for role, source in SOURCES.items()', source)
+
+    def test_webdav_worker_uses_the_shared_quick_tunnel_registry(self) -> None:
+        source = WEBDAV_WORKER.read_text(encoding="utf-8")
+        self.assertIn('REGISTRY_KEY = "current-tunnel"', source)
+        self.assertIn("quickTunnelOrigin", source)
+        self.assertIn('"/webdav" + url.pathname', source)
+        self.assertIn('headers.get("Destination")', source)
+        self.assertIn("new Response(upstreamResponse.body", source)
+        self.assertIn("cache: \"no-store\"", source)
+        self.assertNotIn("129.203.8.72", source)
 
     def test_worker_runtime_harness_covers_quick_tunnel(self) -> None:
         harness = ROOT / "tests" / "cloudflare_vm_worker.test.mjs"
