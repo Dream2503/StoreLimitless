@@ -299,6 +299,119 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.progress_bytes, 90 + 20 + 30 + 40 + 50)
         self.assertEqual(parent.progress_total, 500)
 
+    async def test_group_sync_skips_repeated_rows_but_accepts_revised_progress(self):
+        from core.ingestion.queue import UploadManager
+        from core.ingestion.task_models import FileTaskStatus
+        import core.ingestion.groups as groups
+
+        manager = UploadManager()
+        original_manager = groups.upload_manager
+        groups.upload_manager = manager
+        try:
+            parent = manager.register_parent_job("torrent-dirty-signature", username="alice")
+            item = {
+                "file_index": 0, "name": "parts.bin", "status": "downloading",
+                "message": "Downloading", "size": 100,
+                "download_total": 100, "upload_total": 100,
+                "download_transfer": 15, "upload_transfer": 0,
+            }
+            task = await manager.register_file_task(
+                task_id="torrent-signature-child", parent_source_job_id=parent.job_id,
+                username="alice", source_type="torrent", original_filename="parts.bin",
+                estimated_size=100, defer_admission=True,
+            )
+            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            from unittest.mock import patch
+            with patch.object(manager, "update_task_progress", wraps=manager.update_task_progress) as update:
+                self.assertTrue(groups.sync_group_file_task(item))
+                self.assertFalse(groups.sync_group_file_task(item))
+                self.assertEqual(update.call_count, 1)
+                item["download_transfer"] = 70
+                self.assertTrue(groups.sync_group_file_task(item))
+                self.assertEqual(task.progress_bytes, 70)
+                self.assertFalse(groups.sync_group_file_task(item))
+                item["download_transfer"] = 30
+                self.assertTrue(groups.sync_group_file_task(item))
+                self.assertEqual(task.progress_bytes, 30)
+                self.assertEqual(parent.progress_bytes, 30)
+        finally:
+            groups.upload_manager = original_manager
+
+    async def test_torrent_batch_sync_skips_unchanged_children(self):
+        from core.ingestion.queue import UploadManager
+        from core.ingestion.task_models import FileTaskStatus
+        import core.ingestion.groups as groups
+
+        manager = UploadManager()
+        original_manager = groups.upload_manager
+        groups.upload_manager = manager
+        try:
+            parent = manager.register_parent_job("torrent-batched-signatures", username="alice")
+            items = []
+            for index in range(10):
+                item = {
+                    "file_index": index, "name": f"{index}.bin",
+                    "status": "downloading", "message": "Downloading",
+                    "size": 100, "download_total": 100, "upload_total": 100,
+                    "download_transfer": 0, "upload_transfer": 0,
+                }
+                task = await manager.register_file_task(
+                    task_id=f"torrent-batched-child-{index}",
+                    parent_source_job_id=parent.job_id, username="alice",
+                    source_type="torrent", original_filename=item["name"],
+                    estimated_size=100, defer_admission=True,
+                )
+                manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                items.append(item)
+
+            with manager.batch_parent_refreshes():
+                for item in items:
+                    self.assertTrue(groups.sync_group_file_task(item, refresh_parent=False))
+                changed = items[4]
+                changed["download_transfer"] = 50
+                self.assertTrue(groups.sync_group_file_task(changed, refresh_parent=False))
+                self.assertFalse(groups.sync_group_file_task(changed, refresh_parent=False))
+            self.assertEqual(parent.progress_bytes, 50)
+            self.assertEqual(parent.progress_total, 1000)
+        finally:
+            groups.upload_manager = original_manager
+
+    async def test_group_sync_reconciles_external_retry_and_force_resync(self):
+        from core.ingestion.queue import UploadManager
+        from core.ingestion.task_models import FileTaskStatus
+        import core.ingestion.groups as groups
+
+        manager = UploadManager()
+        original_manager = groups.upload_manager
+        groups.upload_manager = manager
+        try:
+            parent = manager.register_parent_job("torrent-retry-signature", username="alice")
+            item = {
+                "file_index": 0, "name": "retry.bin", "status": "downloading",
+                "message": "Downloading", "size": 100,
+                "download_total": 100, "upload_total": 100,
+                "download_transfer": 80, "upload_transfer": 0,
+            }
+            task = await manager.register_file_task(
+                task_id="torrent-retry-signature-child",
+                parent_source_job_id=parent.job_id, username="alice",
+                source_type="torrent", original_filename="retry.bin",
+                estimated_size=100, defer_admission=True,
+            )
+            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            groups.sync_group_file_task(item)
+            # Simulate manager-owned retry/reset while the source's mutable row
+            # still contains its previous projection signature.
+            manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+            self.assertTrue(groups.sync_group_file_task(item))
+            self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+            task.status = FileTaskStatus.DOWNLOADING
+            self.assertTrue(groups.sync_group_file_task(item))
+            forced = groups.sync_group_file_task(item, force=True)
+            self.assertTrue(forced)
+        finally:
+            groups.upload_manager = original_manager
+
     async def test_mixed_files_progressively_download_and_upload_with_different_layouts(self):
         storage = _SharedStorage(delay=0.002, fail_once={("slow.bin", 1)})
         specs = [

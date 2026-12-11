@@ -450,6 +450,8 @@ async def download_torrent_tasks(
                             )
                             await progressive.submit_ready_parts()
                             await progressive.collect_completed()
+                            # Unchanged polling data is a no-op; revised progress,
+                            # state transitions and acknowledgements apply now.
                             sync_group_file_task(item)
 
                             if pieces_complete and progressive.complete:

@@ -214,7 +214,8 @@ async def register_group_file_task(
     return task
 
 
-def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
+def sync_group_file_task(item: dict, *, refresh_parent: bool = True,
+                         force: bool = False) -> bool:
     """Project a per-file progress row into canonical task/parent state.
 
     Callers batching siblings can suppress immediate parent aggregation and
@@ -227,7 +228,7 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
     task_id = str(item.get("_task_id") or "")
     task = upload_manager.get_file_task(task_id) if task_id else None
     if task is None:
-        return
+        return False
     resolved_name = str(item.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     if resolved_name:
         task.original_filename = resolved_name[:500]
@@ -249,16 +250,6 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         "cancelled": FileTaskStatus.CANCELLED,
         "skipped": FileTaskStatus.SKIPPED,
     }.get(item_status)
-    # Lifecycle changes are structural. Apply a legal transition only when the
-    # effective state changes; repeated snapshots are progress-only.
-    if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
-        upload_manager.transition_task(
-            task_id,
-            target,
-            error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
-            error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
-            message=str(item.get("message") or ""),
-        )
     transferred = max(
         0,
         int(item.get("progress_transfer") if item.get("progress_transfer") is not None else max(
@@ -270,6 +261,25 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         0, int(item.get("download_total") or 0),
         int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
     )
+    signature = (resolved_name[:500], target, transferred, total, str(item.get("message") or "")[:300])
+    if not force and item.get("_manager_sync_signature") == signature and (
+        task.original_filename == signature[0]
+        and task.status == (target or task.status)
+        and task.progress_bytes == transferred
+        and task.progress_total == total
+        and task.message == signature[4]
+    ):
+        return False
+    # Lifecycle changes are structural. Apply a legal transition only when the
+    # effective state changes; repeated snapshots are progress-only.
+    if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
+        upload_manager.transition_task(
+            task_id,
+            target,
+            error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
+            error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
+            message=str(item.get("message") or ""),
+        )
     # Transfer counters/message are progress-only. The manager applies their
     # deltas without enumerating siblings; lifecycle transitions above remain
     # immediate even inside a deferred parent-refresh batch.
@@ -277,6 +287,8 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         task_id, transferred, total, str(item.get("message") or ""),
         refresh_parent=refresh_parent,
     )
+    item["_manager_sync_signature"] = signature
+    return True
 
 
 @asynccontextmanager
