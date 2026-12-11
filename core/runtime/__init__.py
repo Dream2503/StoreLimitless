@@ -6,6 +6,7 @@ from pathlib import Path
 from shutil import which
 from socket import AF_INET, SOCK_DGRAM, socket
 from subprocess import Popen, TimeoutExpired, run as subprocess_run
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request as URLRequest, build_opener
 
@@ -129,23 +130,38 @@ def register_cloudflare_backend_tunnel(api_url: str) -> bool:
             headers={"User-Agent": "StoreLimitless-Backend/1.0", "Accept": "application/json"},
             method="GET",
         )
-        with build_opener(_NoRegistrationRedirect()).open(verify_request, timeout=15) as response:
-            verify_status = response.status
-            verify_body = response.read(4096)
-        try:
-            registered = json.loads(verify_body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            registered = None
-        actual_url = registered.get("api_url") if isinstance(registered, dict) else None
-        if verify_status != 200 or actual_url != expected_url:
-            write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                      f"Registry verification failed: HTTP {verify_status}; expected the newly generated tunnel; "
-                      f"response={_safe_registration_body(verify_body)}")
-            return False
+        verify_status = 0
+        verify_body = b""
+        # KV replication is eventually consistent across Cloudflare locations.
+        # Poll long enough for its documented propagation window instead of
+        # treating an immediate stale edge read as a failed write.
+        for check in range(1, 16):
+            try:
+                with build_opener(_NoRegistrationRedirect()).open(verify_request, timeout=10) as response:
+                    verify_status = response.status
+                    verify_body = response.read(4096)
+            except HTTPError as exc:
+                verify_status = exc.code
+                verify_body = exc.read(4096)
+                exc.close()
+            try:
+                registered = json.loads(verify_body)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                registered = None
+            actual_url = registered.get("api_url") if isinstance(registered, dict) else None
+            if verify_status == 200 and actual_url == expected_url:
+                write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                          f"Verified Cloudflare registry points to the newly generated tunnel: {expected_url}")
+                return True
+            if check < 15:
+                write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                          f"Registry read-after-write check {check}/15 has not propagated yet; retrying in 5 seconds.")
+                sleep(5)
 
-        write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  f"Verified Cloudflare registry points to the newly generated tunnel: {expected_url}")
-        return True
+        write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  f"Registry verification failed after 75 seconds: HTTP {verify_status}; "
+                  f"response={_safe_registration_body(verify_body)}")
+        return False
     except HTTPError as exc:
         body = exc.read(4096)
         write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
