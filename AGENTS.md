@@ -322,21 +322,7 @@ Required maintenance procedure:
 
 - **2026-12-11:** `core/main.py` initializes the optional Vite process handle before the hosting-mode branch because shutdown cleanup runs for every mode. This prevents a VM/CLOUD startup failure from being masked by `UnboundLocalError`; it does not replace the VM Worker's separate `/health` origin check.
 
-- **2026-12-11:** VM proxying now clones the incoming `Request` with the target URL changed and removes/rebuilds forwarded headers on the clone. This preserves original streamed upload bodies and request semantics without buffering payloads.
-
-- **2026-12-11:** VM Worker proxy request construction explicitly marks streamed request bodies with `duplex: "half"`, keeping streamed PUT uploads compatible with Fetch runtimes and the Node integration harness.
-
-- **2026-12-11:** Cloudflare VM proxy behavior has a Node runtime harness covering ranged GET/If-Range, streamed PUT bodies, upstream response metadata and Vary, CORS preflight, VM versus Worker health, invalid-origin fail-closed behavior, and share redirects. CI runs it with `node --test tests/cloudflare_vm_worker.test.mjs`.
-
-- **2026-12-11:** Vercel's static frontend build compiles the stable Worker API origin and explicit VM mode. The frontend prefers backend runtime `HOST_MODE` and falls back to `VITE_HOST_MODE` for static hosting, preventing VM clients from attempting Quick Tunnel discovery. The mode is included in the build fingerprint.
-
-- **2026-12-11:** VM `/health` now passes through to FastAPI so startup probes validate the actual backend; `/worker-health` is the Worker-only status endpoint. VM proxy CORS augmentation preserves upstream `Vary` values.
-
-- **2026-12-11:** Cloudflare VM deploy validation now runs before local secrets are loaded, so invalid VM origins fail deterministically without Cloudflare credentials. CDN preflight mirrors the application public-stream contract, including conditional/range headers, Media3 playback identity headers and exposed audio-cache readiness metadata; opaque-origin public media CORS remains supported.
-
-- **2026-12-11:** Cloudflare deployment supports explicit `CLOUDFLARE_BACKEND_MODE=cloud|vm`. VM mode validates and binds `VM_BACKEND_ORIGIN`; omitted mode remains CLOUD. The CDN Worker handles credentialed frontend CORS preflight locally before proxying VM requests. Focused deployment and routing regressions run without Cloudflare credentials or network access.
-
-- **2026-12-11:** Hosting configuration supports validated `HOST=LOCAL|CLOUD|VM`. VM mode uses `VM_BACKEND_URL` for the public Worker API origin, skips Quick Tunnel startup and registration, and relies on the CDN Worker `BACKEND_MODE=vm` plus `VM_BACKEND_ORIGIN` binding to proxy requests to the VM. LOCAL/CLOUD startup behavior and desktop release overlays remain separate.
+- **2026-12-11:** The separate VM hosting mode and its fixed-origin proxy deployment have been retired. Supported modes are `LOCAL` and `CLOUD`; the legacy `HOST=VM` selector is normalized to `CLOUD` for existing installations. Both local and VM machines in CLOUD mode start a random Cloudflare Quick Tunnel, register its HTTPS origin through the authenticated CDN Worker endpoint, and use Workers KV key `current-tunnel` as the shared current-origin record. The CDN Worker proxies requests to that origin with streaming and no-store semantics; the WebDAV Worker reads the same record and forwards DAV traffic to the tunnel's `/webdav` path. Keep both Worker sources in `backend/cloudflare/` and deploy both through `./build.sh proxy`. Do not reintroduce a fixed VM origin, `HOST=VM` branch, named tunnel token/hostname settings, or direct-IP origin authentication.
 
 - **2026-12-11:** Upload Manager Phase 10 removes the public legacy ticket adapter API and migrates standalone upload/download, clipboard, and text-edit entry points to `upload_manager.file_task_slot()`. The manager owns task registration, admission, cancellation, completion/failure, and cleanup. Nested uploads inherit the active task lease. Direct HTTP size corrections continue to requeue the same canonical task. Only private scheduler primitives create and release disk tickets.
 
