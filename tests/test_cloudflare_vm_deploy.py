@@ -1,0 +1,98 @@
+"""Focused Cloudflare VM deploy and proxy regressions; no external services required."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "scripts" / "internal" / "deploy-cloudflare.py"
+WORKER = ROOT / "backend" / "cloudflare" / "worker.mjs"
+
+
+class CloudflareVMDeployTests(unittest.TestCase):
+    def run_script(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        for key in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_BACKEND_MODE", "VM_BACKEND_ORIGIN"):
+            env.pop(key, None)
+        env.update(extra)
+        return subprocess.run(
+            [sys.executable, str(DEPLOY)],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_missing_credentials_fails_before_network_access(self) -> None:
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLOUDFLARE_API_TOKEN", result.stderr)
+
+    def test_vm_mode_requires_origin_before_network_access(self) -> None:
+        result = self.run_script(
+            CLOUDFLARE_BACKEND_MODE="vm",
+            CLOUDFLARE_API_TOKEN="not-a-real-token",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VM_BACKEND_ORIGIN", result.stderr)
+
+    def test_vm_mode_rejects_http_origin_before_network_access(self) -> None:
+        result = self.run_script(
+            CLOUDFLARE_BACKEND_MODE="vm",
+            VM_BACKEND_ORIGIN="http://vm.example.com",
+            CLOUDFLARE_API_TOKEN="not-a-real-token",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("public HTTPS origin", result.stderr)
+
+    def test_vm_mode_rejects_worker_self_reference_before_network_access(self) -> None:
+        result = self.run_script(
+            CLOUDFLARE_BACKEND_MODE="vm",
+            VM_BACKEND_ORIGIN="https://cdn.storelimitless.workers.dev",
+            CLOUDFLARE_API_TOKEN="not-a-real-token",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must not point back", result.stderr)
+
+    def test_vm_mode_rejects_credentials_and_paths(self) -> None:
+        for origin in ("https://user:pass@vm.example.com", "https://vm.example.com/api"):
+            with self.subTest(origin=origin):
+                result = self.run_script(
+                    CLOUDFLARE_BACKEND_MODE="vm",
+                    VM_BACKEND_ORIGIN=origin,
+                    CLOUDFLARE_API_TOKEN="not-a-real-token",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("public HTTPS origin", result.stderr)
+
+    def test_default_deployment_mode_remains_cloud(self) -> None:
+        self.assertIn(
+            'os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud")',
+            DEPLOY.read_text(encoding="utf-8"),
+        )
+
+    def test_worker_preflight_is_local_and_credentialed(self) -> None:
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn('if (request.method === "OPTIONS") return preflight(request);', source)
+        self.assertIn('"Access-Control-Allow-Credentials", "true"', source)
+        self.assertIn('"Access-Control-Allow-Headers"', source)
+        self.assertIn('"Access-Control-Max-Age"', source)
+
+    def test_worker_vm_proxy_preserves_range_and_streaming_body(self) -> None:
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn("const headers = new Headers(request.headers);", source)
+        self.assertNotIn('headers.delete("range")', source.lower())
+        self.assertIn('body: ["GET","HEAD"].includes(request.method) ? undefined : request.body', source)
+        self.assertIn("new Response(response.body", source)
+
+    def test_worker_rejects_unknown_backend_mode(self) -> None:
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn('backendMode !== "cloud" && backendMode !== "vm"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

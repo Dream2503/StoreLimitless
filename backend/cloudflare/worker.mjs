@@ -11,18 +11,34 @@ export function tunnelOrigin(value) {
     return u.origin;
   } catch { return null; }
 }
+function corsHeaders(request) {
+  const headers = new Headers({
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, X-Requested-With",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, Retry-After",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin",
+  });
+  if (request?.headers.get("Origin") === FRONTEND) {
+    headers.set("Access-Control-Allow-Origin", FRONTEND);
+    headers.set("Access-Control-Allow-Credentials", "true");
+  }
+  return headers;
+}
+function preflight(request) {
+  const headers = corsHeaders(request);
+  headers.set("Cache-Control", "private, no-store, max-age=0");
+  return new Response(null, {status:204, headers});
+}
 function json(data, status=200, request) {
   const headers = new Headers(noStore);
   headers.set("Content-Type","application/json");
-  headers.set("Vary","Origin");
-  if (request?.headers.get("Origin") === FRONTEND) headers.set("Access-Control-Allow-Origin", FRONTEND);
+  for (const [name, value] of corsHeaders(request)) headers.set(name, value);
   return new Response(JSON.stringify(data), {status,headers});
 }
 function redirect(url, request) {
   const headers = new Headers({...noStore,Location:url.href});
-  const requestOrigin = request?.headers.get("Origin");
-  if (requestOrigin === FRONTEND || requestOrigin === "null") headers.set("Access-Control-Allow-Origin", requestOrigin);
-  headers.set("Vary","Origin");
+  for (const [name, value] of corsHeaders(request)) headers.set(name, value);
   return new Response(null,{status:307,headers});
 }
 async function authorized(request, env) {
@@ -100,13 +116,7 @@ async function proxyToVM(request, env, url) {
   };
   const response = await fetch(new Request(target.href, init));
   const responseHeaders = new Headers(response.headers);
-  if (request.headers.get("Origin") === FRONTEND) {
-    responseHeaders.set("Access-Control-Allow-Origin", FRONTEND);
-    responseHeaders.set("Access-Control-Allow-Credentials", "true");
-    responseHeaders.set("Access-Control-Expose-Headers",
-      "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, Retry-After");
-    responseHeaders.append("Vary", "Origin");
-  }
+  for (const [name, value] of corsHeaders(request)) responseHeaders.set(name, value);
   return new Response(response.body, {status: response.status, statusText: response.statusText, headers: responseHeaders});
 }
 
@@ -116,9 +126,12 @@ export default {
     // Do not expose the CDN API from the retired Worker role.
     if (env.ROLE !== "cdn") return json({error:"Worker retired or unconfigured"},410,request);
     try {
-      if (url.pathname==="/health") return json({ok:true,worker:"cdn",registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")});
+      const backendMode = String(env.BACKEND_MODE || "cloud").toLowerCase();
+      if (url.pathname==="/health") return json({ok:true,worker:"cdn",backendMode,registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")},200,request);
+      if (backendMode !== "cloud" && backendMode !== "vm") return json({error:"Unsupported backend mode"},503,request);
+      if (request.method === "OPTIONS") return preflight(request);
       // VM requests bypass the tunnel registry and are streamed to the configured VM origin.
-      if (String(env.BACKEND_MODE || "").toLowerCase() === "vm") {
+      if (backendMode === "vm") {
         if (["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
           const target = new URL(FRONTEND); target.pathname = url.pathname; target.search = url.search;
           return redirect(target, request);

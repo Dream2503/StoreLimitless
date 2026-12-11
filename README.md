@@ -79,7 +79,7 @@ HOST=VM
 VM_BACKEND_URL=https://cdn.storelimitless.workers.dev
 ```
 
-`VM_BACKEND_URL` is the public HTTPS API origin consumed by the frontend and generated public links. It is not the VM's internal bind address. The backend continues to listen on port 8000 on the VM. Configure the Cloudflare Worker with `BACKEND_MODE=vm` and `VM_BACKEND_ORIGIN=https://YOUR-VM-ORIGIN`. The VM origin must be reachable by Cloudflare, use HTTPS, and must not be the Worker hostname. The Worker forwards request paths, query strings, authorization and Range headers and streams response bodies. Restrict the VM origin so it is not an unintended public bypass, and configure TLS/firewall access for the Worker-to-VM connection.
+`VM_BACKEND_URL` is the public HTTPS API origin consumed by the frontend and generated public links. It is not the VM's internal bind address. The backend continues to listen on port 8000 on the VM. Deploy the Worker in VM mode with `CLOUDFLARE_BACKEND_MODE=vm VM_BACKEND_ORIGIN=https://YOUR-VM-ORIGIN ./build.sh proxy`. The deployment script validates the origin and binds it as a Worker variable; omitting `CLOUDFLARE_BACKEND_MODE` preserves CLOUD mode. The VM origin must be reachable by Cloudflare, use HTTPS, and must not be the Worker hostname. The Worker forwards request paths, query strings, authorization and Range headers and streams response bodies. Restrict the VM origin so it is not an unintended public bypass, and configure TLS/firewall access for the Worker-to-VM connection.
 
 Do not set `VM_BACKEND_URL` for LOCAL or CLOUD. An unsupported `HOST` value fails during startup with the supported values in the error message.
 
@@ -876,7 +876,7 @@ FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Androi
 
 Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
 
-The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
+The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS. Deploy the Worker with `./build.sh proxy` and `CLOUDFLARE_API_TOKEN` in the shell; it derives the tunnel registration key automatically. VM routing is opt-in via `CLOUDFLARE_BACKEND_MODE=vm` and `VM_BACKEND_ORIGIN`. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
 
 ## Database model
 

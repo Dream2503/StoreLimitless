@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Cloudflare deployment supports explicit `CLOUDFLARE_BACKEND_MODE=cloud|vm`. VM mode validates and binds `VM_BACKEND_ORIGIN`; omitted mode remains CLOUD. The CDN Worker handles credentialed frontend CORS preflight locally before proxying VM requests. Focused deployment and routing regressions run without Cloudflare credentials or network access.
+
 - **2026-12-11:** Hosting configuration supports validated `HOST=LOCAL|CLOUD|VM`. VM mode uses `VM_BACKEND_URL` for the public Worker API origin, skips Quick Tunnel startup and registration, and relies on the CDN Worker `BACKEND_MODE=vm` plus `VM_BACKEND_ORIGIN` binding to proxy requests to the VM. LOCAL/CLOUD startup behavior and desktop release overlays remain separate.
 
 - **2026-12-11:** Upload Manager Phase 10 removes the public legacy ticket adapter API and migrates standalone upload/download, clipboard, and text-edit entry points to `upload_manager.file_task_slot()`. The manager owns task registration, admission, cancellation, completion/failure, and cleanup. Nested uploads inherit the active task lease. Direct HTTP size corrections continue to requeue the same canonical task. Only private scheduler primitives create and release disk tickets.
