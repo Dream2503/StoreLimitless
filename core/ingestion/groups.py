@@ -249,6 +249,8 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         "cancelled": FileTaskStatus.CANCELLED,
         "skipped": FileTaskStatus.SKIPPED,
     }.get(item_status)
+    # Lifecycle changes are structural. Apply a legal transition only when the
+    # effective state changes; repeated snapshots are progress-only.
     if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
         upload_manager.transition_task(
             task_id,
@@ -268,6 +270,9 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         0, int(item.get("download_total") or 0),
         int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
     )
+    # Transfer counters/message are progress-only. The manager applies their
+    # deltas without enumerating siblings; lifecycle transitions above remain
+    # immediate even inside a deferred parent-refresh batch.
     upload_manager.update_task_progress(
         task_id, transferred, total, str(item.get("message") or ""),
         refresh_parent=refresh_parent,

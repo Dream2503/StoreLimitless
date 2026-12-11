@@ -423,6 +423,8 @@ to enter admission. Queue or re-queue a known-size task with `await upload_manag
 `retry_file_task(...)` for a drained failed/cancelled attempt or a pre-write size correction, and
 `resize_waiting_file_task(...)` only before a browser writer enters. Update the task's stage with
 `transition_task(task_id, status)` and byte progress with `update_task_progress(task_id, transferred, total)`.
+For grouped source snapshots, lifecycle projection and transfer progress are separate operations: a child stage or terminal-state change is sent through the manager transition API only when the effective state changes; subsequent progress-only snapshots update bytes, totals, percentage and message through incremental parent deltas. Structural transitions stay immediate even inside a refresh batch, while derived parent presentation is finalized at the existing batch boundary.
+
 Request cancellation with `await upload_manager.cancel_file_task(task_id)`; active reservations remain
 visible and held until the writer exits its admission context and cleanup completes. Read-only helpers
 include `snapshot(...)`, `queue_positions()`, `capacity()`, and `current_reservation()`; reservation

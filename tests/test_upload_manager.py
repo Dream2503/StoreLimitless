@@ -465,6 +465,75 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.completed_tasks, 0)
         self.assertEqual(parent.progress_bytes, 100)
 
+    async def test_grouped_progress_only_snapshots_skip_repeated_lifecycle_transitions(self):
+        parent_id = "grouped-progress-only"
+        parent = ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="Progress only", destination_directory="/home",
+        )
+        item = {
+            "file_index": 3, "name": "progress.bin", "status": "downloading",
+            "message": "Downloading selected file", "size": 100,
+            "download_total": 100, "upload_total": 100,
+            "download_transfer": 10, "upload_transfer": 0,
+        }
+        task = await register_group_file_task(
+            parent_id, item, username="alice", source_type="torrent",
+            destination_directory="/home", estimated_size=100,
+            root=queue.TRANSFER_PATH / "grouped-sync" / "progress-only",
+        )
+        queue.upload_manager.transition_task(
+            task.task_id, FileTaskStatus.DOWNLOADING, message="Downloading",
+        )
+        transitions = []
+        original_transition = queue.upload_manager.transition_task
+
+        def record_transition(*args, **kwargs):
+            transitions.append((args, kwargs))
+            return original_transition(*args, **kwargs)
+
+        with patch.object(queue.upload_manager, "transition_task", side_effect=record_transition):
+            for transferred in (10, 20, 20, 45, 45):
+                item["download_transfer"] = transferred
+                sync_group_file_task(item)
+
+        self.assertEqual(transitions, [])
+        self.assertEqual(task.status, FileTaskStatus.DOWNLOADING)
+        self.assertEqual(task.progress_bytes, 45)
+        self.assertEqual(task.progress_total, 100)
+        self.assertEqual(parent.progress_bytes, 45)
+        self.assertEqual(parent.progress_total, 100)
+        self.assertEqual(parent._active_tasks, 1)
+
+    async def test_grouped_terminal_transition_is_not_deferred_with_progress_reporting(self):
+        parent_id = "grouped-structural-change"
+        parent = ensure_group_parent(
+            parent_id, username="alice", source_type="torrent",
+            name="Structural", destination_directory="/home",
+        )
+        item = {
+            "file_index": 4, "name": "complete.bin", "status": "downloading",
+            "message": "Downloading", "size": 100,
+            "download_total": 100, "upload_total": 100,
+            "download_transfer": 100, "upload_transfer": 100,
+        }
+        task = await register_group_file_task(
+            parent_id, item, username="alice", source_type="torrent",
+            destination_directory="/home", estimated_size=100,
+            root=queue.TRANSFER_PATH / "grouped-sync" / "structural",
+        )
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+        with queue.upload_manager.batch_parent_refreshes():
+            item.update(status="completed", message="Completed")
+            sync_group_file_task(item, refresh_parent=False)
+            # Structural counters change immediately; derived parent presentation
+            # is finalized when the current batch is flushed.
+            self.assertEqual(parent.completed_tasks, 1)
+            self.assertEqual(parent._active_tasks, 0)
+            self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertEqual(parent.status, "completed")
+        self.assertEqual(parent.progress_bytes, 100)
+
     async def test_completed_http_directory_record_is_skipped_without_admission(self):
         parent_id = "http-directory-skip"
         parent = ensure_group_parent(
