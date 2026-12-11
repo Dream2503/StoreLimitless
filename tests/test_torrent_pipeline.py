@@ -363,7 +363,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     estimated_size=100, defer_admission=True,
                 )
                 manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
                 items.append(item)
 
             with manager.batch_parent_refreshes():
