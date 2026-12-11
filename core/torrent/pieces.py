@@ -316,7 +316,6 @@ class ProgressiveTorrentUploader:
         progress,
         producer,
         on_acknowledged: Callable[[int], None] | None = None,
-        on_part_acknowledged: Callable[[int, int], None] | None = None,
         retry_delay: float = 2.0,
     ):
         self.layout = layout
@@ -326,7 +325,6 @@ class ProgressiveTorrentUploader:
         self.progress = progress
         self.producer = producer
         self.on_acknowledged = on_acknowledged
-        self.on_part_acknowledged = on_part_acknowledged
         self.retry_delay = max(0.0, float(retry_delay))
         self.submitted: set[int] = set()
         self.references: dict[int, str] = {}
@@ -338,6 +336,7 @@ class ProgressiveTorrentUploader:
             1, int(getattr(storage, "MAX_PARALLEL_UPLOADS", 48)),
         )
         self._tasks: dict[int, asyncio.Task] = {}
+        self._dispatch_lock = asyncio.Lock()
 
     @property
     def complete(self) -> bool:
@@ -355,25 +354,28 @@ class ProgressiveTorrentUploader:
         Discord's shared fair scheduler separately enforces the application-wide
         48 active-payload limit and lazily invokes each payload factory.
         """
-        available = self._max_scheduled_parts - len(self._tasks)
-        if available <= 0:
-            return 0
-        ready = self.layout.ready_parts(self.reader.handle, self.submitted)
-        if not ready:
-            return 0
-        dispatch = ready[:available]
-        required_pieces = {
-            piece for part in dispatch for piece in part.pieces
-        }
-        await self.reader.flush_verified_pieces(required_pieces)
-        added = 0
-        for part in dispatch:
-            if part.index in self.submitted:
-                continue
-            self.submitted.add(part.index)
-            self._tasks[part.index] = asyncio.create_task(self._upload_part(part))
-            added += 1
-        return added
+        # The native flush is an await point. Serialize readiness discovery through
+        # task registration so concurrent pollers cannot both dispatch the same part.
+        async with self._dispatch_lock:
+            available = self._max_scheduled_parts - len(self._tasks)
+            if available <= 0:
+                return 0
+            ready = self.layout.ready_parts(self.reader.handle, self.submitted)
+            if not ready:
+                return 0
+            dispatch = ready[:available]
+            required_pieces = {
+                piece for part in dispatch for piece in part.pieces
+            }
+            await self.reader.flush_verified_pieces(required_pieces)
+            added = 0
+            for part in dispatch:
+                if part.index in self.submitted:
+                    continue
+                self.submitted.add(part.index)
+                self._tasks[part.index] = asyncio.create_task(self._upload_part(part))
+                added += 1
+            return added
 
     async def _upload_part(self, part: TorrentPart) -> str:
         part_number = part.index + 1
@@ -428,8 +430,6 @@ class ProgressiveTorrentUploader:
             self.references[index] = reference
             self.uploaded_bytes += part.length
             completed += part.length
-            if self.on_part_acknowledged is not None:
-                self.on_part_acknowledged(index, self.uploaded_bytes)
             if self.on_acknowledged is not None:
                 self.on_acknowledged(self.uploaded_bytes)
         if failure is not None:
