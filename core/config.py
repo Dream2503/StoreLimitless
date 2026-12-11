@@ -13,6 +13,22 @@ from typing import Literal, TextIO
 
 from filelock import FileLock
 
+try:
+    from core.utils import env as local_env
+except ModuleNotFoundError as error:
+    if error.name != "core.utils.env":
+        raise
+    local_env = None
+
+
+def _config_value(name: str, default: str = "") -> str:
+    """Prefer the developer's ignored core/utils/env.py, with environment fallback."""
+    configured = getattr(local_env, name, None) if local_env is not None else None
+    if configured is None:
+        configured = os.environ.get(name, default)
+    return str(configured).strip()
+
+
 class HostingMode(str, Enum):
     """Supported StoreLimitless hosting modes."""
 
@@ -27,7 +43,7 @@ HOST: Literal["LOCAL", "CLOUD", "VM"] = "LOCAL"
 
 def _resolve_hosting_mode() -> HostingMode:
     """Read and validate the single HOST selector; LOCAL remains the default."""
-    value = os.environ.get("HOST", HOST).strip().upper()
+    value = _config_value("HOST", HOST).upper()
     try:
         return HostingMode(value)
     except ValueError as error:
@@ -41,12 +57,12 @@ HOST_MODE: HostingMode = _resolve_hosting_mode()
 HOST = HOST_MODE.value
 
 # Stable public API URL and the named Tunnel connector configuration.
-VM_BACKEND_URL = os.environ.get(
+VM_BACKEND_URL = _config_value(
     "VM_BACKEND_URL", "https://cdn.storelimitless.workers.dev"
-).strip().rstrip("/")
-VM_TUNNEL_HOSTNAME = os.environ.get("VM_TUNNEL_HOSTNAME", "").strip().lower().rstrip(".")
-VM_TUNNEL_TOKEN = os.environ.get("VM_TUNNEL_TOKEN", "").strip()
-VM_TUNNEL_TOKEN_FILE = os.environ.get("VM_TUNNEL_TOKEN_FILE", "").strip()
+).rstrip("/")
+VM_TUNNEL_HOSTNAME = _config_value("VM_TUNNEL_HOSTNAME").lower().rstrip(".")
+VM_TUNNEL_TOKEN = _config_value("VM_TUNNEL_TOKEN")
+VM_TUNNEL_TOKEN_FILE = _config_value("VM_TUNNEL_TOKEN_FILE")
 
 if HOST_MODE is HostingMode.VM:
     from urllib.parse import urlsplit
