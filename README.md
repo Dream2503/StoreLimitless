@@ -454,9 +454,11 @@ Child workers created inside the scope inherit its pending-parent set. The owner
 set at a reporting boundary with `flush_parent_refresh_batch()`; each affected parent is then
 recomputed once while the scope stays open. The outer context flushes any remaining IDs.
 Progress updates inside the scope can pass `refresh_parent=False`; each affected parent is
-recomputed once when the outermost scope exits. Nested scopes share the pending-parent set.
-The context flushes in `finally`, including when a batch raises or is cancelled. This is a
-deferred full-refresh mechanism, not an incremental-counter implementation. The opt-in
+finalized once when the outermost scope exits. Nested scopes share the pending-parent set.
+The context flushes in `finally`, including when a batch raises or is cancelled. Parent task
+counts, lifecycle buckets, transferred bytes, and effective total bytes are maintained
+incrementally from before/after child deltas. Ordinary mutations do not scan sibling tasks;
+only the derived percentage and aggregate status are finalized at the batch boundary. The opt-in
 `enable_parent_refresh_probe()` diagnostic remains available to measure refresh counts,
 child inspections, and elapsed time during a bounded in-process window.
 
