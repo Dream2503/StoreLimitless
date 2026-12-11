@@ -35,13 +35,10 @@ from core.ingestion.sources import (
 from core.utils.env import GOOGLE_API_KEY
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
-    IngestionUploadTicket,
-    cancel_ingestion_upload,
-    enqueue_ingestion_upload,
-    ingestion_upload_slot,
-    staging_root, stop_staging, run_staging_thread, drain_task, require_staging_size,
-    guard_reserved_space,
+    upload_manager, staging_root, stop_staging, run_staging_thread,
+    drain_task, require_staging_size, guard_reserved_space, _active_leases,
 )
+from core.ingestion.task_models import FileTaskStatus, TERMINAL_TASK_STATUSES
 
 
 async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False, queue_slot_held: bool = False, staging_directory: Path | None = None) -> AsyncGenerator[Progress]:
@@ -66,21 +63,17 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
     # A direct YouTube invocation still enters the same global scheduler. The
     # source routes that already own a file-task lease pass queue_slot_held=True.
     if not queue_slot_held:
-        ticket = await enqueue_ingestion_upload(
-            file.name, file.username, size=None, shared_unknown=True,
-        )
-        try:
-            async with ingestion_upload_slot(ticket):
-                async for progress_value in download_processed_link(
-                    file, link, selected_torrent_files,
-                    playlist_metrics=playlist_metrics,
-                    queue_slot_held=True,
-                    staging_directory=ticket.root,
-                ):
-                    yield progress_value
-        finally:
-            if not ticket.claimed:
-                await cancel_ingestion_upload(ticket)
+        async with upload_manager.file_task_slot(
+            label=file.name, username=file.username, size=None,
+            shared_unknown=True, source_type="youtube",
+        ):
+            async for progress_value in download_processed_link(
+                file, link, selected_torrent_files,
+                playlist_metrics=playlist_metrics,
+                queue_slot_held=True,
+                staging_directory=staging_root(TRANSFER_PATH),
+            ):
+                yield progress_value
         return
 
     # Android's Chaquopy runtime is not a desktop Linux environment: it has
@@ -199,7 +192,7 @@ async def download_unprocessed_link(
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_task: Task[None] | None = None
     response: Response | None = initial_response
-    ticket: IngestionUploadTicket | None = None
+    task_id: str | None = None
     response_type: str | None = None
     request_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
     if referer:
@@ -254,20 +247,26 @@ async def download_unprocessed_link(
         progress.download_total = total_size
 
         if not queue_slot_held:
-            ticket = await enqueue_ingestion_upload(
-                file.name, file.username,
-                size=total_size if total_size > 0 else None,
-                root=temp_dir, shared_unknown=total_size <= 0,
+            task_id = uuid4().hex
+            task = await upload_manager.register_file_task(
+                task_id=task_id, username=file.username, source_type="http",
+                original_filename=file.name, estimated_size=total_size if total_size > 0 else None,
+                peak_staging_requirement=total_size if total_size > 0 else None,
+                root=temp_dir, shared_unknown=total_size <= 0, defer_admission=True,
+            )
+            await upload_manager.enqueue_file_task(
+                task.task_id, estimated_size=total_size if total_size > 0 else None,
+                peak_staging_requirement=total_size if total_size > 0 else None,
+                root=temp_dir, shared_unknown=total_size <= 0, unknown_size=total_size <= 0,
             )
             write_log(
                 "INFO", storage, "UPLOAD", file.username,
                 f"Queued direct-link transfer name={file.name!r} "
                 f"source_host={urlparse(link).hostname!r}; source download will start after a slot is acquired.",
             )
-            if not ticket.inherited:
-                yield progress
+            yield progress
 
-        slot_context = _empty_upload_slot() if queue_slot_held else ingestion_upload_slot(ticket)
+        slot_context = _empty_upload_slot() if queue_slot_held else upload_manager.admit_file_task(task_id)
         async with slot_context:
             if is_google_drive:
                 if output is None:
@@ -404,8 +403,10 @@ async def download_unprocessed_link(
         raise
 
     finally:
-        if ticket is not None and not ticket.claimed:
-            await cancel_ingestion_upload(ticket)
+        if task_id is not None:
+            task = upload_manager.get_file_task(task_id)
+            if task is not None and task.status not in TERMINAL_TASK_STATUSES:
+                await upload_manager.cancel_file_task(task_id, message="Direct HTTP transfer ended before completion")
         try:
             if response is not None:
                 response.close()

@@ -17,12 +17,7 @@ from core.ingestion.sources import download_google_drive_folder, is_google_drive
 from core.ingestion.http_directory import download_http_directory, inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, download_youtube_playlist
 from core.transfers.progress import Progress, upload_growing_file
-from core.ingestion.queue import (
-    IngestionUploadTicket,
-    cancel_ingestion_upload,
-    enqueue_ingestion_upload,
-    ingestion_upload_slot,
-)
+from core.ingestion.queue import upload_manager
 
 
 async def file_upload(
@@ -43,12 +38,7 @@ async def file_upload(
 
     storage = Discord
 
-    ticket: IngestionUploadTicket | None = None
-    if not queue_slot_held:
-        ticket = await enqueue_ingestion_upload(
-            file.name, file.username, size=max(int(total_size or 0), file_path.stat().st_size),
-            root=file_path.parent,
-        )
+    
 
     async def upload_and_finalize() -> AsyncGenerator[Progress]:
         """Upload the original and persist it when this caller owns finalization."""
@@ -104,14 +94,13 @@ async def file_upload(
             async for progress in upload_and_finalize():
                 yield progress
         else:
-            if ticket is None:
-                raise RuntimeError("The shared upload queue ticket was not initialized.")
-            async with ingestion_upload_slot(ticket):
+            async with upload_manager.file_task_slot(
+                label=file.name, username=file.username,
+                size=max(int(total_size or 0), file_path.stat().st_size),
+                root=file_path.parent, source_type="upload",
+            ):
                 async for progress in upload_and_finalize():
                     yield progress
-    finally:
-        if ticket is not None and not ticket.claimed:
-            await cancel_ingestion_upload(ticket)
 
 
 async def link_upload(
