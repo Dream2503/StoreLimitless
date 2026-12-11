@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import hmac
 import sys
 from contextlib import asynccontextmanager
 from time import perf_counter
@@ -17,48 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from backend.database.state_store import MemoryManager
 from backend.database.memory_state import StateLockError
 from backend.server.routers import auth, public
-from core.config import HOST, ORIGIN_AUTH_SECRET
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
-
-
-class VMOriginAuthMiddleware:
-    """Require the Worker-shared secret for VM API and WebDAV traffic.
-
-    The gate is intentionally inactive until STORELIMITLESS_ORIGIN_SECRET is set.
-    This lets the backend commit land before the Worker secret is installed.
-    """
-
-    _header = "x-storelimitless-origin-secret"
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = str(scope.get("path", ""))
-        protected = (
-            scope.get("type") == "http"
-            and HOST == "VM"
-            and bool(ORIGIN_AUTH_SECRET)
-            and path.startswith(("/api", "/auth", "/webdav"))
-            and path != "/health"
-        )
-        if not protected:
-            await self.app(scope, receive, send)
-            return
-
-        headers = {key.lower(): value for key, value in scope.get("headers", [])}
-        supplied = headers.get(self._header.encode("latin-1"), b"").decode("latin-1")
-        if not hmac.compare_digest(supplied, ORIGIN_AUTH_SECRET):
-            response = JSONResponse(
-                {"detail": "Origin authentication required"},
-                status_code=401,
-                headers={"Cache-Control": "no-store", "WWW-Authenticate": "Origin-Secret"},
-            )
-            await response(scope, receive, send)
-            return
-
-        await self.app(scope, receive, send)
 
 
 class RequestFlowLoggingMiddleware:
@@ -203,7 +162,6 @@ async def lifespan(application: FastAPI):
 
 app: FastAPI = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestFlowLoggingMiddleware)
-app.add_middleware(VMOriginAuthMiddleware)
 
 # Contended in-process state locks are recoverable. Return an explicit
 # retryable response rather than an uncaught ASGI error.
