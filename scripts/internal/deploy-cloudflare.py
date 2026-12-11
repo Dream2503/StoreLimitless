@@ -10,12 +10,6 @@ import runpy
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
 NAMESPACE = os.getenv("CLOUDFLARE_KV_NAMESPACE_ID", "fdfbdc22712b4cc8bf89f014126f0321")
-BACKEND_MODE = os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud").strip().lower()
-if BACKEND_MODE not in {"cloud", "vm"}:
-    raise SystemExit("CLOUDFLARE_BACKEND_MODE must be either 'cloud' or 'vm'.")
-# VM mode uses the same authenticated tunnel registry as CLOUD mode. The VM's
-# named Tunnel connector registers its hostname after the local API is healthy.
-# No fixed public VM origin is bound into this Worker.
 
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 local = ROOT / "core" / "utils" / "env.py"
@@ -67,4 +61,4 @@ for role in ("cdn",):
         + SOURCE + f"\r\n--{boundary}--\r\n".encode())
     api("PUT", f"/workers/scripts/{role}", body, f"multipart/form-data; boundary={boundary}")
     api("POST", f"/workers/scripts/{role}/subdomain", json.dumps({"enabled":True,"previews_enabled":False}).encode())
-    print(f"Deployed https://{role}.storelimitless.workers.dev (backend mode: {BACKEND_MODE}; tunnel registry enabled)")
+    print(f"Deployed https://{role}.storelimitless.workers.dev (Quick Tunnel registry enabled)")
