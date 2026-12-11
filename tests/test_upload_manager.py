@@ -1041,6 +1041,96 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
 
+    async def test_parent_refresh_batch_updates_children_and_refreshes_once(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-refresh-batch", username="alice", source_type="torrent",
+        )
+        for index in range(20):
+            await queue.upload_manager.register_file_task(
+                task_id=f"batch-child-{index}", parent_source_job_id=parent.job_id,
+                username="alice", source_type="torrent",
+                original_filename=f"child-{index}.bin", estimated_size=100,
+                defer_admission=True,
+            )
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            with queue.upload_manager.batch_parent_refreshes():
+                for index in range(20):
+                    queue.upload_manager.update_task_progress(
+                        f"batch-child-{index}", index + 1, 100,
+                        refresh_parent=False,
+                    )
+                with queue.upload_manager.batch_parent_refreshes():
+                    queue.upload_manager.update_task_progress(
+                        "batch-child-0", 50, 100, refresh_parent=False,
+                    )
+                self.assertEqual(parent.progress_bytes, 0)
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+
+        self.assertEqual(result["progress_updates"], 21)
+        self.assertEqual(result["refreshes"], 1)
+        self.assertEqual(result["child_inspections"], 20)
+        self.assertEqual(parent.progress_bytes, 50 + sum(range(2, 21)))
+        self.assertEqual(parent.progress_total, 20 * 100)
+
+    async def test_parent_refresh_batch_only_refreshes_affected_parents(self):
+        first = queue.upload_manager.register_parent_job(
+            "parent-refresh-first", username="alice",
+        )
+        second = queue.upload_manager.register_parent_job(
+            "parent-refresh-second", username="alice",
+        )
+        for parent, task_id in ((first, "refresh-first-child"), (second, "refresh-second-child")):
+            await queue.upload_manager.register_file_task(
+                task_id=task_id, parent_source_job_id=parent.job_id,
+                username="alice", source_type="torrent",
+                original_filename=f"{task_id}.bin", estimated_size=100,
+                defer_admission=True,
+            )
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            with queue.upload_manager.batch_parent_refreshes():
+                queue.upload_manager.update_task_progress(
+                    "refresh-first-child", 25, 100, refresh_parent=False,
+                )
+                queue.upload_manager.update_task_progress(
+                    "refresh-second-child", 50, 100, refresh_parent=False,
+                )
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+        self.assertEqual(result["refreshes"], 2)
+        self.assertEqual(result["child_inspections"], 2)
+        self.assertEqual(first.progress_bytes, 25)
+        self.assertEqual(second.progress_bytes, 50)
+
+    async def test_parent_refresh_batch_flushes_after_exception(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-refresh-exception", username="alice",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="refresh-exception-child", parent_source_job_id=parent.job_id,
+            username="alice", source_type="torrent",
+            original_filename="exception.bin", estimated_size=100,
+            defer_admission=True,
+        )
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "batch aborted"):
+                with queue.upload_manager.batch_parent_refreshes():
+                    queue.upload_manager.update_task_progress(
+                        task.task_id, 75, 100, refresh_parent=False,
+                    )
+                    raise RuntimeError("batch aborted")
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+        self.assertEqual(result["refreshes"], 1)
+        self.assertEqual(parent.progress_bytes, 75)
+        self.assertEqual(parent.progress_percent, 75.0)
+
     async def test_parent_refresh_baseline_counts_one_full_scan_per_progress_update(self):
         parent = queue.upload_manager.register_parent_job(
             "parent-refresh-baseline", username="alice", source_type="http_directory",
