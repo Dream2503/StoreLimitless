@@ -42,8 +42,10 @@ class CloudflareVMDeployTests(unittest.TestCase):
     def test_worker_runtime_harness_covers_quick_tunnel(self) -> None:
         harness = ROOT / "tests" / "cloudflare_vm_worker.test.mjs"
         content = harness.read_text(encoding="utf-8")
-        for expected in ("trycloudflare.com", "api/register", "Range", "no-store"):
+        worker = WORKER.read_text(encoding="utf-8")
+        for expected in ("trycloudflare.com", "api/register", "Range"):
             self.assertIn(expected, content)
+        self.assertIn("no-store", worker)
 
     def test_only_local_and_cloud_host_modes_remain(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
