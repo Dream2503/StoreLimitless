@@ -250,7 +250,8 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
         "skipped": FileTaskStatus.SKIPPED,
     }.get(item_status)
     if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
-        task.transition(
+        upload_manager.transition_task(
+            task_id,
             target,
             error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
             error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
@@ -313,24 +314,24 @@ async def group_file_slot(
     try:
         async with upload_manager.admit_file_task(task_id) as managed_task:
             item.update(status="connecting", message="Preparing to download")
-            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Preparing source download")
+            upload_manager.transition_task(task_id, FileTaskStatus.DOWNLOADING, message="Preparing source download")
             yield managed_task
             sync_group_file_task(item)
             if managed_task.status not in TERMINAL_TASK_STATUSES:
                 current = str(item.get("status") or "")
                 if current in {"completed"}:
-                    managed_task.transition(FileTaskStatus.COMPLETED, message="Completed")
+                    upload_manager.transition_task(task_id, FileTaskStatus.COMPLETED, message="Completed")
                 elif current in {"skipped"}:
-                    managed_task.transition(FileTaskStatus.SKIPPED, message=str(item.get("message") or "Skipped"))
+                    upload_manager.transition_task(task_id, FileTaskStatus.SKIPPED, message=str(item.get("message") or "Skipped"))
                 elif current in {"cancelled"}:
-                    managed_task.transition(FileTaskStatus.CANCELLED, message=str(item.get("message") or "Cancelled"))
+                    upload_manager.transition_task(task_id, FileTaskStatus.CANCELLED, message=str(item.get("message") or "Cancelled"))
                 elif current in {"error", "failed"}:
-                    managed_task.transition(
+                    upload_manager.transition_task(task_id, 
                         FileTaskStatus.FAILED, error=str(item.get("message") or "Import failed"),
                         error_type="GroupedImportFailed", message=str(item.get("message") or "Import failed"),
                     )
                 else:
-                    managed_task.transition(
+                    upload_manager.transition_task(task_id, 
                         FileTaskStatus.FAILED, error="Grouped worker exited without a terminal state",
                         error_type="IncompleteTask", message="Import failed",
                     )
