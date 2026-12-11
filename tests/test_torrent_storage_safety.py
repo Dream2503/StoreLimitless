@@ -9,6 +9,8 @@ import hashlib
 import tempfile
 import time
 import unittest
+
+from core.torrent.performance import enable_torrent_alert_categories
 from pathlib import Path
 
 try:
@@ -66,7 +68,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 "enable_upnp": False,
                 "enable_natpmp": False,
             })
-            session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
+            enable_torrent_alert_categories(session, lt)
             handle = None
             try:
                 params = lt.add_torrent_params()
@@ -313,7 +315,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     "enable_upnp": False,
                     "enable_natpmp": False,
                 })
-                session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
+                enable_torrent_alert_categories(session, lt)
                 params = lt.add_torrent_params()
                 params.ti = info
                 params.save_path = str(root)
@@ -492,7 +494,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 "enable_upnp": False,
                 "enable_natpmp": False,
             })
-            session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
+            enable_torrent_alert_categories(session, lt)
             handle = None
             try:
                 params = lt.add_torrent_params()
