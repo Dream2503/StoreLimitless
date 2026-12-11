@@ -12,9 +12,10 @@ from enum import Enum
 from typing import Literal, TextIO
 
 from filelock import FileLock
+from importlib import import_module
 
 try:
-    from core.utils import env as local_env
+    local_env = import_module("core.utils.env")
 except ModuleNotFoundError as error:
     if error.name != "core.utils.env":
         raise
