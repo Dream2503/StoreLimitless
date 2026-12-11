@@ -12,6 +12,7 @@
  */
 const runtimeConfig = window.STORELIMITLESS_CONFIG || {};
 const runtimeApiUrl = runtimeConfig.API_URL;
+export const IS_VM_HOST = false;
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
