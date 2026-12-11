@@ -18,11 +18,10 @@ class HostingMode(str, Enum):
 
     LOCAL = "LOCAL"
     CLOUD = "CLOUD"
-    VM = "VM"
 
 
 # The desktop builder depends on this typed literal and replaces its value in isolated LOCAL/CLOUD copies.
-HOST: Literal["LOCAL", "CLOUD", "VM"] = "LOCAL"
+HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 
 
 def _resolve_hosting_mode() -> HostingMode:
@@ -40,37 +39,6 @@ def _resolve_hosting_mode() -> HostingMode:
 HOST_MODE: HostingMode = _resolve_hosting_mode()
 HOST = HOST_MODE.value
 
-# Stable public API URL and the named Tunnel connector configuration.
-VM_BACKEND_URL = os.environ.get(
-    "VM_BACKEND_URL", "https://cdn.storelimitless.workers.dev"
-).strip().rstrip("/")
-VM_TUNNEL_HOSTNAME = os.environ.get("VM_TUNNEL_HOSTNAME", "").strip().lower().rstrip(".")
-VM_TUNNEL_TOKEN = os.environ.get("VM_TUNNEL_TOKEN", "").strip()
-VM_TUNNEL_TOKEN_FILE = os.environ.get("VM_TUNNEL_TOKEN_FILE", "").strip()
-
-if HOST_MODE is HostingMode.VM:
-    from urllib.parse import urlsplit
-
-    parsed_vm_backend = urlsplit(VM_BACKEND_URL)
-    if (
-        parsed_vm_backend.scheme != "https"
-        or parsed_vm_backend.hostname != "cdn.storelimitless.workers.dev"
-        or parsed_vm_backend.username
-        or parsed_vm_backend.password
-        or parsed_vm_backend.query
-        or parsed_vm_backend.fragment
-        or parsed_vm_backend.path not in {"", "/"}
-    ):
-        raise RuntimeError("HOST=VM requires VM_BACKEND_URL=https://cdn.storelimitless.workers.dev.")
-    if (
-        not VM_TUNNEL_HOSTNAME
-        or "." not in VM_TUNNEL_HOSTNAME
-        or any(not part or not part.replace("-", "").isalnum() for part in VM_TUNNEL_HOSTNAME.split("."))
-        or VM_TUNNEL_HOSTNAME in {"localhost", "cdn.storelimitless.workers.dev"}
-    ):
-        raise RuntimeError("HOST=VM requires VM_TUNNEL_HOSTNAME, the public hostname of your existing named Cloudflare Tunnel.")
-    if bool(VM_TUNNEL_TOKEN) == bool(VM_TUNNEL_TOKEN_FILE):
-        raise RuntimeError("Set exactly one of VM_TUNNEL_TOKEN or VM_TUNNEL_TOKEN_FILE.")
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 
