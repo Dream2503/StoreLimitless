@@ -31,7 +31,7 @@ class CloudflareQuickTunnelDeployTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLOUDFLARE_API_TOKEN", result.stderr)
 
-    def test_deploy_helper_uses_registry_without_fixed_vm_origin(self) -> None:
+    def test_deploy_helper_uses_registry_without_fixed_origin(self) -> None:
         source = DEPLOY.read_text(encoding="utf-8")
         self.assertIn("TUNNEL_REGISTRATION_KEY", source)
         self.assertIn("REGISTRY", source)
@@ -55,14 +55,14 @@ class CloudflareQuickTunnelDeployTests(unittest.TestCase):
         self.assertNotIn("129.203.8.72", source)
 
     def test_worker_runtime_harness_covers_quick_tunnel(self) -> None:
-        harness = ROOT / "tests" / "cloudflare_vm_worker.test.mjs"
+        harness = ROOT / "tests" / "cloudflare_worker.test.mjs"
         content = harness.read_text(encoding="utf-8")
         worker = WORKER.read_text(encoding="utf-8")
         for expected in ("trycloudflare.com", "api/register", "Range"):
             self.assertIn(expected, content)
         self.assertIn("no-store", worker)
 
-    def test_only_local_and_cloud_host_modes_remain(self) -> None:
+    def test_supported_host_modes_are_local_and_cloud(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
         packaged_frontend = (ROOT / "backend" / "server" / "frontend.py").read_text(encoding="utf-8")
