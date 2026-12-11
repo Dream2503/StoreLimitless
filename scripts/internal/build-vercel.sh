@@ -73,7 +73,7 @@ FRONTEND_DOMAIN="${VERCEL_FRONTEND_DOMAIN:-storelimitless.vercel.app}"
 BACKEND_DOMAIN="cdn.storelimitless.workers.dev"
 BACKEND_API_URL="https://${BACKEND_DOMAIN}"
 # Static Vercel output has no backend /config.js endpoint.
-FRONTEND_HOST_MODE="${VERCEL_FRONTEND_HOST_MODE:-VM}"
+FRONTEND_HOST_MODE="${VERCEL_FRONTEND_HOST_MODE:-CLOUD}"
 FRONTEND_PROJECT="${VERCEL_FRONTEND_PROJECT:-store-limitless-frontend}"
 VERCEL_SCOPE="${VERCEL_SCOPE:-store-limitless1}"
 EXPECTED_VERCEL_USER="${VERCEL_EXPECTED_USER:-}"
