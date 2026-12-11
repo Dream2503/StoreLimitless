@@ -450,6 +450,9 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(uploader.submitted, {0, 2, 5})
         self.assertEqual(set(uploader._tasks), {0, 2, 5})
 
+        # The first dispatch proves non-adjacent readiness; make the remaining
+        # parts ready before asking the helper to drain the complete file.
+        uploader.reader.handle.ready.update(range(6))
         self.assertTrue(await _drain(uploader))
         self.assertEqual(len(uploader.ordered_references()), 6)
         await uploader.close()
