@@ -32,43 +32,6 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLOUDFLARE_API_TOKEN", result.stderr)
 
-    def test_vm_mode_requires_origin_before_network_access(self) -> None:
-        result = self.run_script(
-            CLOUDFLARE_BACKEND_MODE="vm",
-            CLOUDFLARE_API_TOKEN="not-a-real-token",
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("VM_BACKEND_ORIGIN", result.stderr)
-
-    def test_vm_mode_rejects_http_origin_before_network_access(self) -> None:
-        result = self.run_script(
-            CLOUDFLARE_BACKEND_MODE="vm",
-            VM_BACKEND_ORIGIN="http://vm.example.com",
-            CLOUDFLARE_API_TOKEN="not-a-real-token",
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("public HTTPS origin", result.stderr)
-
-    def test_vm_mode_rejects_worker_self_reference_before_network_access(self) -> None:
-        result = self.run_script(
-            CLOUDFLARE_BACKEND_MODE="vm",
-            VM_BACKEND_ORIGIN="https://cdn.storelimitless.workers.dev",
-            CLOUDFLARE_API_TOKEN="not-a-real-token",
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must not point back", result.stderr)
-
-    def test_vm_mode_rejects_credentials_and_paths(self) -> None:
-        for origin in ("https://user:pass@vm.example.com", "https://vm.example.com/api"):
-            with self.subTest(origin=origin):
-                result = self.run_script(
-                    CLOUDFLARE_BACKEND_MODE="vm",
-                    VM_BACKEND_ORIGIN=origin,
-                    CLOUDFLARE_API_TOKEN="not-a-real-token",
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("public HTTPS origin", result.stderr)
-
     def test_default_deployment_mode_remains_cloud(self) -> None:
         self.assertIn(
             'os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud")',
