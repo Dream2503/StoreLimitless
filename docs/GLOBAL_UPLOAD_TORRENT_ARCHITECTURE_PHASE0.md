@@ -6,6 +6,8 @@
 **Audited HEAD:** `2e2c553eb7ae3bddd6c4c64a77b2b5d2a06de2ad`  
 **Scope:** Read-only implementation audit and design. No application code or runtime behavior is changed in this phase.
 
+> **Historical baseline, not current implementation guidance:** This document records the pre-migration state at the audited HEAD above. Its findings about sequential torrent uploads, per-file download windows, separate upload semaphores, and the absence of progressive part scheduling have been superseded. Current behavior is documented in the [README torrent flow](../README.md#torrent-download-and-upload-flow) and `AGENTS.md`. Do not use the Phase 0 findings below to infer current scheduling or concurrency behavior.
+
 ## Executive findings
 
 1. **The actual Discord send limit is already process-global at the storage boundary.** `Discord.upload()` acquires the class-level `Discord._upload_slots` semaphore, initialized from `Discord.MAX_PARALLEL_UPLOADS = 48`. Every current direct `storage.upload()` call found in the repository resolves to the same `Discord` class. The semaphore is therefore shared across browser, local-file, HTTP, Google Drive, YouTube, grouped, and torrent transfers in the single-backend-process architecture.
