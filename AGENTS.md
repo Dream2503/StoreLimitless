@@ -80,6 +80,8 @@ For every non-trivial task, use this workflow:
 
 ## 3. Product and architecture overview
 
+The Vercel frontend is a separately built static app and does not receive backend `/config.js`. Its VM build supplies `VITE_API_URL` as the stable Worker origin and `VITE_HOST_MODE=VM`; the frontend prefers runtime `HOST_MODE` when present and uses build mode as the static-host fallback. Keep both settings in the build fingerprint; `HOST` remains the sole backend hosting selector.
+
 StoreLimitless is a self-hosted, metadata-driven personal cloud-storage application. The tracked application combines:
 
 - **Frontend:** React with Vite, located in `frontend/`.
@@ -317,6 +319,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+
+- **2026-12-11:** Vercel's static frontend build compiles the stable Worker API origin and explicit VM mode. The frontend prefers backend runtime `HOST_MODE` and falls back to `VITE_HOST_MODE` for static hosting, preventing VM clients from attempting Quick Tunnel discovery. The mode is included in the build fingerprint.
 
 - **2026-12-11:** VM `/health` now passes through to FastAPI so startup probes validate the actual backend; `/worker-health` is the Worker-only status endpoint. VM proxy CORS augmentation preserves upstream `Vary` values.
 
