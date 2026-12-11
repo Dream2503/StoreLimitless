@@ -1041,6 +1041,63 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
 
+    async def test_parent_refresh_baseline_counts_one_full_scan_per_progress_update(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-refresh-baseline", username="alice", source_type="http_directory",
+        )
+        for index in range(12):
+            await queue.upload_manager.register_file_task(
+                task_id=f"baseline-child-{index}",
+                parent_source_job_id=parent.job_id,
+                username="alice", source_type="http",
+                original_filename=f"child-{index}.bin",
+                estimated_size=100,
+            )
+
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            for index in range(12):
+                queue.upload_manager.update_task_progress(
+                    f"baseline-child-{index}", index + 1, 100,
+                )
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+
+        # Baseline deliberately captures the current implementation:
+        # every child update refreshes and scans all 12 registered children.
+        self.assertEqual(result["progress_updates"], 12)
+        self.assertEqual(result["refreshes"], 12)
+        self.assertEqual(result["child_inspections"], 12 * 12)
+        self.assertEqual(result["existing_children"], 12 * 12)
+        self.assertEqual(parent.progress_bytes, sum(range(1, 13)))
+        self.assertEqual(parent.progress_total, 12 * 100)
+
+    async def test_parent_refresh_baseline_records_transition_and_registration_scans(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-refresh-transition-baseline", username="alice",
+            source_type="http_directory",
+        )
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            task = await queue.upload_manager.register_file_task(
+                task_id="transition-baseline-child",
+                parent_source_job_id=parent.job_id,
+                username="alice", source_type="http",
+                original_filename="child.bin", estimated_size=100,
+            )
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+
+        self.assertEqual(result["refreshes"], 5)
+        self.assertEqual(result["child_inspections"], 5)
+        self.assertEqual(parent.total_tasks, 1)
+        self.assertEqual(parent.completed_tasks, 1)
+        self.assertEqual(parent.status, "completed")
+
     async def test_parent_reports_partial_failures_after_mixed_outcomes(self):
         parent = queue.upload_manager.register_parent_job(
             "partial-failure-parent", username="alice", source_type="http_directory",
