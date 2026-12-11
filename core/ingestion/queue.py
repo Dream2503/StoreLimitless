@@ -896,6 +896,9 @@ class UploadManager:
         elif parent._active_tasks:
             parent.status = "active"
             parent.completed_at = None
+        elif parent._pending_tasks:
+            parent.status = "waiting"
+            parent.completed_at = None
         elif parent._child_count:
             parent.status = "waiting"
             parent.completed_at = None
@@ -1018,8 +1021,10 @@ class UploadManager:
         task.peak_staging_requirement = peak
         self._apply_task_state_change(task, before)
         if task.status == FileTaskStatus.PENDING:
-            task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
-                            message="Waiting for disk capacity")
+            self._apply_transition(
+                task, FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+                message="Waiting for disk capacity",
+            )
         task.queue_position = 1
         task.message = "Waiting for disk capacity"
         self._task_tickets[task_id] = ticket
@@ -1054,9 +1059,10 @@ class UploadManager:
             )
         except Exception as error:
             if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
-                task.transition(FileTaskStatus.FAILED, error=str(error),
-                                error_type=type(error).__name__, message="Retry admission failed")
-                self._refresh_parent(task.parent_source_job_id)
+                self._apply_transition(
+                    task, FileTaskStatus.FAILED, error=str(error),
+                    error_type=type(error).__name__, message="Retry admission failed",
+                )
             raise
 
     async def resize_waiting_file_task(self, task_id: str, *, estimated_size: int,
@@ -1092,6 +1098,17 @@ class UploadManager:
                         error: str = "", error_type: str = "",
                         message: str = "") -> FileTask:
         task = self._require_task(task_id)
+        self._apply_transition(task, status, error=error, error_type=error_type, message=message)
+        return task
+
+    def transition_task_instance(
+        self, task: FileTask, status: FileTaskStatus | str, *,
+        error: str = "", error_type: str = "", message: str = "",
+    ) -> FileTask:
+        """Transition a resolved task while maintaining its parent aggregate."""
+        registered = self._require_task(task.task_id)
+        if registered is not task:
+            raise RuntimeError("File task instance does not belong to this manager")
         self._apply_transition(task, status, error=error, error_type=error_type, message=message)
         return task
 
