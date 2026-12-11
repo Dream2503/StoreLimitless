@@ -975,8 +975,11 @@ class UploadManager:
         started = monotonic() if probe is not None else 0.0
         task = self._require_task(task_id)
         task.update_progress(transferred, total, message)
-        if refresh_parent or self._parent_refresh_batch.get() is not None:
-            self._refresh_parent(task.parent_source_job_id)
+        if not refresh_parent and self._parent_refresh_batch.get() is None:
+            raise RuntimeError(
+                "refresh_parent=False requires an active batch_parent_refreshes() scope"
+            )
+        self._refresh_parent(task.parent_source_job_id)
         if probe is not None:
             self._record_progress_update_duration(started)
         return task
@@ -1068,6 +1071,21 @@ class UploadManager:
             self._parent_refresh_batch.reset(token)
             for parent_id in pending:
                 self._refresh_parent_now(parent_id)
+
+    def parent_refresh_batch_active(self) -> bool:
+        """Return whether the current task is inside a parent-refresh batch."""
+        return self._parent_refresh_batch.get() is not None
+
+    def flush_parent_refresh_batch(self) -> int:
+        """Flush and clear the current context's deduplicated parent set."""
+        pending = self._parent_refresh_batch.get()
+        if not pending:
+            return 0
+        parent_ids = tuple(pending)
+        pending.clear()
+        for parent_id in parent_ids:
+            self._refresh_parent_now(parent_id)
+        return len(parent_ids)
 
     def _refresh_parent(self, parent_id: str) -> None:
         if not parent_id:
