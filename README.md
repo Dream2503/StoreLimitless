@@ -453,8 +453,9 @@ Parent aggregation can be grouped with `with upload_manager.batch_parent_refresh
 Child workers created inside the scope inherit its pending-parent set. The owner can flush the
 set at a reporting boundary with `flush_parent_refresh_batch()`; each affected parent is then
 recomputed once while the scope stays open. The outer context flushes any remaining IDs.
-Progress updates inside the scope can pass `refresh_parent=False`; each affected parent is
-finalized once when the outermost scope exits. Nested scopes share the pending-parent set.
+Progress updates inside the scope can pass `refresh_parent=False`; child contribution deltas
+update immediately, while derived aggregate status/percentage finalization is deduplicated per
+affected parent until the outermost scope exits. Nested scopes share the pending-parent set.
 The context flushes in `finally`, including when a batch raises or is cancelled. Parent task
 counts, lifecycle buckets, transferred bytes, and effective total bytes are maintained
 incrementally from before/after child deltas. Ordinary mutations do not scan sibling tasks;
