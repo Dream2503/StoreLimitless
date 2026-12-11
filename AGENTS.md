@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Upload Manager Phase 8 adds an isolated, repeatable microbenchmark at `scripts/benchmarks/upload_manager_phase8.py`. It measures incremental progress updates after registering 1k/10k/50k siblings, account-scoped snapshot serialization, and existing parent-refresh probe counters. It uses deferred admission and fresh manager instances, so it does not touch the global disk scheduler, staging filesystem, database, Discord, or libtorrent. Timings are diagnostic medians, not CI thresholds or production throughput claims.
+
 - **2026-12-11:** Upload Manager Phase 7 gives grouped workers a direct task-to-member index. Cancellation draining no longer scans the complete active-member registry for each worker, and drained/done workers release both registry references idempotently. The registry retains mutable progress rows only while workers are active or finalizing; canonical task/parent history remains intact for queue snapshots and tray history. No timed pruning of task history, upload payload, reservation, or native torrent state was introduced.
 
 - **2026-12-11:** Upload Manager Phase 6 separates torrent reporting from canonical child synchronization. The parent 200 ms refresh aggregates the unchanged tray snapshot and transfer-rate fields only; child FileTasks are synchronized by registration, worker lifecycle/progress, upload acknowledgements, and terminal/error/cancellation paths. This removes a full child scan of manager lookups/signature checks from each reporting poll. No executor, lock, queue, payload, piece-selection, or concurrency changes were introduced.

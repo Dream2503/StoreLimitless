@@ -410,6 +410,20 @@ Torrent parent progress refreshes are reporting-only: worker events synchronize 
 
 Grouped source workers use a direct task-to-member registry for cancellation and drain lookup. Active/finalizing workers retain their progress-row reference until their task is drained; both the worker's done callback and the drain path remove those registry references idempotently. Canonical task and parent history remains available for snapshots and tray history.
 
+
+
+#### Upload Manager Phase 8 performance benchmarks
+
+Run the isolated Upload Manager microbenchmarks from the repository root:
+
+```bash
+python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 50000 --repeats 5
+```
+
+The harness creates fresh in-memory `UploadManager` instances with deferred-admission tasks. It measures 1,000 byte-progress updates against one child after registering the requested number of siblings, then measures account-scoped snapshot serialization. Output includes Python/platform details, per-repeat samples, medians, task counts and the existing parent-refresh probe counters. It does not start the global disk scheduler, create staging files, use database credentials, contact Discord, or require libtorrent.
+
+These are diagnostic microbenchmarks, not CI timing gates and not end-to-end throughput claims. Progress updates should remain approximately independent of sibling count because parent contributions are delta-based; snapshots necessarily scale with the number of records returned. Compare medians on the same machine, interpreter, and workload. For real-world validation, separately measure RAM high-water marks and torrent/Discord throughput with repeatable fixtures before changing concurrency or admission settings.
+
 ### Central file-task model and queue snapshots
 
 The process-wide `upload_manager` exposes one canonical `FileTask` representation in
