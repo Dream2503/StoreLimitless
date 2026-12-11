@@ -175,7 +175,7 @@ The application provides these user-facing capabilities:
 
 ```
 
-The Vercel frontend is static and cannot receive backend `/config.js`; its build supplies `VITE_API_URL=https://cdn.storelimitless.workers.dev` and `VITE_HOST_MODE=VM` so it sends API/media traffic through the Worker without Quick Tunnel discovery. The build fingerprint includes the mode.
+The Cloudflare Worker VM proxy is exercised by `node --test tests/cloudflare_vm_worker.test.mjs`, which verifies range/validator forwarding, streaming uploads, response metadata, CORS, health routing, and share redirects. The Vercel frontend is static and cannot receive backend `/config.js`; its build supplies `VITE_API_URL=https://cdn.storelimitless.workers.dev` and `VITE_HOST_MODE=VM` so it sends API/media traffic through the Worker without Quick Tunnel discovery. The build fingerprint includes the mode.
 
 The Cloudflare CDN Worker supports two backend routing paths. In CLOUD mode it stores the active Quick Tunnel and registration timestamp in its registry; the Python process registers the tunnel at startup and browser sessions resolve it through GET /api/current-upstream before calling the tunnel directly. In VM mode the Worker proxies API, upload, download, and streaming requests to the configured VM HTTPS origin, preserving Range requests and streaming bodies without application processing. In both modes, /s and /f share pages open the Vercel frontend. Vercel hosts only the static React application. No private API response is cached.
 
