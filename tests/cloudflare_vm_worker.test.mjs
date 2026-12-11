@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../backend/cloudflare/worker.mjs";
+import worker, {tunnelOrigin} from "../backend/cloudflare/worker.mjs";
+
+test("tunnel origin accepts named hostnames and Quick Tunnels but rejects unsafe values", () => {
+  assert.equal(tunnelOrigin("https://vm-origin.example.com"), "https://vm-origin.example.com");
+  assert.equal(tunnelOrigin("https://random.trycloudflare.com"), "https://random.trycloudflare.com");
+  for (const value of [
+    "http://vm-origin.example.com",
+    "https://cdn.storelimitless.workers.dev",
+    "https://user:pass@vm-origin.example.com",
+    "https://vm-origin.example.com/path",
+    "https://vm-origin.example.com:8443",
+    "https://not a hostname",
+  ]) assert.equal(tunnelOrigin(value), null, value);
+});
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
