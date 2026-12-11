@@ -293,10 +293,10 @@ async def upload_file(
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
                     if latest and latest.get("cancelled"):
-                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                        upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                     return
                 try:
-                    managed_task.transition(FileTaskStatus.DOWNLOADING, message="Receiving browser upload")
+                    upload_manager.transition_task(job_id, FileTaskStatus.DOWNLOADING, message="Receiving browser upload")
                     file_path.parent.mkdir(parents=True, exist_ok=True)
                     file_path.touch(exist_ok=True)
                     new_state = {
@@ -320,15 +320,15 @@ async def upload_file(
                         final_message = "Upload failed: final status unavailable"
                     final_status = resolve_upload_job_status(final_message, latest or {})
                     if final_status == "completed":
-                        managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                        upload_manager.transition_task(job_id, FileTaskStatus.COMPLETED, message=final_message)
                     elif final_status == "cancelled" or (latest and latest.get("cancelled")):
-                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                        upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                     else:
-                        managed_task.transition(
+                        upload_manager.transition_task(job_id, 
                             FileTaskStatus.FAILED, error=final_message,
                             error_type="BrowserUploadFailed", message=final_message,
                         )
-                    managed_task.update_progress(
+                    upload_manager.update_task_progress(job_id, 
                         max(0, int(final_progress.transfer or 0)) if "final_progress" in locals() else 0,
                         file_size, final_message,
                     )
@@ -352,7 +352,7 @@ async def upload_file(
                 await MemoryManager.set(job_id, Progress(file_name, f"Upload failed: {sanitize_sensitive_urls(str(error))[:300]}", 0))
             managed_task = upload_manager.get_file_task(job_id)
             if managed_task and managed_task.status not in {FileTaskStatus.CANCELLED, FileTaskStatus.COMPLETED, FileTaskStatus.FAILED}:
-                managed_task.transition(FileTaskStatus.FAILED, error=str(error), error_type=type(error).__name__)
+                upload_manager.transition_task(job_id, FileTaskStatus.FAILED, error=str(error), error_type=type(error).__name__)
         finally:
             await cleanup_upload_artifacts(job_id)
 
