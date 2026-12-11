@@ -523,6 +523,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             destination_directory="/home", estimated_size=100,
             root=queue.TRANSFER_PATH / "grouped-sync" / "progress-only",
         )
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
         queue.upload_manager.transition_task(
             task.task_id, FileTaskStatus.DOWNLOADING, message="Downloading",
         )
@@ -563,6 +564,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             destination_directory="/home", estimated_size=100,
             root=queue.TRANSFER_PATH / "grouped-sync" / "structural",
         )
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
         queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
         with queue.upload_manager.batch_parent_refreshes():
             item.update(status="completed", message="Completed")
