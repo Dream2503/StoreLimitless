@@ -165,7 +165,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     # Start moderately high; tune further only after measuring attachment-download throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
     # Total concurrent chunk sends, independent of the number of dump channels.
-    MAX_PARALLEL_UPLOADS: int = 48
+    MAX_PARALLEL_UPLOADS: int = 8
     DOWNLOAD_CONNECTION_LIMIT: ClassVar[int] = 16
     DOWNLOAD_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     DOWNLOAD_DNS_CACHE_TTL: ClassVar[int] = 300
