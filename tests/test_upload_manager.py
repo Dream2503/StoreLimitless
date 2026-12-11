@@ -76,6 +76,47 @@ class FileTaskModelTests(unittest.TestCase):
         self.assertEqual(task.error_type, "HTTPError")
         self.assertIsNotNone(task.completed_at)
 
+class GroupMemberRegistryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_group_member_registry_is_removed_after_worker_completion(self):
+        import core.ingestion.groups as groups
+
+        group_id = "member-cleanup-complete"
+        item = {"file_index": 4, "status": "queued"}
+        finished = asyncio.Event()
+
+        async def run():
+            item["status"] = "completed"
+            finished.set()
+
+        task = groups.start_group_member(group_id, item, run)
+        self.assertIs(groups._members_by_task.get(task), groups._members[(group_id, 4)])
+        await asyncio.wait_for(finished.wait(), timeout=1)
+        await task
+        await asyncio.sleep(0)
+        self.assertNotIn(task, groups._members_by_task)
+        self.assertNotIn((group_id, 4), groups._members)
+
+    async def test_drain_group_members_uses_direct_task_lookup_and_cleans_registry(self):
+        import core.ingestion.groups as groups
+
+        group_id = "member-cleanup-cancel"
+        item = {"file_index": 2, "status": "downloading"}
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def run():
+            started.set()
+            await never.wait()
+
+        task = groups.start_group_member(group_id, item, run)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await groups.drain_group_members([task])
+        await asyncio.sleep(0)
+        self.assertTrue(task.done())
+        self.assertNotIn(task, groups._members_by_task)
+        self.assertNotIn((group_id, 2), groups._members)
+
+
 class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def register_task(self, label, username, *, size, root=None):
         task_id = f"test-{label.replace(' ', '-')}"

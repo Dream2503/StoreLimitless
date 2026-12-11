@@ -408,6 +408,8 @@ recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH`
 Torrent parent progress refreshes are reporting-only: worker events synchronize canonical per-file task state, while the parent poll builds the existing per-file tray snapshot and aggregate rates without re-projecting every child into the Upload Manager.
 
 
+Grouped source workers use a direct task-to-member registry for cancellation and drain lookup. Active/finalizing workers retain their progress-row reference until their task is drained; both the worker's done callback and the drain path remove those registry references idempotently. Canonical task and parent history remains available for snapshots and tray history.
+
 ### Central file-task model and queue snapshots
 
 The process-wide `upload_manager` exposes one canonical `FileTask` representation in

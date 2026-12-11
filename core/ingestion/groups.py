@@ -55,6 +55,7 @@ class Member:
 
 
 _members: dict[tuple[str, int], Member] = {}
+_members_by_task: dict[Task, Member] = {}
 _TERMINAL = {"completed", "error", "failed", "cancelled", "skipped"}
 
 
@@ -88,11 +89,13 @@ def start_group_member(group_id: str, item: dict, run) -> Task:
 
     task = create_task(worker(), name=f"import-{group_id}-{key[1]}")
     member.task = task
+    _members_by_task[task] = member
 
     def finished(done):
         if done.cancelled():
             _finish_cancel(member)
         _members.pop(key, None)
+        _members_by_task.pop(done, None)
     task.add_done_callback(finished)
     return task
 
@@ -165,7 +168,7 @@ async def drain_group_members(tasks: list[Task]) -> None:
     for task in tasks:
         if task.done() or getattr(task, "cancelling", lambda: 0)():
             continue
-        member = next((entry for entry in _members.values() if entry.task is task), None)
+        member = _members_by_task.get(task)
         if member is not None and member.item.get("_finalizing"):
             # A database save already in progress is not cancellable. Keep the
             # manager lease until it commits and the worker performs staging cleanup.
@@ -173,6 +176,12 @@ async def drain_group_members(tasks: list[Task]) -> None:
         task.cancel()
     for task in tasks:
         await drain_task(task)
+        # The done callback normally performs this removal on the next loop
+        # turn. Make drain's ownership boundary explicit and idempotent.
+        member = _members_by_task.pop(task, None)
+        if member is not None:
+            _members.pop((member.task.get_name().removeprefix("import-").rsplit("-", 1)[0],
+                          int(member.item["file_index"])), None)
 
 
 def ensure_group_parent(group_id: str, *, username: str, source_type: str,
