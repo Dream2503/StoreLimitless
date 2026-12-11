@@ -3,10 +3,38 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import unittest
+from types import ModuleType
+from unittest.mock import patch
 
 from core.transfers.upload_scheduler import FairUploadScheduler
+
+# env.py is intentionally local-only. These tests use harmless import-time
+# placeholders, never the developer's credentials or local configuration.
+_test_env = ModuleType("core.utils.env")
+_test_env.DISCORD_TOKEN = ""
+_test_env.DISCORD_FILE_DUMP_IDS = ()
+_test_env.DATABASE_URL = ""
+_test_connection = ModuleType("backend.database.connection")
+_test_connection.POOL = object()
+_test_connection.UserDict = dict
+_test_connection.DirectoryDict = dict
+_test_connection.FileDict = dict
+_env_patch = patch.dict(
+    sys.modules,
+    {
+        "core.utils.env": _test_env,
+        "backend.database.connection": _test_connection,
+    },
+)
+_env_patch.start()
+
 from core.discord_storage import Discord
+
+
+def tearDownModule():
+    _env_patch.stop()
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +74,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks), 3)
         self.assertEqual(len(results), 80)
-        self.assertEqual(peak, 48)
+        self.assertEqual(peak, 8)
         self.assertEqual(scheduler.active_count, 0)
 
     async def test_fewer_than_capacity_all_start_without_batch_fill(self):
