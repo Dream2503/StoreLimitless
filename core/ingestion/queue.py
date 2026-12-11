@@ -796,6 +796,129 @@ class UploadManager:
             probe["progress_updates"] += 1
             probe["progress_elapsed_seconds"] += monotonic() - started
 
+    @staticmethod
+    def _parent_task_bucket(status: FileTaskStatus) -> str:
+        if status == FileTaskStatus.COMPLETED:
+            return "completed"
+        if status == FileTaskStatus.FAILED:
+            return "failed"
+        if status == FileTaskStatus.CANCELLED:
+            return "cancelled"
+        if status == FileTaskStatus.SKIPPED:
+            return "skipped"
+        if status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
+            FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
+        }:
+            return "active"
+        return "pending"
+
+    @staticmethod
+    def _parent_task_effective_total(task: FileTask) -> int:
+        return max(0, int(task.progress_total or task.estimated_size or 0))
+
+    def _capture_parent_task_state(self, task: FileTask) -> tuple[FileTaskStatus, int, int]:
+        return (
+            task.status,
+            max(0, int(task.progress_bytes)),
+            self._parent_task_effective_total(task),
+        )
+
+    def _apply_parent_task_delta(
+        self, parent: ParentSourceJob, task: FileTask,
+        before: tuple[FileTaskStatus, int, int] | None = None,
+    ) -> None:
+        """Apply one child's contribution delta without scanning siblings."""
+        old_bucket = self._parent_task_bucket(before[0]) if before is not None else None
+        new_bucket = self._parent_task_bucket(task.status)
+        if old_bucket != new_bucket:
+            for bucket, attr in (
+                ("completed", "completed_tasks"), ("failed", "failed_tasks"),
+                ("cancelled", "cancelled_tasks"), ("skipped", "skipped_tasks"),
+                ("active", "_active_tasks"), ("pending", "_pending_tasks"),
+            ):
+                if old_bucket == bucket:
+                    setattr(parent, attr, getattr(parent, attr) - 1)
+                if new_bucket == bucket:
+                    setattr(parent, attr, getattr(parent, attr) + 1)
+        old_bytes = before[1] if before is not None else 0
+        old_total = before[2] if before is not None else 0
+        parent.progress_bytes = max(
+            0, parent.progress_bytes + max(0, int(task.progress_bytes)) - old_bytes,
+        )
+        parent.progress_total = max(
+            0, parent.progress_total + self._parent_task_effective_total(task) - old_total,
+        )
+        if before is None:
+            parent._child_count += 1
+        if task.started_at is not None and parent.started_at is None:
+            parent.started_at = task.started_at
+        self._mark_parent_dirty(parent.job_id)
+
+    def _mark_parent_dirty(self, parent_id: str) -> None:
+        if not parent_id:
+            return
+        pending = self._parent_refresh_batch.get()
+        if pending is not None:
+            pending.add(parent_id)
+        else:
+            self._finalize_parent(parent_id)
+
+    def _finalize_parent(self, parent_id: str) -> None:
+        parent = self._parent_jobs.get(parent_id)
+        if parent is None:
+            return
+        parent.total_tasks = parent._child_count
+        parent.progress_percent = (
+            min(100.0, parent.progress_bytes * 100.0 / parent.progress_total)
+            if parent.progress_total else 0.0
+        )
+        terminal_count = (
+            parent.completed_tasks + parent.failed_tasks
+            + parent.cancelled_tasks + parent.skipped_tasks
+        )
+        if parent._child_count and terminal_count == parent._child_count:
+            if parent.failed_tasks and parent.completed_tasks:
+                parent.status = "completed_with_errors"
+            elif parent.failed_tasks:
+                parent.status = "failed"
+            elif parent.cancelled_tasks == parent._child_count:
+                parent.status = "cancelled"
+            elif parent.skipped_tasks == parent._child_count:
+                parent.status = "skipped"
+            elif parent.cancelled_tasks or parent.skipped_tasks:
+                parent.status = "completed_with_skips"
+            else:
+                parent.status = "completed"
+            parent.completed_at = parent.completed_at or datetime.now(timezone.utc)
+        elif parent._active_tasks:
+            parent.status = "active"
+            parent.completed_at = None
+        elif parent._child_count:
+            parent.status = "waiting"
+            parent.completed_at = None
+        else:
+            parent.status = "pending"
+            parent.completed_at = None
+
+    def _apply_task_state_change(
+        self, task: FileTask, before: tuple[FileTaskStatus, int, int],
+    ) -> None:
+        parent = self._parent_jobs.get(task.parent_source_job_id) if task.parent_source_job_id else None
+        if parent is not None:
+            self._apply_parent_task_delta(parent, task, before)
+
+    def _apply_transition(
+        self, task: FileTask, status: FileTaskStatus | str, *,
+        error: str = "", error_type: str = "", message: str = "",
+    ) -> None:
+        before = self._capture_parent_task_state(task)
+        task.transition(status, error=error, error_type=error_type, message=message)
+        self._apply_task_state_change(task, before)
+
+    def _seed_parent_task(self, parent: ParentSourceJob, task: FileTask) -> None:
+        self._apply_parent_task_delta(parent, task)
+
     def register_parent_job(self, job_id: str, *, user_id: str = "", username: str = "",
                             source_type: str = "unknown", name: str = "",
                             destination_directory: str = "",
@@ -849,8 +972,7 @@ class UploadManager:
         self._file_tasks[identifier] = task
         if parent is not None:
             parent.task_ids.append(identifier)
-            parent.total_tasks = len(parent.task_ids)
-            self._refresh_parent(parent_source_job_id)
+            self._seed_parent_task(parent, task)
         if not defer_admission:
             try:
                 await self.enqueue_file_task(
@@ -859,9 +981,10 @@ class UploadManager:
                     shared_unknown=shared_unknown,
                 )
             except Exception as error:
-                task.transition(FileTaskStatus.FAILED, error=str(error),
-                                error_type=type(error).__name__, message="Admission failed")
-                self._refresh_parent(parent_source_job_id)
+                self._apply_transition(
+                    task, FileTaskStatus.FAILED, error=str(error),
+                    error_type=type(error).__name__, message="Admission failed",
+                )
                 raise
         return task
 
@@ -877,6 +1000,7 @@ class UploadManager:
             raise RuntimeError("File task already has a disk admission ticket")
         if task.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
             raise RuntimeError(f"Cannot enqueue file task in state {task.status.value}")
+        before = self._capture_parent_task_state(task)
         estimated = None if unknown_size else (
             task.estimated_size if estimated_size is None else max(0, int(estimated_size))
         )
@@ -890,6 +1014,7 @@ class UploadManager:
         )
         task.estimated_size = estimated
         task.peak_staging_requirement = peak
+        self._apply_task_state_change(task, before)
         if task.status == FileTaskStatus.PENDING:
             task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
                             message="Waiting for disk capacity")
@@ -913,8 +1038,9 @@ class UploadManager:
             if (task_id in self._task_tickets or task_id in _active_leases
                     or task_id in self._task_owners):
                 raise RuntimeError("Cannot retry a task before its previous attempt has drained")
+            before = self._capture_parent_task_state(task)
             task.reset_for_retry()
-            self._refresh_parent(task.parent_source_job_id)
+            self._apply_task_state_change(task, before)
         elif task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
             raise RuntimeError("Only a size-corrected waiting, failed, or cancelled task can be retried")
         try:
@@ -964,8 +1090,7 @@ class UploadManager:
                         error: str = "", error_type: str = "",
                         message: str = "") -> FileTask:
         task = self._require_task(task_id)
-        task.transition(status, error=error, error_type=error_type, message=message)
-        self._refresh_parent(task.parent_source_job_id)
+        self._apply_transition(task, status, error=error, error_type=error_type, message=message)
         return task
 
     def update_task_progress(self, task_id: str, transferred: int,
@@ -979,8 +1104,9 @@ class UploadManager:
         probe = self._parent_refresh_probe
         started = monotonic() if probe is not None else 0.0
         task = self._require_task(task_id)
+        before = self._capture_parent_task_state(task)
         task.update_progress(transferred, total, message)
-        self._refresh_parent(task.parent_source_job_id)
+        self._apply_task_state_change(task, before)
         if probe is not None:
             self._record_progress_update_duration(started)
         return task
@@ -1004,10 +1130,11 @@ class UploadManager:
         elif ticket is not None:
             await _cancel_ingestion_ticket(ticket)
             self._task_tickets.pop(task_id, None)
-        task.transition(FileTaskStatus.FAILED, error=error,
-                        error_type=error_type, message=message)
+        self._apply_transition(
+            task, FileTaskStatus.FAILED, error=error,
+            error_type=error_type, message=message,
+        )
         task.current_reserved_bytes = lease.budget if lease is not None else 0
-        self._refresh_parent(task.parent_source_job_id)
         _wakeup.set()
         if owner is not None and owner is not current_task() and not owner.done():
             owner.cancel()
@@ -1034,9 +1161,8 @@ class UploadManager:
             await _cancel_ingestion_ticket(ticket)
             self._task_tickets.pop(task_id, None)
 
-        task.transition(FileTaskStatus.CANCELLED, message=message)
+        self._apply_transition(task, FileTaskStatus.CANCELLED, message=message)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
-        self._refresh_parent(task.parent_source_job_id)
         _wakeup.set()
 
         # Interrupt the actual file-task coroutine instead of waiting for the
@@ -1098,57 +1224,14 @@ class UploadManager:
         self._refresh_parent_now(parent_id)
 
     def _refresh_parent_now(self, parent_id: str) -> None:
-        """Rebuild one parent's aggregate state from its registered child tasks."""
-        # Phase-1 baseline counter: intentionally cheap, process-local, and
-        # disabled unless an in-process diagnostic consumer enables collection.
-        # The implementation still performs the original full child scan below.
+        """Finalize cached parent aggregates in constant time."""
         probe = self._parent_refresh_probe
         if probe is not None:
             probe["refreshes"] += 1
             started = monotonic()
         else:
             started = 0.0
-        parent = self._parent_jobs.get(parent_id) if parent_id else None
-        if parent is None:
-            return
-        children = [self._file_tasks[item] for item in parent.task_ids if item in self._file_tasks]
-        if probe is not None:
-            probe["child_inspections"] += len(parent.task_ids)
-            probe["existing_children"] += len(children)
-        parent.total_tasks = len(children)
-        parent.completed_tasks = sum(item.status == FileTaskStatus.COMPLETED for item in children)
-        parent.failed_tasks = sum(item.status == FileTaskStatus.FAILED for item in children)
-        parent.cancelled_tasks = sum(item.status == FileTaskStatus.CANCELLED for item in children)
-        parent.skipped_tasks = sum(item.status == FileTaskStatus.SKIPPED for item in children)
-        parent.progress_bytes = sum(item.progress_bytes for item in children)
-        parent.progress_total = sum(
-            item.progress_total or item.estimated_size or 0 for item in children
-        )
-        parent.progress_percent = min(100.0, parent.progress_bytes * 100.0 / parent.progress_total) if parent.progress_total else 0.0
-        if any(item.started_at is not None for item in children) and parent.started_at is None:
-            parent.started_at = next(item.started_at for item in children if item.started_at is not None)
-        if children and all(item.status in TERMINAL_TASK_STATUSES for item in children):
-            if parent.failed_tasks and parent.completed_tasks:
-                parent.status = "completed_with_errors"
-            elif parent.failed_tasks:
-                parent.status = "failed"
-            elif parent.cancelled_tasks == len(children):
-                parent.status = "cancelled"
-            elif parent.skipped_tasks == len(children):
-                parent.status = "skipped"
-            elif parent.cancelled_tasks or parent.skipped_tasks:
-                parent.status = "completed_with_skips"
-            else:
-                parent.status = "completed"
-            parent.completed_at = parent.completed_at or datetime.now(timezone.utc)
-        elif any(item.status in {
-            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
-            FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
-        } for item in children):
-            parent.status = "active"
-        elif children:
-            parent.status = "waiting"
-            parent.completed_at = None
+        self._finalize_parent(parent_id)
         if probe is not None:
             probe["elapsed_seconds"] += monotonic() - started
 
@@ -1165,27 +1248,30 @@ class UploadManager:
             async with _ingestion_upload_slot(ticket):
                 task.current_reserved_bytes = disk_lease_budget()
                 if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
-                    task.transition(FileTaskStatus.ADMITTED, message="Admitted")
-                self._refresh_parent(task.parent_source_job_id)
+                    self._apply_transition(task, FileTaskStatus.ADMITTED, message="Admitted")
                 yield task
         except ReservationSizeChanged:
             if task.status not in TERMINAL_TASK_STATUSES:
-                task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
-                                message="Source size changed; re-queued for disk capacity")
+                self._apply_transition(
+                    task, FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+                    message="Source size changed; re-queued for disk capacity",
+                )
             raise
         except CancelledError:
             if task.status not in TERMINAL_TASK_STATUSES:
-                task.transition(FileTaskStatus.CANCELLED, message="Cancelled")
+                self._apply_transition(task, FileTaskStatus.CANCELLED, message="Cancelled")
             raise
         finally:
             task.current_reserved_bytes = 0
             if task.status not in TERMINAL_TASK_STATUSES and task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
-                task.transition(FileTaskStatus.FAILED, error="Task exited without a terminal status",
-                                error_type="IncompleteTask", message="Task failed")
+                self._apply_transition(
+                    task, FileTaskStatus.FAILED, error="Task exited without a terminal status",
+                    error_type="IncompleteTask", message="Task failed",
+                )
             self._task_tickets.pop(task_id, None)
             if self._task_owners.get(task_id) is owner:
                 self._task_owners.pop(task_id, None)
-            self._refresh_parent(task.parent_source_job_id)
+            self._finalize_parent(task.parent_source_job_id)
 
     async def snapshot(self, *, username: str | None = None,
                        user_id: str | None = None) -> dict[str, object]:
