@@ -450,6 +450,9 @@ counts, byte progress, and outcomes; mixed successful and skipped/cancelled chil
 bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
 work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot.
 Parent aggregation can be grouped with `with upload_manager.batch_parent_refreshes():`.
+Child workers created inside the scope inherit its pending-parent set. The owner can flush the
+set at a reporting boundary with `flush_parent_refresh_batch()`; each affected parent is then
+recomputed once while the scope stays open. The outer context flushes any remaining IDs.
 Progress updates inside the scope can pass `refresh_parent=False`; each affected parent is
 recomputed once when the outermost scope exits. Nested scopes share the pending-parent set.
 The context flushes in `finally`, including when a batch raises or is cancelled. This is a
