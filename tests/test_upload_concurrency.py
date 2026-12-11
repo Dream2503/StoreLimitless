@@ -6,11 +6,15 @@ import asyncio
 import unittest
 
 from core.transfers.upload_scheduler import FairUploadScheduler
+from core.discord_storage import Discord
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    def test_production_upload_limit_is_eight(self):
+        self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
+
     async def test_global_limit_is_exactly_48_across_many_producers(self):
-        scheduler = FairUploadScheduler(48)
+        scheduler = FairUploadScheduler(8)
         release = asyncio.Event()
         full = asyncio.Event()
         active = peak = 0
@@ -23,7 +27,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 nonlocal active, peak
                 active += 1
                 peak = max(peak, active)
-                if active == 48:
+                if active == 8:
                     full.set()
                 await release.wait()
                 active -= 1
@@ -37,8 +41,8 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
             for index in range(80)
         ]
         await asyncio.wait_for(full.wait(), 2)
-        self.assertEqual(scheduler.active_count, 48)
-        self.assertEqual(peak, 48)
+        self.assertEqual(scheduler.active_count, 8)
+        self.assertEqual(peak, 8)
         release.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks), 3)
         self.assertEqual(len(results), 80)
@@ -244,8 +248,8 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         tasks = [asyncio.create_task(submit(index)) for index in range(80)]
         await asyncio.wait_for(full.wait(), 2)
-        self.assertEqual(loaded, 48)
-        self.assertEqual(scheduler.pending_count, 32)
+        self.assertEqual(loaded, 8)
+        self.assertEqual(scheduler.pending_count, 72)
         release.set()
         await asyncio.gather(*tasks)
         self.assertEqual(loaded, 80)
