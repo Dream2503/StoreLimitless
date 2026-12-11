@@ -320,6 +320,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** VM proxying now clones the incoming `Request` with the target URL changed and removes/rebuilds forwarded headers on the clone. This preserves original streamed upload bodies and request semantics without buffering payloads.
+
 - **2026-12-11:** VM Worker proxy request construction explicitly marks streamed request bodies with `duplex: "half"`, keeping streamed PUT uploads compatible with Fetch runtimes and the Node integration harness.
 
 - **2026-12-11:** Cloudflare VM proxy behavior has a Node runtime harness covering ranged GET/If-Range, streamed PUT bodies, upstream response metadata and Vary, CORS preflight, VM versus Worker health, invalid-origin fail-closed behavior, and share redirects. CI runs it with `node --test tests/cloudflare_vm_worker.test.mjs`.
