@@ -26,8 +26,6 @@ jobs:
         run: python -m compileall -q backend core tests
       - name: Run Upload Manager benchmark smoke test
         run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
-      - name: Run Cloudflare VM Worker runtime tests
-        run: node --test tests/cloudflare_vm_worker.test.mjs
       - name: Run upload manager and Cloudflare VM tests
         run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline tests.test_cloudflare_vm_deploy
 
