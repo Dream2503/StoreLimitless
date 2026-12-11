@@ -412,19 +412,14 @@ def start_named_cloudflare_tunnel(
     import re
     from pathlib import Path
 
-    if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", public_hostname):
+    if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", public_hostname):
         raise ValueError("VM_TUNNEL_HOSTNAME must be a valid public DNS hostname.")
     token = token.strip()
     token_file = token_file.strip()
     if bool(token) == bool(token_file):
         raise ValueError("Set exactly one of VM_TUNNEL_TOKEN or VM_TUNNEL_TOKEN_FILE.")
 
-    cloudflared = shutil.which("cloudflared")
-    if cloudflared is None:
-        raise RuntimeError(
-            "cloudflared is required for HOST=VM. Install the Cloudflare Tunnel "
-            "package on the VM, then restart StoreLimitless."
-        )
+    cloudflared = ensure_cloudflared()
 
     command = [
         cloudflared, "tunnel", "--no-autoupdate", "run",
