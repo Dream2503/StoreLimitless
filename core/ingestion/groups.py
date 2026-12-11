@@ -214,8 +214,12 @@ async def register_group_file_task(
     return task
 
 
-def sync_group_file_task(item: dict) -> None:
-    """Project the existing per-file progress row into canonical task/parent state."""
+def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
+    """Project a per-file progress row into canonical task/parent state.
+
+    Callers batching siblings can suppress immediate parent aggregation and
+    refresh once after the complete child set has been synchronized.
+    """
     task_id = str(item.get("_task_id") or "")
     task = upload_manager.get_file_task(task_id) if task_id else None
     if task is None:
@@ -261,6 +265,7 @@ def sync_group_file_task(item: dict) -> None:
     )
     upload_manager.update_task_progress(
         task_id, transferred, total, str(item.get("message") or ""),
+        refresh_parent=refresh_parent,
     )
 
 
