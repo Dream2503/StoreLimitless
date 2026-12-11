@@ -233,6 +233,7 @@ When investigating a feature, use repository-wide search to find all references 
 - `.gitignore` ignores `core/utils/env.py`. Preserve that rule.
 - The developer's local checkout is expected to contain a valid `core/utils/env.py` with the required assignments. Its absence from GitHub is intentional, not permission to remove imports.
 - Keep existing imports such as `from core.utils.env import DATABASE_URL` intact unless the user explicitly requests a configuration redesign.
+- Hosting settings (`HOST`, `VM_BACKEND_URL`, `VM_TUNNEL_HOSTNAME`, `VM_TUNNEL_TOKEN`, and `VM_TUNNEL_TOKEN_FILE`) are read from the local `core/utils/env.py` first, with process environment variables as fallback. Document the expected assignments, but never create, read out, or commit the user's local secret-bearing file.
 - Never create, commit, push, overwrite, or generate a replacement `core/utils/env.py`, even as a template, unless the user explicitly changes this policy.
 - Never invent credentials or ask an agent to infer them. Do not copy the file's contents into source code, docs, tests, logs, issue comments, or commits.
 - Normal Python imports require the local file to exist. Git ignore does not make a missing Python module magically importable.
