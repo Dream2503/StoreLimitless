@@ -402,6 +402,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 source_type="torrent", original_filename="retry.bin",
                 estimated_size=100, defer_admission=True,
             )
+            item["_task_id"] = task.task_id
             manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             groups.sync_group_file_task(item)
