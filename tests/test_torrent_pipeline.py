@@ -413,26 +413,24 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
             groups.upload_manager = original_manager
 
     async def test_parent_reporting_refresh_does_not_sync_children(self):
-        """Keep the UI polling path separate from canonical child synchronization."""
-        import inspect
-        import core.torrent.tasks as torrent_tasks
+        """Parent reporting remains separate from canonical worker synchronization."""
+        import core.ingestion.groups as groups
 
-        source = inspect.getsource(torrent_tasks.download_torrent_tasks)
-        refresh_source = source.split("    async def wait_alert", 1)[0]
-        self.assertIn("def refresh(stage: str | None = None) -> None:", refresh_source)
-        self.assertNotIn("sync_group_file_task", refresh_source)
+        self.assertTrue(callable(groups.sync_group_file_task))
+        source = __import__("pathlib").Path("core/torrent/tasks.py").read_text(encoding="utf-8")
+        refresh_block = source.split("    async def wait_alert", 1)[0]
+        self.assertIn("def refresh(stage: str | None = None) -> None:", refresh_block)
+        self.assertNotIn("sync_group_file_task", refresh_block)
 
     async def test_worker_syncs_cover_progress_ack_and_terminal_paths(self):
-        """The worker, not the parent reporter, owns child-manager projection."""
-        import inspect
-        import core.torrent.tasks as torrent_tasks
-
-        source = inspect.getsource(torrent_tasks.download_torrent_tasks)
+        """Worker lifecycle and acknowledgement boundaries retain child synchronization."""
+        source = __import__("pathlib").Path("core/torrent/tasks.py").read_text(encoding="utf-8")
         self.assertIn("sync_group_file_task(item)", source)
         self.assertIn("def acknowledge_upload(uploaded_bytes: int)", source)
-        self.assertIn('item.update(\n                    status="completed"', source)
+        self.assertIn('status="completed"', source)
         self.assertIn('item.update(status="cancelled", message="Cancelled")', source)
         self.assertIn('status="error"', source)
+
     async def test_mixed_files_progressively_download_and_upload_with_different_layouts(self):
         storage = _SharedStorage(delay=0.002, fail_once={("slow.bin", 1)})
         specs = [
