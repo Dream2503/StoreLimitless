@@ -503,7 +503,7 @@ async def upload_link(
                         return
                     try:
                         async with upload_manager.admit_file_task(job_id) as managed_task:
-                            managed_task.transition(
+                            upload_manager.transition_task(job_id, 
                                 FileTaskStatus.DOWNLOADING,
                                 message="Downloading YouTube video" if is_youtube else "Downloading Google Drive file",
                             )
@@ -521,17 +521,17 @@ async def upload_link(
                                 final_message = "Upload failed: final status unavailable"
                             final_status = resolve_upload_job_status(final_message, latest or {})
                             if final_status == "completed":
-                                managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                                upload_manager.transition_task(job_id, FileTaskStatus.COMPLETED, message=final_message)
                             elif final_status == "cancelled" or (latest and latest.get("cancelled")):
-                                managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                                upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                             else:
-                                managed_task.transition(
+                                upload_manager.transition_task(job_id, 
                                     FileTaskStatus.FAILED, error=final_message,
                                     error_type="ManagedMediaImportFailed",
                                     message=final_message or "Media import failed",
                                 )
                             if final_progress is not None:
-                                managed_task.update_progress(
+                                upload_manager.update_task_progress(job_id, 
                                     max(int(getattr(final_progress, "download_transfer", 0) or 0),
                                         int(final_progress.transfer or 0)),
                                     max(int(getattr(final_progress, "download_total", 0) or 0),
@@ -555,7 +555,7 @@ async def upload_link(
                 if is_direct_http_file:
                     managed_task = upload_manager.get_file_task(job_id)
                     if managed_task and latest and latest.get("cancelled"):
-                        managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                        upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                 return
 
             if is_direct_http_file:
@@ -569,12 +569,12 @@ async def upload_link(
                     if not latest or latest.get("cancelled") or latest.get("failed"):
                         managed_task = upload_manager.get_file_task(job_id)
                         if managed_task and latest and latest.get("cancelled"):
-                            managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                            upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                         return
                     try:
                         async with upload_manager.admit_file_task(job_id) as managed_task:
                             final_progress = None
-                            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Downloading direct HTTP source")
+                            upload_manager.transition_task(job_id, FileTaskStatus.DOWNLOADING, message="Downloading direct HTTP source")
                             await run_import(
                                 http_checked=http_checked,
                                 verify_reserved_size=True,
@@ -590,16 +590,16 @@ async def upload_link(
                                 final_message = "Upload failed: final status unavailable"
                             final_status = resolve_upload_job_status(final_message, latest or {})
                             if final_status == "completed":
-                                managed_task.transition(FileTaskStatus.COMPLETED, message=final_message)
+                                upload_manager.transition_task(job_id, FileTaskStatus.COMPLETED, message=final_message)
                             elif final_status == "cancelled" or (latest and latest.get("cancelled")):
-                                managed_task.transition(FileTaskStatus.CANCELLED, message="Upload cancelled")
+                                upload_manager.transition_task(job_id, FileTaskStatus.CANCELLED, message="Upload cancelled")
                             else:
-                                managed_task.transition(
+                                upload_manager.transition_task(job_id, 
                                     FileTaskStatus.FAILED, error=final_message,
                                     error_type="DirectHTTPUploadFailed",
                                     message=final_message or "Direct HTTP upload failed",
                                 )
-                            managed_task.update_progress(
+                            upload_manager.update_task_progress(job_id, 
                                 max(0, int(getattr(final_progress, "transfer", 0) or 0)) if final_progress is not None else 0,
                                 max(0, int(getattr(final_progress, "total", 0) or 0)) if final_progress is not None else (size or 0),
                                 final_message,
@@ -742,9 +742,9 @@ async def upload_link(
                             managed_task.original_filename = str(progress.name).replace("\\", "/").rsplit("/", 1)[-1][:500]
                         stage = str(progress.message or "").casefold()
                         if any(token in stage for token in ("uploading file", "uploading to storage")):
-                            managed_task.transition(FileTaskStatus.UPLOADING, message=str(progress.message or "Uploading"))
+                            upload_manager.transition_task(job_id, FileTaskStatus.UPLOADING, message=str(progress.message or "Uploading"))
                         elif "merg" in stage:
-                            managed_task.transition(FileTaskStatus.PROCESSING, message=str(progress.message or "Processing"))
+                            upload_manager.transition_task(job_id, FileTaskStatus.PROCESSING, message=str(progress.message or "Processing"))
                         transferred = max(
                             0,
                             int(getattr(progress, "download_transfer", 0) or 0),
