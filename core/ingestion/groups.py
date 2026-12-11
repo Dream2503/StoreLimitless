@@ -220,6 +220,10 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True) -> None:
     Callers batching siblings can suppress immediate parent aggregation and
     refresh once after the complete child set has been synchronized.
     """
+    if not refresh_parent and not upload_manager.parent_refresh_batch_active():
+        raise RuntimeError(
+            "refresh_parent=False requires an active batch_parent_refreshes() scope"
+        )
     task_id = str(item.get("_task_id") or "")
     task = upload_manager.get_file_task(task_id) if task_id else None
     if task is None:
