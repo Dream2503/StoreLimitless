@@ -762,9 +762,9 @@ class UploadManager:
         # The owning coroutine is cancelled directly; the lease still remains
         # reserved until its context drains writers and removes staging files.
         self._task_owners: dict[str, Task] = {}
+        self._parent_refresh_probe: dict[str, float | int] | None = None
         # Opt-in Phase-1 diagnostics. No logging, allocations, or timers on the
         # normal path while disabled. Tests/benchmarks may enable explicitly.
-        self._parent_refresh_probe: dict[str, float | int] | None = None
 
     def enable_parent_refresh_probe(self) -> dict[str, float | int]:
         """Enable lightweight counters for a bounded audit/benchmark window."""
