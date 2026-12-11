@@ -23,11 +23,11 @@ from uvicorn import Config, Server
 from backend.database.connection import POOL
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import HOST, VM_BACKEND_URL, VM_TUNNEL_HOSTNAME, VM_TUNNEL_TOKEN, VM_TUNNEL_TOKEN_FILE, TRANSFER_PATH
+from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
-from core.runtime.binaries import start_cloudflare_tunnel, start_named_cloudflare_tunnel
+from core.runtime.binaries import start_cloudflare_tunnel
 from core.discord_storage import Discord
 from core.ingestion.queue import disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
@@ -190,15 +190,6 @@ def _prepare_optional_browser() -> None:
                   f"{type(error).__name__}: {sanitize_sensitive_urls(str(error))[:500]}")
 
 
-async def publish_named_tunnel(api_url: str) -> None:
-    """Keep the CDN Worker registry pointed at the named VM tunnel."""
-    while True:
-        if not await to_thread(register_cloudflare_backend_tunnel, api_url):
-            await sleep(5)
-        else:
-            await sleep(60)
-
-
 async def main() -> None:
     """Start all StoreLimitless services and cleanly stop them on exit."""
 
@@ -289,20 +280,6 @@ async def main() -> None:
                 expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
             )
 
-        elif HOST == "VM":
-            api_url = VM_BACKEND_URL
-            website_url = "https://storelimitless.vercel.app"
-            environ["STORELIMITLESS_API_URL"] = api_url
-            environ["VITE_API_URL"] = api_url
-            app.add_middleware(
-                CORSMiddleware,
-                allow_origins=[website_url, "null"],
-                allow_credentials=True,
-                allow_methods=["*"],
-                allow_headers=["*"],
-                expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
-            )
-
         elif HOST == "LOCAL":
             api_url = f"http://{ip}:8000"
             website_url = f"http://{ip}:5173"
@@ -336,7 +313,7 @@ async def main() -> None:
         server = Server(Config(
             app,
             lifespan="on",
-            host="127.0.0.1" if HOST == "VM" else "0.0.0.0",
+            host="0.0.0.0",
             port=8000,
             workers=1,
             log_level="warning",
@@ -360,22 +337,6 @@ async def main() -> None:
 
         await wait_for(wait_for_api_startup(), timeout=60)
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
-
-        if HOST == "VM":
-            if not await to_thread(_http_ready, "http://127.0.0.1:8000/health"):
-                raise RuntimeError("VM FastAPI health check failed at http://127.0.0.1:8000/health.")
-            named_tunnel = await to_thread(
-                start_named_cloudflare_tunnel,
-                VM_TUNNEL_HOSTNAME,
-                token=VM_TUNNEL_TOKEN,
-                token_file=VM_TUNNEL_TOKEN_FILE,
-            )
-            cloudflare_processes.append(named_tunnel)
-            tunnel_registration_url = f"https://{VM_TUNNEL_HOSTNAME}"
-            registration_task = create_task(
-                publish_named_tunnel(tunnel_registration_url),
-                name="storelimitless-vm-tunnel-registration",
-            )
 
         if HOST == "CLOUD":
             async def publish_tunnel() -> None:
@@ -465,8 +426,6 @@ async def main() -> None:
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             elif HOST == "CLOUD":
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
-            elif HOST == "VM":
-                endpoints.append(("CDN API", VM_BACKEND_URL))
                 endpoints.append(("Named Tunnel", tunnel_registration_url or "starting"))
 
             endpoints.append(("Website", website_url))
