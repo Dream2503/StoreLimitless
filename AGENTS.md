@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Low-memory deployment profile sets the process-wide Discord part-upload scheduler to 8 slots (all sources still share one fair scheduler). YouTube playlist imports now start at most two video workers at a time; this bounds worker/probe orchestration without changing disk admission, selected-file records, or the existing media pipeline. The upload-concurrency tests assert the 8-slot global cap and lazy payload loading.
+
 - **2026-12-11:** Upload Manager Phase 2 adds context-local `batch_parent_refreshes()` scopes. Child tasks created inside a scope inherit one shared pending-parent set; torrent reporting flushes deduplicated parents before each yielded snapshot with `flush_parent_refresh_batch()`. The outer scope flushes remaining IDs in `finally`. `refresh_parent=False` is rejected outside a batch. Torrent child registration, concurrent worker progress, cancellation finalization, and error synchronization use bounded batches. No global lock or incremental counters were introduced.
 
 - **2026-12-11:** Upload Manager parent-progress Phase 1 audit baseline: `update_task_progress()` calls `_refresh_parent()` for every child update; `_refresh_parent()` builds a child list and performs multiple passes over the same parent's registered child IDs. Registration, enqueue, transitions, failure, cancellation, retry, admission entry, and admission teardown also refresh parents. An opt-in in-process diagnostic probe records update/refresh/child-inspection counts and elapsed durations; disabled by default and emits no logs. Baseline unit tests pin the current behavior before later optimization phases.
