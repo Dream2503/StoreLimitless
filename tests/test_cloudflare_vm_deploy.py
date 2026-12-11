@@ -87,9 +87,9 @@ class CloudflareVMDeployTests(unittest.TestCase):
 
     def test_vm_deployment_uses_registry_without_fixed_origin(self) -> None:
         source = DEPLOY.read_text(encoding="utf-8")
-        self.assertIn('os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud")', source)
-        self.assertIn('{"type":"plain_text","name":"BACKEND_MODE","text":BACKEND_MODE}', source)
-        self.assertNotIn('name":"VM_BACKEND_ORIGIN"', source)
+        self.assertIn('const ORIGIN = "https://129.203.8.72";', (ROOT / "backend" / "cloudflare" / "worker.mjs").read_text(encoding="utf-8"))
+        self.assertIn("ORIGIN_SECRET", (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8"))
+        self.assertNotIn("core/utils/env.py", (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8"))
 
     def test_vm_settings_load_from_local_env_py(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
@@ -99,17 +99,16 @@ class CloudflareVMDeployTests(unittest.TestCase):
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("core/utils/env.py", gitignore)
 
-    def test_vm_runtime_uses_named_tunnel_and_loopback_only(self) -> None:
+    def test_vm_runtime_uses_https_direct_ip_and_loopback_only(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
         binaries = (ROOT / "core" / "runtime" / "binaries.py").read_text(encoding="utf-8")
-        self.assertIn("VM_TUNNEL_HOSTNAME", config)
-        self.assertIn("VM_TUNNEL_TOKEN", config)
-        self.assertIn("start_named_cloudflare_tunnel", main)
+        self.assertIn("ORIGIN_AUTH_SECRET", config)
+        self.assertNotIn("start_named_cloudflare_tunnel", main)
+        self.assertNotIn("register_cloudflare_backend_tunnel", main)
         self.assertIn('host="127.0.0.1" if HOST == "VM" else "0.0.0.0"', main)
         self.assertIn('"http://127.0.0.1:8000"', binaries)
-        self.assertIn('"--token"', binaries)
-        self.assertIn('"--token-file"', binaries)
+        self.assertIn("ORIGIN_AUTH_SECRET", (ROOT / "backend" / "server" / "app.py").read_text(encoding="utf-8"))
 
     def test_vm_does_not_launch_frontend(self) -> None:
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")

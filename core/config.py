@@ -57,13 +57,14 @@ def _resolve_hosting_mode() -> HostingMode:
 HOST_MODE: HostingMode = _resolve_hosting_mode()
 HOST = HOST_MODE.value
 
-# Stable public API URL and the named Tunnel connector configuration.
+# Stable public API URL used by the direct-IP Cloudflare Worker.
 VM_BACKEND_URL = _config_value(
     "VM_BACKEND_URL", "https://cdn.storelimitless.workers.dev"
 ).rstrip("/")
 VM_TUNNEL_HOSTNAME = _config_value("VM_TUNNEL_HOSTNAME").lower().rstrip(".")
 VM_TUNNEL_TOKEN = _config_value("VM_TUNNEL_TOKEN")
 VM_TUNNEL_TOKEN_FILE = _config_value("VM_TUNNEL_TOKEN_FILE")
+ORIGIN_AUTH_SECRET = os.environ.get("STORELIMITLESS_ORIGIN_SECRET", "").strip()
 
 if HOST_MODE is HostingMode.VM:
     from urllib.parse import urlsplit
@@ -79,15 +80,6 @@ if HOST_MODE is HostingMode.VM:
         or parsed_vm_backend.path not in {"", "/"}
     ):
         raise RuntimeError("HOST=VM requires VM_BACKEND_URL=https://cdn.storelimitless.workers.dev.")
-    if (
-        not VM_TUNNEL_HOSTNAME
-        or "." not in VM_TUNNEL_HOSTNAME
-        or any(not part or not part.replace("-", "").isalnum() for part in VM_TUNNEL_HOSTNAME.split("."))
-        or VM_TUNNEL_HOSTNAME in {"localhost", "cdn.storelimitless.workers.dev"}
-    ):
-        raise RuntimeError("HOST=VM requires VM_TUNNEL_HOSTNAME, the public hostname of your existing named Cloudflare Tunnel.")
-    if bool(VM_TUNNEL_TOKEN) == bool(VM_TUNNEL_TOKEN_FILE):
-        raise RuntimeError("Set exactly one of VM_TUNNEL_TOKEN or VM_TUNNEL_TOKEN_FILE.")
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 
