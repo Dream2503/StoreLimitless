@@ -1086,14 +1086,17 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 username="alice", source_type="http",
                 original_filename="child.bin", estimated_size=100,
             )
+            queue.upload_manager.transition_task(
+                task.task_id, FileTaskStatus.ADMITTED,
+            )
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
             result = queue.upload_manager.disable_parent_refresh_probe()
         finally:
             queue.upload_manager._parent_refresh_probe = None
 
-        self.assertEqual(result["refreshes"], 5)
-        self.assertEqual(result["child_inspections"], 5)
+        self.assertEqual(result["refreshes"], 6)
+        self.assertEqual(result["child_inspections"], 6)
         self.assertEqual(parent.total_tasks, 1)
         self.assertEqual(parent.completed_tasks, 1)
         self.assertEqual(parent.status, "completed")
