@@ -71,9 +71,7 @@ StoreLimitless uses the existing `HOST` environment variable as its only hosting
 | `HOST=LOCAL` | Runs the local frontend and backend. The browser-facing API URL follows the local/LAN host as before. |
 | `HOST=CLOUD` | Runs the backend and a Cloudflare Quick Tunnel. The generated random `trycloudflare.com` URL is registered with the stable CDN Worker at startup and refreshed periodically. The hosted Vercel frontend discovers the current tunnel through `/api/current-upstream`. |
 
-CLOUD mode does not require a named tunnel, custom domain, fixed VM origin, or certificate. The generated Quick Tunnel hostname changes whenever cloudflared provisions a new tunnel; the Worker registry is updated automatically by the running backend.
-
-For existing VM installations, the legacy `HOST="VM"` setting is accepted as an alias for `CLOUD`. It does not enable a separate VM mode: the process starts the same random Quick Tunnel and registers it with the CDN Worker.
+CLOUD mode uses only randomly generated Cloudflare Quick Tunnels. No named tunnel, custom domain, or certificate is required; the generated hostname changes whenever cloudflared provisions a new tunnel, and the backend automatically refreshes the Worker registry.
 
 
 ## What it does
@@ -168,14 +166,14 @@ The application provides these user-facing capabilities:
 
 ```
 
-The Cloudflare Worker VM proxy is exercised by `node --test tests/cloudflare_vm_worker.test.mjs`, which verifies range/validator forwarding, streaming uploads, response metadata, CORS, health routing, and share redirects. The Vercel frontend is static and cannot receive backend `/config.js`; its build supplies `VITE_API_URL=https://cdn.storelimitless.workers.dev` and `VITE_HOST_MODE=VM` so it sends API/media traffic through the Worker without Quick Tunnel discovery. The build fingerprint includes the mode.
+Cloudflare Worker routing is exercised by `node --test tests/cloudflare_worker.test.mjs`, which verifies Quick Tunnel validation and registration, range forwarding, streamed uploads, response metadata, CORS, health routing, and share redirects. The Vercel frontend is static and uses `VITE_API_URL=https://cdn.storelimitless.workers.dev` as its Quick Tunnel discovery endpoint.
 
-The Cloudflare CDN Worker supports two backend routing paths. In CLOUD mode it stores the active Quick Tunnel and registration timestamp in its registry; the Python process registers the tunnel at startup and browser sessions resolve it through GET /api/current-upstream before calling the tunnel directly. In VM mode the Worker proxies API, upload, download, and streaming requests to the configured VM HTTPS origin, preserving Range requests and streaming bodies without application processing. In both modes, /s and /f share pages open the Vercel frontend. Vercel hosts only the static React application. No private API response is cached.
+The Cloudflare CDN Worker has one backend routing path: it stores the active random Quick Tunnel and registration timestamp in Workers KV. The Python process registers the tunnel at startup, and browser sessions resolve it through GET /api/current-upstream before connecting directly to the tunnel. The Worker also proxies API and streaming requests to the registered tunnel, preserving Range requests and streaming bodies. Share pages open the Vercel frontend. Vercel hosts only the static React application; private API responses are never cached.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
 The CLOUD frontend keeps a five-minute discovery check as a safety net and forces discovery again
-when a hidden tab becomes visible or a page is restored. VM mode bypasses tunnel discovery and uses the configured Worker API origin directly. If a request to the active tunnel
+when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
 fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the browser
 immediately refreshes the registry and retries the original request at most once. Concurrent
 failures share the same in-flight discovery request. Non-idempotent requests are replayed only
@@ -854,7 +852,7 @@ without an account.
 
 ## Cloudflare gateway and Quick Tunnel routing
 
-StoreLimitless uses two stable Cloudflare Worker endpoints while the backend runs its own random Cloudflare Quick Tunnel in `HOST=CLOUD` mode. No fixed VM origin, named tunnel, custom domain, Nginx, or public API port is required.
+StoreLimitless uses two stable Cloudflare Worker endpoints while the backend runs its own random Cloudflare Quick Tunnel in `HOST=CLOUD` mode. No fixed origin, named tunnel, custom domain, Nginx, or public API port is required.
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
 - CDN/API gateway: https://cdn.storelimitless.workers.dev.
@@ -867,7 +865,7 @@ The hosted frontend calls `GET /api/current-upstream` before issuing authenticat
 
 The registry contains one active Quick Tunnel URL. It is eventually consistent, so allow propagation after a backend restart. When the backend is offline or has not registered a tunnel yet, the Workers return a service-unavailable response rather than falling back to a fixed origin.
 
-The CDN Worker secret `TUNNEL_REGISTRATION_KEY` is derived from the local `SECRET_KEY` using HMAC-SHA256. Never upload the raw `SECRET_KEY`. Deploy both Workers with `./build.sh proxy` and `CLOUDFLARE_API_TOKEN` in the shell; the deployment helper derives the registration key and deploys the CDN and WebDAV Worker sources from `backend/cloudflare/`. The legacy `HOST="VM"` value is accepted only as an alias for `CLOUD`, so VM installations use the same random Quick Tunnel startup and registration flow.
+The CDN Worker secret `TUNNEL_REGISTRATION_KEY` is derived from the local `SECRET_KEY` using HMAC-SHA256. Never upload the raw `SECRET_KEY`. Deploy both Workers with `./build.sh proxy` and `CLOUDFLARE_API_TOKEN` in the shell; the deployment helper derives the registration key and deploys the CDN and WebDAV Worker sources from `backend/cloudflare/`.
 ## Database model
 
 The database schema is initialized by `backend/database/connection.py` when the module connects to PostgreSQL. The connection pool uses dictionary
