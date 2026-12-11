@@ -126,3 +126,27 @@ test("VM share pages redirect to the static frontend", async () => {
   assert.equal(response.status,307);
   assert.equal(response.headers.get("Location"),"https://storelimitless.vercel.app/s/share123");
 });
+
+test("registry-backed VM requests proxy to the registered named tunnel hostname", async () => {
+  const originalFetch = globalThis.fetch;
+  let destination = "";
+  globalThis.fetch = async request => {
+    destination = request.url;
+    return Response.json({service:"StoreLimitless",status:"ok"});
+  };
+  const namedEnv = {
+    ...env,
+    BACKEND_MODE:"cloud",
+    REGISTRY:{get:async()=>({api_url:"https://vm-api.example.com",updated_at:"2026-12-11T00:00:00.000Z"})},
+    TUNNEL_REGISTRY:{
+      idFromName:()=> "current",
+      get:()=>({fetch:async()=>Response.json({api_url:"https://vm-api.example.com",updated_at:"2026-12-11T00:00:00.000Z"})}),
+    },
+  };
+  try {
+    const response=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/auth/me"),namedEnv);
+    assert.equal(response.status,409);
+    const discovery=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/api/current-upstream"),namedEnv);
+    assert.equal((await discovery.json()).api_url,"https://vm-api.example.com");
+  } finally { globalThis.fetch=originalFetch; }
+});
