@@ -320,6 +320,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** `core/main.py` initializes the optional Vite process handle before the hosting-mode branch because shutdown cleanup runs for every mode. This prevents a VM/CLOUD startup failure from being masked by `UnboundLocalError`; it does not replace the VM Worker's separate `/health` origin check.
+
 - **2026-12-11:** VM proxying now clones the incoming `Request` with the target URL changed and removes/rebuilds forwarded headers on the clone. This preserves original streamed upload bodies and request semantics without buffering payloads.
 
 - **2026-12-11:** VM Worker proxy request construction explicitly marks streamed request bodies with `duplex: "half"`, keeping streamed PUT uploads compatible with Fetch runtimes and the Node integration harness.
