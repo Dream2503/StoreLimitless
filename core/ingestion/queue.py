@@ -858,6 +858,8 @@ class UploadManager:
     def _mark_parent_dirty(self, parent_id: str) -> None:
         if not parent_id:
             return
+        # Parent counters/bytes are updated immediately. Phase-2 batching only
+        # defers derived status and percentage finalization to a report boundary.
         pending = self._parent_refresh_batch.get()
         if pending is not None:
             pending.add(parent_id)
