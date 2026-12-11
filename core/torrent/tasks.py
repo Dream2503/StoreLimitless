@@ -28,7 +28,7 @@ from core.ingestion.groups import (
     sync_group_file_task,
 )
 from core.ingestion.queue import guard_reserved_space, max_staging_file_size, upload_manager
-from core.torrent.performance import create_torrent_session
+from core.torrent.performance import create_torrent_session, enable_torrent_alert_categories
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
     TorrentPieceLayout,
@@ -348,14 +348,7 @@ async def download_torrent_tasks(
                 item.update(status="processing", message="Preparing isolated native torrent session")
                 sync_group_file_task(item)
                 native_session = create_torrent_session(libtorrent, profile="parallel_file")
-                categories = libtorrent.alert.category_t
-                current_settings = native_session.get_settings()
-                current_mask = int(current_settings["alert_mask"]) if "alert_mask" in current_settings else 0
-                for category_name in ("storage_notification", "error_notification", "status_notification"):
-                    category = getattr(categories, category_name, None)
-                    if category is not None:
-                        current_mask |= int(category)
-                native_session.apply_settings({"alert_mask": current_mask})
+                enable_torrent_alert_categories(native_session, libtorrent)
                 handle = None
                 try:
                     priorities = [0] * int(torrent_files.num_files())
