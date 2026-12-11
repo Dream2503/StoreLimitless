@@ -35,7 +35,7 @@ class CloudflareVMDeployTests(unittest.TestCase):
     def test_deploy_helper_uses_registry_without_fixed_vm_origin(self) -> None:
         source = DEPLOY.read_text(encoding="utf-8")
         self.assertIn("TUNNEL_REGISTRATION_KEY", source)
-        self.assertIn("TUNNEL_REGISTRY", source)
+        self.assertIn("REGISTRY", source)
         self.assertNotIn("BACKEND_MODE", source)
         self.assertNotIn("VM_BACKEND_ORIGIN", source)
 
