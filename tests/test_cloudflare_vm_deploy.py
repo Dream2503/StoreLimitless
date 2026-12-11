@@ -106,6 +106,13 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn('FRONTEND_HOST_MODE="${VERCEL_FRONTEND_HOST_MODE:-VM}"', deploy)
         self.assertIn("const usesDynamicTunnel = !IS_VM_HOST", api)
 
+    def test_worker_runtime_harness_covers_vm_proxy_contract(self) -> None:
+        harness = ROOT / "tests" / "cloudflare_vm_worker.test.mjs"
+        self.assertTrue(harness.is_file())
+        content = harness.read_text(encoding="utf-8")
+        for expected in ("Range", "If-Range", "PUT", "worker-health", "Vary"):
+            self.assertIn(expected, content)
+
     def test_worker_rejects_unknown_backend_mode(self) -> None:
         source = WORKER.read_text(encoding="utf-8")
         self.assertIn('backendMode !== "cloud" && backendMode !== "vm"', source)
