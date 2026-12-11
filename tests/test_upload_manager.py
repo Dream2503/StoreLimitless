@@ -1065,14 +1065,20 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         "batch-child-0", 50, 100, refresh_parent=False,
                     )
                 self.assertEqual(parent.progress_bytes, 0)
+                self.assertEqual(queue.upload_manager.flush_parent_refresh_batch(), 1)
+                self.assertEqual(parent.progress_bytes, 50 + sum(range(2, 21)))
+                queue.upload_manager.update_task_progress(
+                    "batch-child-1", 60, 100, refresh_parent=False,
+                )
+                self.assertEqual(queue.upload_manager.flush_parent_refresh_batch(), 1)
             result = queue.upload_manager.disable_parent_refresh_probe()
         finally:
             queue.upload_manager._parent_refresh_probe = None
 
         self.assertEqual(result["progress_updates"], 21)
-        self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(result["child_inspections"], 20)
-        self.assertEqual(parent.progress_bytes, 50 + sum(range(2, 21)))
+        self.assertEqual(result["refreshes"], 2)
+        self.assertEqual(result["child_inspections"], 40)
+        self.assertEqual(parent.progress_bytes, 50 + 60 + sum(range(3, 21)))
         self.assertEqual(parent.progress_total, 20 * 100)
 
     async def test_parent_refresh_batch_only_refreshes_affected_parents(self):
@@ -1105,6 +1111,23 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["child_inspections"], 2)
         self.assertEqual(first.progress_bytes, 25)
         self.assertEqual(second.progress_bytes, 50)
+
+    async def test_deferred_parent_refresh_requires_active_batch(self):
+        parent = queue.upload_manager.register_parent_job(
+            "parent-refresh-no-batch", username="alice",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="refresh-no-batch-child", parent_source_job_id=parent.job_id,
+            username="alice", source_type="torrent",
+            original_filename="no-batch.bin", estimated_size=100,
+            defer_admission=True,
+        )
+        with self.assertRaisesRegex(RuntimeError, "requires an active batch"):
+            queue.upload_manager.update_task_progress(
+                task.task_id, 25, 100, refresh_parent=False,
+            )
+        self.assertEqual(task.progress_bytes, 0)
+        self.assertEqual(parent.progress_bytes, 0)
 
     async def test_parent_refresh_batch_flushes_after_exception(self):
         parent = queue.upload_manager.register_parent_job(
