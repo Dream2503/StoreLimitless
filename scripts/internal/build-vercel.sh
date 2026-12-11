@@ -458,7 +458,7 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
                 -type f ! -name '.env*' ! -name '*.log' ! -name '*.pyc' ! -name '*.pyo' -print0 \
                 | sort -z | xargs -0 -r sha256sum
             sha256sum "$FRONTEND_ENV_FILE"
-            printf '%s\n' "$BACKEND_API_URL" "$FRONTEND_HOST_MODE" "$STORELIMITESS_APP_LINK_SHA256"
+            printf '%s\n' "$BACKEND_API_URL" "$FRONTEND_HOST_MODE" "$STORELIMITLESS_APP_LINK_SHA256"
         } | sha256sum | awk '{print $1}'
     )"
     if [[ -f "$VERCEL_FRONTEND_MARKER" \
