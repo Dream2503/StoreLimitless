@@ -239,6 +239,32 @@ async def _run_file(
 
 
 class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parent_refresh_batch_deduplicates_torrent_style_sibling_updates(self):
+        from core.ingestion.queue import UploadManager
+
+        manager = UploadManager()
+        parent = manager.register_parent_job("torrent-batch", username="alice")
+        tasks = []
+        for index in range(5):
+            tasks.append(await manager.register_file_task(
+                task_id=f"torrent-batch-{index}",
+                parent_source_job_id=parent.job_id, username="alice",
+                source_type="torrent", original_filename=f"{index}.bin",
+                estimated_size=100, defer_admission=True,
+            ))
+        with manager.batch_parent_refreshes():
+            for index, task in enumerate(tasks):
+                manager.update_task_progress(
+                    task.task_id, (index + 1) * 10, 100,
+                    refresh_parent=False,
+                )
+            with manager.batch_parent_refreshes():
+                manager.update_task_progress(
+                    tasks[0].task_id, 90, 100, refresh_parent=False,
+                )
+        self.assertEqual(parent.progress_bytes, 190 + 20 + 30 + 40 + 50)
+        self.assertEqual(parent.progress_total, 500)
+
     async def test_mixed_files_progressively_download_and_upload_with_different_layouts(self):
         storage = _SharedStorage(delay=0.002, fail_once={("slow.bin", 1)})
         specs = [
