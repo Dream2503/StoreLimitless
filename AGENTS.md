@@ -320,6 +320,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Cloudflare VM proxy behavior has a Node runtime harness covering ranged GET/If-Range, streamed PUT bodies, upstream response metadata and Vary, CORS preflight, VM versus Worker health, invalid-origin fail-closed behavior, and share redirects. CI runs it with `node --test tests/cloudflare_vm_worker.test.mjs`.
+
 - **2026-12-11:** Vercel's static frontend build compiles the stable Worker API origin and explicit VM mode. The frontend prefers backend runtime `HOST_MODE` and falls back to `VITE_HOST_MODE` for static hosting, preventing VM clients from attempting Quick Tunnel discovery. The mode is included in the build fingerprint.
 
 - **2026-12-11:** VM `/health` now passes through to FastAPI so startup probes validate the actual backend; `/worker-health` is the Worker-only status endpoint. VM proxy CORS augmentation preserves upstream `Vary` values.
