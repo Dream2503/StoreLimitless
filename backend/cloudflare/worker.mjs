@@ -77,52 +77,81 @@ async function readSmallJSON(request) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 // One strongly consistent registry; KV only bootstraps older installations.
-async function readRegistry(env) {
+
+
+async function getRegisteredOrigin(env) {
   const record = await env.REGISTRY.get(KEY, {type:"json"});
-  return record || {};
+  return {record:record || {}, origin:tunnelOrigin(record?.api_url)};
 }
-async function writeRegistry(env, record) {
-  await env.REGISTRY.put(KEY, JSON.stringify(record));
-  return record;
+async function proxyRegistered(request, origin, publicOrigin) {
+  const target = new URL(origin);
+  const incoming = new URL(request.url);
+  target.pathname = incoming.pathname;
+  target.search = incoming.search;
+  const headers = new Headers(request.headers);
+  for (const name of ["host","cf-connecting-ip","cf-ipcountry","cf-ray","cf-visitor",
+    "x-forwarded-for","x-forwarded-host","x-forwarded-proto"]) headers.delete(name);
+  headers.set("x-forwarded-host", incoming.host);
+  headers.set("x-forwarded-proto", "https");
+  const upstream = new Request(target.href, request);
+  const response = await fetch(new Request(upstream, {
+    headers, redirect:"manual", cache:"no-store"
+  }));
+  const responseHeaders = new Headers(response.headers);
+  for (const [name,value] of Object.entries(noStore)) responseHeaders.set(name,value);
+  for (const [name,value] of corsHeaders(request)) responseHeaders.set(name,value);
+  const location = responseHeaders.get("Location");
+  if (location) {
+    try {
+      const next = new URL(location, origin);
+      if (next.origin === origin) {
+        const publicURL = new URL(publicOrigin);
+        publicURL.pathname = next.pathname;
+        publicURL.search = next.search;
+        publicURL.hash = next.hash;
+        responseHeaders.set("Location", publicURL.href);
+      }
+    } catch {}
+  }
+  return new Response(response.body, {
+    status:response.status, statusText:response.statusText, headers:responseHeaders
+  });
 }
 
 export default {
   async fetch(request,env) {
-    const url=new URL(request.url);
+    const url = new URL(request.url);
     if (env.ROLE !== "cdn") return json({error:"Worker retired or unconfigured"},410,request);
     try {
-      if (url.pathname === "/worker-health") return json({ok:true,worker:"cdn",backendMode:"cloud",registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")},200,request);
-      if (url.pathname === "/health") return json({ok:true,worker:"cdn",backendMode:"cloud"},200,request);
-      if (request.method==="OPTIONS") return preflight(request);
-      if (url.pathname==="/api/register") {
-        if (request.method!=="POST") return json({error:"Method not allowed"},405,request);
+      const workerHealth = () => json({ok:true,worker:"cdn",backendMode:"cloud",
+        registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")},200,request);
+      if (url.pathname === "/worker-health") return workerHealth();
+      if (url.pathname === "/health") return workerHealth();
+      if (request.method === "OPTIONS") return preflight(request);
+      if (url.pathname === "/api/register") {
+        if (request.method !== "POST") return json({error:"Method not allowed"},405,request);
         if (!(await authorized(request,env))) return json({error:"Unauthorized"},401,request);
         let payload;
-        try { payload=await readSmallJSON(request); } catch { return json({error:"Invalid registration body"},400,request); }
-        const origin=tunnelOrigin(payload?.url);
-        if (!origin) return json({error:"Invalid HTTPS Quick Tunnel origin"},400,request);
-        const updated_at=new Date().toISOString();
+        try { payload = await readSmallJSON(request); }
+        catch { return json({error:"Invalid registration body"},400,request); }
+        const origin = tunnelOrigin(payload?.url);
+        if (!origin || !/^[a-z0-9-]+\.trycloudflare\.com$/i.test(new URL(origin).hostname))
+          return json({error:"Invalid HTTPS Quick Tunnel origin"},400,request);
+        const updated_at = new Date().toISOString();
         await env.REGISTRY.put(KEY, JSON.stringify({api_url:origin,updated_at}));
         return json({ok:true,registered:true,updatedAt:updated_at},200,request);
       }
-      if (["GET","HEAD"].includes(request.method) && /^\\/(s|f|view)\\/[^/]+(?:\\/.*)?$/.test(url.pathname)) {
-        const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target,request);
+      if (["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
+        const target = new URL(FRONTEND);
+        target.pathname = url.pathname;
+        target.search = url.search;
+        return redirect(target,request);
       }
-      const record=await readRegistry(env);
-      const origin=tunnelOrigin(record?.api_url);
+      const {record,origin} = await getRegisteredOrigin(env);
       if (!origin) return json({error:"No backend tunnel is registered"},503,request);
-      if (url.pathname==="/api/current-upstream" && request.method==="GET")
-        return json({api_url:origin,updated_at:record.updated_at||null},200,request);
-      const target=new URL(origin); target.pathname=url.pathname; target.search=url.search;
-      const headers=new Headers(request.headers);
-      for(const name of ["host","cf-connecting-ip","cf-ipcountry","cf-ray","cf-visitor","x-forwarded-for","x-forwarded-host","x-forwarded-proto"])headers.delete(name);
-      headers.set("x-forwarded-host",url.host); headers.set("x-forwarded-proto","https");
-      const upstream=new Request(target.href,request);
-      const response=await fetch(new Request(upstream,{headers,redirect:"manual",cache:"no-store"}));
-      const responseHeaders=new Headers(response.headers);
-      for(const[name,value]of Object.entries(noStore))responseHeaders.set(name,value);
-      for(const[name,value]of corsHeaders(request))responseHeaders.set(name,value);
-      return new Response(response.body,{status:response.status,statusText:response.statusText,headers:responseHeaders});
+      if (url.pathname === "/api/current-upstream" && request.method === "GET")
+        return json({api_url:origin,updated_at:record.updated_at || null},200,request);
+      return await proxyRegistered(request,origin,CDN);
     } catch {
       return json({error:"StoreLimitless gateway unavailable"},503,request);
     }
