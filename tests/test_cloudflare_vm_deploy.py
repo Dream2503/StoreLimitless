@@ -93,7 +93,7 @@ class CloudflareVMDeployTests(unittest.TestCase):
 
     def test_vm_settings_load_from_local_env_py(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
-        self.assertIn("from core.utils import env as local_env", config)
+        self.assertIn('import_module("core.utils.env")', config)
         self.assertIn('configured = getattr(local_env, name, None)', config)
         self.assertIn('os.environ.get(name, default)', config)
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
