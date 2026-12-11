@@ -69,33 +69,10 @@ StoreLimitless uses the existing `HOST` environment variable as its only hosting
 | Mode | Behavior |
 |---|---|
 | `HOST=LOCAL` | Runs the local frontend and backend. The browser-facing API URL follows the local/LAN host as before. |
-| `HOST=CLOUD` | Preserves the random Cloudflare Quick Tunnel, registration/discovery, and hosted Vercel frontend flow. |
-| `HOST=VM` | Runs the backend on the VM, does not create or register a Quick Tunnel, and serves browser API/media traffic through the stable Worker endpoint. |
+| `HOST=CLOUD` | Runs the backend and a Cloudflare Quick Tunnel. The generated random `trycloudflare.com` URL is registered with the stable CDN Worker at startup and refreshed periodically. The hosted Vercel frontend discovers the current tunnel through `/api/current-upstream`. |
 
-VM configuration:
+CLOUD mode does not require a named tunnel, custom domain, fixed VM origin, or certificate. The generated Quick Tunnel hostname changes whenever cloudflared provisions a new tunnel; the Worker registry is updated automatically by the running backend.
 
-```env
-HOST=VM
-VM_BACKEND_URL=https://cdn.storelimitless.workers.dev
-VM_TUNNEL_HOSTNAME=your-named-tunnel-hostname.example.com
-VM_TUNNEL_TOKEN=your-cloudflare-tunnel-token
-# Instead of the token variable, a protected token file may be used:
-# VM_TUNNEL_TOKEN_FILE=/etc/storelimitless/cloudflared-token
-```
-
-VM mode starts **only FastAPI and the named Cloudflare Tunnel connector**. It does not start Vite or the bundled frontend. FastAPI listens on `127.0.0.1:8000`; cloudflared connects the named tunnel hostname to that local address. The React frontend remains hosted at `https://storelimitless.vercel.app`, and all clients use the stable public API endpoint `https://cdn.storelimitless.workers.dev`.
-
-Create or select a named Cloudflare Tunnel in your account and configure its public hostname route to `http://127.0.0.1:8000`. Store the connector token in a protected environment variable or a root-readable token file. Never commit or print the token. The VM only needs outbound network access to Cloudflare; do not expose port 8000 to the public internet.
-
-Deploy the CDN Worker in registry-backed VM mode:
-
-```bash
-CLOUDFLARE_BACKEND_MODE=vm ./build.sh proxy
-```
-
-CLOUD and VM both use the authenticated `/api/register` endpoint and tunnel registry. CLOUD registers its generated Quick Tunnel; VM registers its stable named-tunnel hostname. The CDN Worker proxies API, uploads, downloads, and byte-range streams to the currently registered hostname without buffering application traffic or caching private responses. `/health` reaches FastAPI, while `/worker-health` reports Worker health.
-
-Do not set `VM_BACKEND_URL`, `VM_TUNNEL_HOSTNAME`, or tunnel credentials for LOCAL or CLOUD. An unsupported `HOST` value fails during startup with the supported values in the error message.
 
 ## What it does
 
