@@ -12,7 +12,10 @@
  */
 const runtimeConfig = window.STORELIMITLESS_CONFIG || {};
 const runtimeApiUrl = runtimeConfig.API_URL;
-export const IS_VM_HOST = String(runtimeConfig.HOST_MODE || "").toUpperCase() === "VM";
+// Static Vercel output cannot receive the backend's /config.js response.
+// Its build supplies a mode fallback; embedded apps retain runtime priority.
+const buildHostMode = String(import.meta.env.VITE_HOST_MODE || "").trim().toUpperCase();
+export const IS_VM_HOST = String(runtimeConfig.HOST_MODE || buildHostMode || "").toUpperCase() === "VM";
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
