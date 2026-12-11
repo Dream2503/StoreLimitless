@@ -88,19 +88,18 @@ async def file_upload(
             )
             raise
 
-    try:
-        if queue_slot_held:
-            # Callers holding the capacity reservation can skip nested admission.
+    if queue_slot_held:
+        # Callers holding the capacity reservation can skip nested admission.
+        async for progress in upload_and_finalize():
+            yield progress
+    else:
+        async with upload_manager.file_task_slot(
+            label=file.name, username=file.username,
+            size=max(int(total_size or 0), file_path.stat().st_size),
+            root=file_path.parent, source_type="upload",
+        ):
             async for progress in upload_and_finalize():
                 yield progress
-        else:
-            async with upload_manager.file_task_slot(
-                label=file.name, username=file.username,
-                size=max(int(total_size or 0), file_path.stat().st_size),
-                root=file_path.parent, source_type="upload",
-            ):
-                async for progress in upload_and_finalize():
-                    yield progress
 
 
 async def link_upload(
