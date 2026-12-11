@@ -3,10 +3,14 @@ const FRONTEND = "https://storelimitless.vercel.app";
 const KEY = "current-tunnel";
 const noStore = {"Cache-Control":"private, no-store, max-age=0","CDN-Cache-Control":"no-store","Referrer-Policy":"no-referrer"};
 export function tunnelOrigin(value) {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || value.length > 512) return null;
   try {
     const u = new URL(value);
-    if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com\/?$/i.test(value) ||
+    const hostname = u.hostname.toLowerCase();
+    const isQuickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(hostname);
+    const isNamedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
+      && hostname !== "cdn.storelimitless.workers.dev";
+    if ((!isQuickTunnel && !isNamedTunnel) ||
         u.protocol !== "https:" || u.username || u.password || u.port || u.pathname !== "/" || u.search || u.hash) return null;
     return u.origin;
   } catch { return null; }
@@ -162,7 +166,7 @@ export default {
         let payload;
         try { payload=await readSmallJSON(request); } catch { return json({error:"Invalid registration body"},400,request); }
         const origin=tunnelOrigin(payload?.url);
-        if (!origin) return json({error:"Invalid Quick Tunnel origin"},400,request);
+        if (!origin) return json({error:"Invalid HTTPS tunnel origin"},400,request);
         const updated_at=new Date().toISOString();
         const stored=await registry(env).fetch("https://registry.internal/",{method:"POST",body:JSON.stringify({api_url:origin,updated_at})});
         if (!stored.ok) return json({error:"Registration failed"},503,request);
