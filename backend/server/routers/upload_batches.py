@@ -116,9 +116,9 @@ async def _ensure_browser_batch_file_tasks(
                     "cancelled": "cancelled", "skipped": "skipped",
                 }[item_status]
                 if target == "completed":
-                    task.transition("waiting_for_disk_capacity")
-                    task.transition("admitted")
-                task.transition(target, error=str(item.get("message") or "") if target == "failed" else "")
+                    upload_manager.transition_task(task.task_id, "waiting_for_disk_capacity")
+                    upload_manager.transition_task(task.task_id, "admitted")
+                upload_manager.transition_task(task.task_id, target, error=str(item.get("message") or "") if target == "failed" else "")
         except Exception as error:
             # A single oversized or otherwise inadmissible file must not prevent
             # the other children in a large batch from entering the global queue.
