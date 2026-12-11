@@ -135,6 +135,86 @@ class TorrentPieceLayoutTests(unittest.TestCase):
 
 
 class TorrentPieceEligibilityTests(unittest.TestCase):
+    def test_part_five_can_be_ready_before_part_zero(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(80)), 4, ready={10, 11})
+        layout = TorrentPieceLayout(0, 80, 4, 8)
+
+        ready = layout.ready_parts(handle, set())
+        self.assertEqual([part.index for part in ready], [5])
+
+    def test_part_two_can_be_ready_while_parts_zero_and_one_are_incomplete(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(48)), 4, ready={4, 5})
+        layout = TorrentPieceLayout(0, 48, 4, 8)
+
+        ready = layout.ready_parts(handle, set())
+        self.assertEqual([part.index for part in ready], [2])
+
+    def test_multiple_non_adjacent_parts_become_ready_together(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(96)), 4, ready={0, 1, 6, 7, 14, 15})
+        layout = TorrentPieceLayout(0, 96, 4, 8)
+
+        ready = layout.ready_parts(handle, set())
+        self.assertEqual([part.index for part in ready], [0, 3, 7])
+
+    def test_piece_spanning_part_boundary_is_required_by_both_parts(self):
+        session = _Session()
+        # File-relative part ranges are [0, 6), [6, 12), [12, 18).
+        # With a file offset of 2 and 8-byte pieces, piece 1 overlaps
+        # both the first and second parts.
+        handle = _Handle(session, bytes(range(32)), 8, ready={0})
+        layout = TorrentPieceLayout(2, 18, 8, 6)
+        self.assertEqual(layout.parts[0].pieces, (0,))
+        self.assertEqual(layout.parts[1].pieces, (1,))
+        self.assertEqual(layout.parts[2].pieces, (1, 2))
+
+        handle.ready.add(1)
+        ready = layout.ready_parts(handle, set())
+        self.assertEqual([part.index for part in ready], [0, 1])
+
+        handle.ready.add(2)
+        self.assertEqual(
+            [part.index for part in layout.ready_parts(handle, set())],
+            [0, 1, 2],
+        )
+
+    def test_final_partial_part_becomes_ready_when_its_only_piece_is_verified(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(30)), 8, ready={2})
+        layout = TorrentPieceLayout(0, 22, 8, 8)
+        self.assertEqual(
+            [(part.offset, part.length, part.pieces) for part in layout.parts],
+            [(0, 8, (0,)), (8, 8, (1,)), (16, 6, (2,))],
+        )
+        self.assertEqual([part.index for part in layout.ready_parts(handle, set())], [2])
+
+    def test_ready_part_is_not_returned_again_after_submission(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(32)), 4, ready={0, 1, 2, 3})
+        layout = TorrentPieceLayout(0, 16, 4, 4)
+        submitted = {1}
+        self.assertEqual(
+            [part.index for part in layout.ready_parts(handle, submitted)],
+            [0, 2, 3],
+        )
+        submitted.update(part.index for part in layout.ready_parts(handle, submitted))
+        self.assertEqual(layout.ready_parts(handle, submitted), ())
+
+    def test_no_part_is_ready_until_every_overlapping_piece_is_verified(self):
+        session = _Session()
+        handle = _Handle(session, bytes(range(40)), 4, ready={1, 2})
+        layout = TorrentPieceLayout(1, 20, 4, 8)
+        part = layout.parts[0]
+        self.assertEqual(part.pieces, (0, 1, 2))
+        self.assertFalse(layout.part_ready(handle, part))
+        self.assertEqual(layout.ready_parts(handle, set()), ())
+
+        handle.ready.add(0)
+        self.assertTrue(layout.part_ready(handle, part))
+        self.assertEqual([part.index for part in layout.ready_parts(handle, set())], [0])
+
     def test_every_piece_in_the_selected_file_is_independently_eligible(self):
         session = _Session()
         handle = _Handle(session, b"abcdefghijklmnopqrstuvwxyz012345", 4)

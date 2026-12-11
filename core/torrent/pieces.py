@@ -82,12 +82,17 @@ class TorrentPieceLayout:
         return all(bool(handle.have_piece(piece)) for piece in part.pieces)
 
     def ready_parts(self, handle, submitted: set[int]) -> tuple[TorrentPart, ...]:
-        """Return each newly ready part once, in original file order."""
-        ready = []
-        for part in self.parts:
-            if part.index not in submitted and self.part_ready(handle, part):
-                ready.append(part)
-        return tuple(ready)
+        """Return every independently-ready, not-yet-submitted part.
+
+        Readiness is local to a part: all of its overlapping absolute torrent
+        pieces must be complete and hash-verified. No earlier part or upload
+        acknowledgement is required. The submitted set is the dispatch
+        de-duplication boundary and is updated by the uploader before scheduling.
+        """
+        return tuple(
+            part for part in self.parts
+            if part.index not in submitted and self.part_ready(handle, part)
+        )
 
     def all_pieces_ready(self, handle) -> bool:
         return all(bool(handle.have_piece(piece)) for piece in self.file_pieces)
