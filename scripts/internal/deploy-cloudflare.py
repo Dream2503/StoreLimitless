@@ -44,7 +44,6 @@ for role in ("cdn",):
     ]
     if role == "cdn":
         bindings.append({"type":"secret_text","name":"TUNNEL_REGISTRATION_KEY","text":REGISTER_TOKEN})
-        bindings.append({"type":"plain_text","name":"BACKEND_MODE","text":BACKEND_MODE})
     bindings.append({"type":"durable_object_namespace","name":"TUNNEL_REGISTRY","class_name":"TunnelRegistry"})
     metadata = {"main_module":"worker.mjs","compatibility_date":"2026-11-29","bindings":bindings}
     scripts = api("GET", "/workers/scripts")
