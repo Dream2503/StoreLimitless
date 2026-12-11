@@ -762,6 +762,34 @@ class UploadManager:
         # The owning coroutine is cancelled directly; the lease still remains
         # reserved until its context drains writers and removes staging files.
         self._task_owners: dict[str, Task] = {}
+        # Opt-in Phase-1 diagnostics. No logging, allocations, or timers on the
+        # normal path while disabled. Tests/benchmarks may enable explicitly.
+        self._parent_refresh_probe: dict[str, float | int] | None = None
+
+    def enable_parent_refresh_probe(self) -> dict[str, float | int]:
+        """Enable lightweight counters for a bounded audit/benchmark window."""
+        if self._parent_refresh_probe is None:
+            self._parent_refresh_probe = {
+                "refreshes": 0,
+                "child_inspections": 0,
+                "existing_children": 0,
+                "elapsed_seconds": 0.0,
+                "progress_updates": 0,
+                "progress_elapsed_seconds": 0.0,
+            }
+        return self._parent_refresh_probe
+
+    def disable_parent_refresh_probe(self) -> dict[str, float | int]:
+        """Stop collection and return a detached counter snapshot."""
+        snapshot = dict(self._parent_refresh_probe or {})
+        self._parent_refresh_probe = None
+        return snapshot
+
+    def _record_progress_update_duration(self, started: float) -> None:
+        probe = self._parent_refresh_probe
+        if probe is not None:
+            probe["progress_updates"] += 1
+            probe["progress_elapsed_seconds"] += monotonic() - started
 
     def register_parent_job(self, job_id: str, *, user_id: str = "", username: str = "",
                             source_type: str = "unknown", name: str = "",
@@ -937,9 +965,13 @@ class UploadManager:
 
     def update_task_progress(self, task_id: str, transferred: int,
                              total: int | None = None, message: str = "") -> FileTask:
+        probe = self._parent_refresh_probe
+        started = monotonic() if probe is not None else 0.0
         task = self._require_task(task_id)
         task.update_progress(transferred, total, message)
         self._refresh_parent(task.parent_source_job_id)
+        if probe is not None:
+            self._record_progress_update_duration(started)
         return task
 
     async def fail_file_task(self, task_id: str, *, error: str,
@@ -1010,10 +1042,23 @@ class UploadManager:
         return task
 
     def _refresh_parent(self, parent_id: str) -> None:
+        """Rebuild one parent's aggregate state from its registered child tasks."""
+        # Phase-1 baseline counter: intentionally cheap, process-local, and
+        # disabled unless an in-process diagnostic consumer enables collection.
+        # The implementation still performs the original full child scan below.
+        probe = self._parent_refresh_probe
+        if probe is not None:
+            probe["refreshes"] += 1
+            started = monotonic()
+        else:
+            started = 0.0
         parent = self._parent_jobs.get(parent_id) if parent_id else None
         if parent is None:
             return
         children = [self._file_tasks[item] for item in parent.task_ids if item in self._file_tasks]
+        if probe is not None:
+            probe["child_inspections"] += len(parent.task_ids)
+            probe["existing_children"] += len(children)
         parent.total_tasks = len(children)
         parent.completed_tasks = sum(item.status == FileTaskStatus.COMPLETED for item in children)
         parent.failed_tasks = sum(item.status == FileTaskStatus.FAILED for item in children)
@@ -1048,6 +1093,8 @@ class UploadManager:
         elif children:
             parent.status = "waiting"
             parent.completed_at = None
+        if probe is not None:
+            probe["elapsed_seconds"] += monotonic() - started
 
     @asynccontextmanager
     async def admit_file_task(self, task_id: str) -> AsyncIterator[FileTask]:
