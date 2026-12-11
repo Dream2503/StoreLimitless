@@ -121,6 +121,30 @@ class CloudflareVMDeployTests(unittest.TestCase):
         for expected in ("Range", "If-Range", "PUT", "worker-health", "Vary"):
             self.assertIn(expected, content)
 
+
+    def test_vm_deployment_uses_registry_without_fixed_origin(self) -> None:
+        source = DEPLOY.read_text(encoding="utf-8")
+        self.assertIn('os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud")', source)
+        self.assertIn('{"type":"plain_text","name":"BACKEND_MODE","text":BACKEND_MODE}', source)
+        self.assertNotIn('name":"VM_BACKEND_ORIGIN"', source)
+
+    def test_vm_runtime_uses_named_tunnel_and_loopback_only(self) -> None:
+        config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
+        main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        binaries = (ROOT / "core" / "runtime" / "binaries.py").read_text(encoding="utf-8")
+        self.assertIn("VM_TUNNEL_HOSTNAME", config)
+        self.assertIn("VM_TUNNEL_TOKEN", config)
+        self.assertIn("start_named_cloudflare_tunnel", main)
+        self.assertIn('host="127.0.0.1" if HOST == "VM" else "0.0.0.0"', main)
+        self.assertIn('"http://127.0.0.1:8000"', binaries)
+        self.assertIn('"--token"', binaries)
+        self.assertIn('"--token-file"', binaries)
+
+    def test_vm_does_not_launch_frontend(self) -> None:
+        main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        self.assertIn('if not frozen and HOST == "LOCAL":', main)
+        self.assertIn('if HOST == "LOCAL":\n            if frozen:', main)
+
     def test_worker_rejects_unknown_backend_mode(self) -> None:
         source = WORKER.read_text(encoding="utf-8")
         self.assertIn('backendMode !== "cloud" && backendMode !== "vm"', source)
