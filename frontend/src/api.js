@@ -70,16 +70,18 @@ const RECOVERY_WINDOW_MS = 90000;
 function validateTunnelUrl(value) {
     const candidate = typeof value === "string" ? value.trim() : "";
     let tunnel;
-
     try {
         tunnel = new URL(candidate);
     } catch {
         throw new Error("The tunnel registry returned an invalid backend URL.");
     }
-
+    const hostname = tunnel.hostname.toLowerCase();
+    const quickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.trycloudflare\\.com$/i.test(hostname);
+    const namedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
+        && hostname !== "cdn.storelimitless.workers.dev";
     if (
         tunnel.protocol !== "https:"
-        || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(tunnel.hostname)
+        || (!quickTunnel && !namedTunnel)
         || tunnel.username
         || tunnel.password
         || tunnel.port
@@ -89,7 +91,6 @@ function validateTunnelUrl(value) {
     ) {
         throw new Error("The tunnel registry returned an unsupported backend URL.");
     }
-
     return tunnel.origin;
 }
 
