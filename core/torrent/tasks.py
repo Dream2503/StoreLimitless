@@ -75,7 +75,13 @@ async def download_torrent_tasks(
     metadata_changed = False
     first_saved_id = None
 
-    def refresh(stage: str | None = None, *, sync_children: bool = True) -> None:
+    def refresh(stage: str | None = None) -> None:
+        """Build parent reporting state without re-projecting canonical child tasks.
+
+        Workers synchronize child FileTasks at lifecycle, progress, upload-
+        acknowledgement, and terminal boundaries. Parent polling only prepares
+        the per-file tray snapshot and aggregate transfer rates.
+        """
         progress.transfer = sum(int(item.get("upload_transfer") or 0) for item in items)
         progress.download_transfer = sum(int(item.get("download_transfer") or 0) for item in items)
         progress.total = sum(int(item.get("size") or 0) for item in items)
@@ -114,9 +120,6 @@ async def download_torrent_tasks(
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in items
         ]
-        if sync_children:
-            for item in items:
-                sync_group_file_task(item)
 
     async def wait_alert(session, success: str, failures: set[str], timeout: float = 30.0):
         deadline = monotonic() + timeout
@@ -737,7 +740,7 @@ async def download_torrent_tasks(
                     await sleep(.2)
                 await gather(*workers, return_exceptions=True)
 
-        refresh(sync_children=False)
+        refresh()
         failures = sum(item.get("status") == "error" for item in items)
         cancelled = sum(item.get("status") == "cancelled" for item in items)
         if failures:
@@ -784,7 +787,7 @@ async def download_torrent_tasks(
                         download_eta=None, upload_eta=None,
                     )
                     sync_group_file_task(item, refresh_parent=False)
-            refresh("Upload failed: " + sanitize_sensitive_urls(str(error))[:160], sync_children=False)
+            refresh("Upload failed: " + sanitize_sensitive_urls(str(error))[:160])
         yield progress
     finally:
         if workers:

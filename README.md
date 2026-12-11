@@ -405,6 +405,8 @@ recreated as needed; do not rely on files or cached chunks under `TRANSFER_PATH`
 ---
 
 ## Upload and storage flow
+Torrent parent progress refreshes are reporting-only: worker events synchronize canonical per-file task state, while the parent poll builds the existing per-file tray snapshot and aggregate rates without re-projecting every child into the Upload Manager.
+
 
 ### Central file-task model and queue snapshots
 
