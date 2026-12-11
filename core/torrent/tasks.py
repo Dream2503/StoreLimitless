@@ -75,7 +75,7 @@ async def download_torrent_tasks(
     metadata_changed = False
     first_saved_id = None
 
-    def refresh(stage: str | None = None) -> None:
+    def refresh(stage: str | None = None, *, sync_children: bool = True) -> None:
         progress.transfer = sum(int(item.get("upload_transfer") or 0) for item in items)
         progress.download_transfer = sum(int(item.get("download_transfer") or 0) for item in items)
         progress.total = sum(int(item.get("size") or 0) for item in items)
@@ -114,8 +114,9 @@ async def download_torrent_tasks(
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in items
         ]
-        for item in items:
-            sync_group_file_task(item)
+        if sync_children:
+            for item in items:
+                sync_group_file_task(item)
 
     async def wait_alert(session, success: str, failures: set[str], timeout: float = 30.0):
         deadline = monotonic() + timeout
@@ -726,7 +727,10 @@ async def download_torrent_tasks(
                 ))
 
             while any(not worker.done() for worker in workers):
-                refresh("Downloading and uploading selected torrent files")
+                with upload_manager.batch_parent_refreshes():
+                    refresh("Downloading and uploading selected torrent files", sync_children=False)
+                    for item in items:
+                        sync_group_file_task(item, refresh_parent=False)
                 yield progress
                 await sleep(.2)
             await gather(*workers, return_exceptions=True)
