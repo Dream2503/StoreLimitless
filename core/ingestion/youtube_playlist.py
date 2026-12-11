@@ -286,11 +286,22 @@ async def download_youtube_playlist(
             if phase == "YouTube download" and (isinstance(error, YoutubeAuthenticationError) or is_youtube_auth_challenge(error)):
                 skip_pending_members(group_id, "Not attempted: YouTube authentication required")
 
+    # Keep the worker population bounded even for very large selected playlists.
+    # Disk admission remains authoritative; this limit only bounds Python tasks,
+    # yt-dlp probes, and per-video orchestration state.
+    playlist_worker_limit = 2
     workers = []
+    next_item = 0
     try:
-        for item in items:
-            workers.append(start_group_member(group_id, item, lambda item=item: video_worker(item)))
-        while any(not worker.done() for worker in workers):
+        while next_item < len(items) or any(not worker.done() for worker in workers):
+            workers = [worker for worker in workers if not worker.done()]
+            while next_item < len(items) and len(workers) < playlist_worker_limit:
+                item = items[next_item]
+                next_item += 1
+                workers.append(
+                    start_group_member(group_id, item, lambda item=item: video_worker(item))
+                )
+
             if any(item["status"] == "downloading" for item in items):
                 stage = "Downloading playlist videos"
             elif any(item["status"] == "uploading" for item in items):
