@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import disk_usage, rmtree
 from threading import Event, RLock
-from time import time
+from time import monotonic, time
 from datetime import datetime, timezone
 from uuid import uuid4
 
