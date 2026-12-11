@@ -8,7 +8,7 @@ from ipaddress import IPv4Address
 from asyncio import CancelledError, Task, create_task, gather, run, shield, sleep, to_thread, wait_for
 from os import environ, execv, kill, replace
 from pathlib import Path
-from shutil import which
+from shutil import rmtree, which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
@@ -23,7 +23,7 @@ from uvicorn import Config, Server
 from backend.database.connection import POOL
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import HOST, TRANSFER_PATH
+from core.config import BACKUP_DIR, HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
@@ -108,6 +108,49 @@ def _read_startup_log(path: Path, line_count: int = 30) -> str:
         return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-line_count:])
     except OSError:
         return "No startup log was available."
+
+
+
+def _clear_transfer_folder() -> None:
+    """Remove stale transfer staging before any server service starts.
+
+    Preserve the Android backup directory when it is nested inside TRANSFER_PATH.
+    Symlinks are unlinked rather than followed. Startup fails if stale data cannot
+    be removed, preventing new transfers from sharing an unverified staging area.
+    """
+    TRANSFER_PATH.mkdir(parents=True, exist_ok=True)
+    transfer_root = TRANSFER_PATH.resolve()
+    backup_path = BACKUP_DIR.resolve() if BACKUP_DIR.is_relative_to(TRANSFER_PATH) else None
+    removed = 0
+
+    for path in TRANSFER_PATH.iterdir():
+        if backup_path is not None and path.resolve() == backup_path:
+            continue
+        try:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                rmtree(path)
+            removed += 1
+        except OSError as error:
+            raise RuntimeError(
+                f"Could not clear stale transfer data before startup: {path.name}: {error}"
+            ) from error
+
+    remaining = [
+        path.name for path in TRANSFER_PATH.iterdir()
+        if backup_path is None or path.resolve() != backup_path
+    ]
+    if remaining:
+        raise RuntimeError(
+            "Transfer folder cleanup was incomplete; refusing to start with stale staging data: "
+            + ", ".join(remaining[:10])
+        )
+
+    write_log(
+        "INFO", Database, "LIFECYCLE", "server",
+        f"Startup transfer-folder check completed; removed {removed} stale entr(y/ies).",
+    )
 
 
 def _schedule_transfer_cleanup() -> None:
@@ -201,6 +244,8 @@ async def main() -> None:
         elif environ.get("TERM", "") not in {"", "dumb"}:
             print("\x1b[2J\x1b[H", end="", flush=True)
     write_log("INFO", Database, "LIFECYCLE", "server", f"Starting StoreLimitless services host={HOST}")
+    # Start with a clean staging area before initializing caches, sessions, or servers.
+    _clear_transfer_folder()
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
     # This handle is also inspected during unconditional shutdown cleanup.
