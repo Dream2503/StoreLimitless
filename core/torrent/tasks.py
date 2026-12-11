@@ -753,7 +753,7 @@ async def download_torrent_tasks(
             progress.message = f"Torrent import complete with {rejected_oversized} oversized file(s) rejected"
         else:
             progress.message = f"Upload Complete: {len(items)} torrent file(s)"
-        refresh(progress.message, sync_children=False)
+        refresh(progress.message)
         yield progress
         write_log(
             "INFO" if not failures else "WARNING",
