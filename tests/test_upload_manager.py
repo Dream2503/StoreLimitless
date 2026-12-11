@@ -1041,6 +1041,95 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
 
+    async def test_incremental_parent_aggregates_cover_progress_status_and_size_deltas(self):
+        parent = queue.upload_manager.register_parent_job(
+            "incremental-deltas-parent", username="alice", source_type="torrent",
+        )
+        children = []
+        for index in range(4):
+            children.append(await queue.upload_manager.register_file_task(
+                task_id=f"delta-child-{index}", parent_source_job_id=parent.job_id,
+                username="alice", source_type="torrent",
+                original_filename=f"{index}.bin", estimated_size=100,
+                defer_admission=True,
+            ))
+        self.assertEqual((parent.total_tasks, parent.progress_total), (4, 400))
+        first = children[0]
+        queue.upload_manager.update_task_progress(first.task_id, 25, 80)
+        queue.upload_manager.update_task_progress(first.task_id, 40, 90)
+        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.ADMITTED)
+        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.DOWNLOADING)
+        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.COMPLETED)
+        queue.upload_manager.transition_task(children[1].task_id, FileTaskStatus.ADMITTED)
+        queue.upload_manager.transition_task(children[1].task_id, FileTaskStatus.FAILED)
+        queue.upload_manager.transition_task(children[2].task_id, FileTaskStatus.CANCELLED)
+        self.assertEqual(parent.completed_tasks, 1)
+        self.assertEqual(parent.failed_tasks, 1)
+        self.assertEqual(parent.cancelled_tasks, 1)
+        self.assertEqual(parent.skipped_tasks, 0)
+        self.assertEqual(parent.progress_bytes, 40)
+        self.assertEqual(parent.progress_total, 390)
+        self.assertEqual(parent.status, "active")
+        queue.upload_manager.update_task_progress(first.task_id, 50, 100)
+        self.assertEqual(parent.progress_bytes, 50)
+        self.assertEqual(parent.progress_total, 400)
+
+    async def test_incremental_parent_retry_removes_old_contributions_and_restores_waiting(self):
+        parent = queue.upload_manager.register_parent_job(
+            "incremental-retry-parent", username="alice",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="incremental-retry-child", parent_source_job_id=parent.job_id,
+            username="alice", source_type="http", original_filename="retry.bin",
+            estimated_size=100, defer_admission=True,
+        )
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.FAILED)
+        self.assertEqual((parent.failed_tasks, parent.status), (1, "failed"))
+        await queue.upload_manager.retry_file_task(task.task_id, estimated_size=160)
+        self.assertEqual(parent.failed_tasks, 0)
+        self.assertEqual(parent.total_tasks, 1)
+        self.assertEqual(parent.progress_bytes, 0)
+        self.assertEqual(parent.progress_total, 160)
+        self.assertEqual(parent.status, "waiting")
+
+    async def test_incremental_parent_batch_uses_zero_child_inspections(self):
+        parent = queue.upload_manager.register_parent_job(
+            "incremental-batch-parent", username="alice",
+        )
+        tasks = []
+        for index in range(25):
+            tasks.append(await queue.upload_manager.register_file_task(
+                task_id=f"incremental-batch-{index}",
+                parent_source_job_id=parent.job_id, username="alice",
+                source_type="torrent", original_filename=f"{index}.bin",
+                estimated_size=100, defer_admission=True,
+            ))
+        probe = queue.upload_manager.enable_parent_refresh_probe()
+        try:
+            with queue.upload_manager.batch_parent_refreshes():
+                for index, task in enumerate(tasks):
+                    queue.upload_manager.update_task_progress(
+                        task.task_id, index + 1, 100, refresh_parent=False,
+                    )
+            result = queue.upload_manager.disable_parent_refresh_probe()
+        finally:
+            queue.upload_manager._parent_refresh_probe = None
+        self.assertEqual(result["refreshes"], 1)
+        self.assertEqual(result["child_inspections"], 0)
+        self.assertEqual(parent.progress_bytes, sum(range(1, 26)))
+        self.assertEqual(parent.progress_total, 2500)
+
+    def test_parent_internal_counters_are_not_serialized(self):
+        from core.ingestion.task_models import ParentSourceJob
+        parent = ParentSourceJob("internal-counters")
+        parent._child_count = 3
+        parent._active_tasks = 1
+        parent._pending_tasks = 2
+        payload = parent.to_dict()
+        self.assertNotIn("_child_count", payload)
+        self.assertNotIn("_active_tasks", payload)
+        self.assertNotIn("_pending_tasks", payload)
+
     async def test_parent_refresh_batch_updates_children_and_refreshes_once(self):
         parent = queue.upload_manager.register_parent_job(
             "parent-refresh-batch", username="alice", source_type="torrent",
