@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Upload Manager parent-progress Phase 1 audit baseline: `update_task_progress()` calls `_refresh_parent()` for every child update; `_refresh_parent()` builds a child list and performs multiple passes over the same parent's registered child IDs. Registration, enqueue, transitions, failure, cancellation, retry, admission entry, and admission teardown also refresh parents. An opt-in in-process diagnostic probe records update/refresh/child-inspection counts and elapsed durations; disabled by default and emits no logs. Baseline unit tests pin the current behavior before later optimization phases.
+
 - **2026-12-11:** Final torrent-pipeline validation passed in GitHub Actions: 127 backend regression tests and 3 native libtorrent storage-safety tests, plus backend compile, frontend lint, and frontend build. Coverage includes random/non-adjacent verified-piece readiness, concurrent-dispatch de-duplication, out-of-order uploads, slow/stalled storage, retries, sibling isolation, cancellation, disk reservation release, staging cleanup, and the shared process-wide 48-part scheduler. No real-torrent/Discord throughput comparison was performed; do not infer performance gains from simulated tests.
 
 - **2026-12-10:** Bulk file metadata hydration normalizes nullable PostgreSQL `tags` values to an empty list before Pydantic validation. Keep this boundary normalization for legacy rows and schemas that permit NULL; model defaults do not replace explicitly stored NULL values. A regression test covers the bulk lookup path used by torrent and directory imports.
