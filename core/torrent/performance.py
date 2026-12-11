@@ -63,6 +63,55 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
     return settings
 
 
+
+def enable_torrent_alert_categories(session, engine) -> tuple[str, ...]:
+    """Enable required alert categories across libtorrent 1.2, 2.0 and 2.1 bindings.
+
+    Python bindings historically exposed notification-suffixed names while
+    newer bindings also expose the C++ category names. Cache flush and read-piece
+    alerts are storage alerts; if that category is not enabled, progressive
+    torrent uploads wait for an alert the session is configured to discard.
+    """
+    alert_type = getattr(engine, "alert", None)
+    categories = getattr(alert_type, "category_t", None)
+    if categories is None:
+        raise RuntimeError("Installed python-libtorrent binding does not expose alert categories")
+
+    current = session.get_settings()
+    mask = int(current.get("alert_mask", 0) or 0)
+    enabled_names: list[str] = []
+    storage_mask = 0
+
+    for aliases in (
+        ("storage_notification", "storage"),
+        ("error_notification", "error"),
+        ("status_notification", "status"),
+    ):
+        for name in aliases:
+            category = getattr(categories, name, None)
+            if category is None:
+                continue
+            value = int(category)
+            mask |= value
+            enabled_names.append(name)
+            if aliases[0] == "storage_notification":
+                storage_mask |= value
+
+    if not storage_mask:
+        raise RuntimeError(
+            "Installed python-libtorrent binding exposes no storage alert category; "
+            "progressive piece reads require cache_flushed_alert and read_piece_alert"
+        )
+
+    session.apply_settings({"alert_mask": mask})
+    applied = session.get_settings()
+    applied_mask = int(applied.get("alert_mask", mask) or 0)
+    if applied_mask & storage_mask != storage_mask:
+        raise RuntimeError("Could not enable libtorrent storage alerts required for progressive torrent uploads")
+
+    return tuple(enabled_names)
+
+
 def create_torrent_session(engine, *, metadata_only=False, profile=None):
     settings = torrent_performance_settings(metadata_only=metadata_only, profile=profile)
     session = engine.session(settings)
