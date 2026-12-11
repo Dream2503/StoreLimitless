@@ -440,6 +440,31 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.task_id, task_id)
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
 
+    async def test_grouped_sync_updates_parent_counters_through_manager_transition(self):
+        parent_id = "grouped-sync-parent-delta"
+        parent = ensure_group_parent(
+            parent_id, username="alice", source_type="http_directory",
+            name="Remote folder", destination_directory="/home",
+        )
+        item = {
+            "file_index": 1, "name": "clip.bin", "status": "queued", "message": "",
+            "size": 100, "download_total": 100, "upload_total": 100,
+        }
+        task = await register_group_file_task(
+            parent_id, item, username="alice", source_type="http_directory",
+            destination_directory="/home", estimated_size=100,
+            root=queue.TRANSFER_PATH / "grouped-sync" / "delta",
+        )
+        item.update(
+            status="completed", message="Already uploaded; skipped",
+            download_transfer=100, upload_transfer=100,
+        )
+        sync_group_file_task(item)
+        self.assertEqual(task.status, FileTaskStatus.SKIPPED)
+        self.assertEqual(parent.skipped_tasks, 1)
+        self.assertEqual(parent.completed_tasks, 0)
+        self.assertEqual(parent.progress_bytes, 100)
+
     async def test_completed_http_directory_record_is_skipped_without_admission(self):
         parent_id = "http-directory-skip"
         parent = ensure_group_parent(
@@ -1069,7 +1094,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.skipped_tasks, 0)
         self.assertEqual(parent.progress_bytes, 40)
         self.assertEqual(parent.progress_total, 390)
-        self.assertEqual(parent.status, "active")
+        self.assertEqual(parent.status, "waiting")
         queue.upload_manager.update_task_progress(first.task_id, 50, 100)
         self.assertEqual(parent.progress_bytes, 50)
         self.assertEqual(parent.progress_total, 400)
