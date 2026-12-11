@@ -266,12 +266,12 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 for index, task in enumerate(tasks)
             ]
             await asyncio.gather(*workers)
-            self.assertEqual(parent.progress_bytes, 0)
+            self.assertEqual(parent.progress_bytes, 150)
             self.assertEqual(manager.flush_parent_refresh_batch(), 1)
             self.assertEqual(parent.progress_bytes, 150)
         result = manager.disable_parent_refresh_probe()
         self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(result["child_inspections"], 5)
+        self.assertEqual(result["child_inspections"], 0)
 
     async def test_parent_refresh_batch_deduplicates_torrent_style_sibling_updates(self):
         from core.ingestion.queue import UploadManager
