@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Cloudflare VM deploy validation now runs before local secrets are loaded, so invalid VM origins fail deterministically without Cloudflare credentials. CDN preflight mirrors the application public-stream contract, including conditional/range headers, Media3 playback identity headers and exposed audio-cache readiness metadata; opaque-origin public media CORS remains supported.
+
 - **2026-12-11:** Cloudflare deployment supports explicit `CLOUDFLARE_BACKEND_MODE=cloud|vm`. VM mode validates and binds `VM_BACKEND_ORIGIN`; omitted mode remains CLOUD. The CDN Worker handles credentialed frontend CORS preflight locally before proxying VM requests. Focused deployment and routing regressions run without Cloudflare credentials or network access.
 
 - **2026-12-11:** Hosting configuration supports validated `HOST=LOCAL|CLOUD|VM`. VM mode uses `VM_BACKEND_URL` for the public Worker API origin, skips Quick Tunnel startup and registration, and relies on the CDN Worker `BACKEND_MODE=vm` plus `VM_BACKEND_ORIGIN` binding to proxy requests to the VM. LOCAL/CLOUD startup behavior and desktop release overlays remain separate.

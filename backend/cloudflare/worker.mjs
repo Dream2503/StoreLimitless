@@ -14,14 +14,19 @@ export function tunnelOrigin(value) {
 function corsHeaders(request) {
   const headers = new Headers({
     "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, X-Requested-With",
-    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, Retry-After",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With, X-StoreLimitless-Player, X-StoreLimitless-Playback-Id",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, Retry-After, X-StoreLimitless-Audio-Cache-Ready",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
   });
-  if (request?.headers.get("Origin") === FRONTEND) {
+  const origin = request?.headers.get("Origin");
+  if (origin === FRONTEND) {
     headers.set("Access-Control-Allow-Origin", FRONTEND);
     headers.set("Access-Control-Allow-Credentials", "true");
+  } else if (origin === "null") {
+    // Keep support for redirect-tainted public media requests from opaque
+    // origins; protected API calls still require the signed/session token.
+    headers.set("Access-Control-Allow-Origin", "null");
   }
   return headers;
 }

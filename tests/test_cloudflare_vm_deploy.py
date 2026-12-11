@@ -81,6 +81,11 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn('"Access-Control-Allow-Credentials", "true"', source)
         self.assertIn('"Access-Control-Allow-Headers"', source)
         self.assertIn('"Access-Control-Max-Age"', source)
+        self.assertIn("X-StoreLimitless-Player", source)
+        self.assertIn("X-StoreLimitless-Playback-Id", source)
+        self.assertIn("If-None-Match", source)
+        self.assertIn("X-StoreLimitless-Audio-Cache-Ready", source)
+        self.assertIn('origin === "null"', source)
 
     def test_worker_vm_proxy_preserves_range_and_streaming_body(self) -> None:
         source = WORKER.read_text(encoding="utf-8")

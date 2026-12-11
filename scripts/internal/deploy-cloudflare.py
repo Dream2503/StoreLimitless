@@ -11,23 +11,19 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
 NAMESPACE = os.getenv("CLOUDFLARE_KV_NAMESPACE_ID", "fdfbdc22712b4cc8bf89f014126f0321")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-local = ROOT / "core" / "utils" / "env.py"
-secret_key = runpy.run_path(str(local)).get("SECRET_KEY") if local.is_file() else None
-if not API_TOKEN or not isinstance(secret_key, str) or not secret_key:
-    raise SystemExit("CLOUDFLARE_API_TOKEN and SECRET_KEY in core/utils/env.py are required.")
-derive_registration_key = runpy.run_path(str(ROOT / "core" / "registration_auth.py"))["derive_registration_key"]
-REGISTER_TOKEN = derive_registration_key(secret_key)
-del secret_key
-
 BACKEND_MODE = os.getenv("CLOUDFLARE_BACKEND_MODE", "cloud").strip().lower()
 VM_BACKEND_ORIGIN = os.getenv("VM_BACKEND_ORIGIN", "").strip().rstrip("/")
 if BACKEND_MODE not in {"cloud", "vm"}:
     raise SystemExit("CLOUDFLARE_BACKEND_MODE must be either 'cloud' or 'vm'.")
+parsed_origin = None
 if BACKEND_MODE == "vm":
-    parsed_origin = urlsplit(VM_BACKEND_ORIGIN)
+    try:
+        parsed_origin = urlsplit(VM_BACKEND_ORIGIN)
+    except ValueError:
+        parsed_origin = None
     if (
         not VM_BACKEND_ORIGIN
+        or parsed_origin is None
         or parsed_origin.scheme != "https"
         or not parsed_origin.hostname
         or parsed_origin.username
@@ -40,8 +36,17 @@ if BACKEND_MODE == "vm":
             "VM mode requires VM_BACKEND_ORIGIN to be a public HTTPS origin "
             "without credentials, path, query, or fragment."
         )
-    if parsed_origin.hostname.lower() == "cdn.storelimitless.workers.dev":
+    if parsed_origin.hostname.rstrip(".").lower() == "cdn.storelimitless.workers.dev":
         raise SystemExit("VM_BACKEND_ORIGIN must not point back to the CDN Worker.")
+
+API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+local = ROOT / "core" / "utils" / "env.py"
+secret_key = runpy.run_path(str(local)).get("SECRET_KEY") if local.is_file() else None
+if not API_TOKEN or not isinstance(secret_key, str) or not secret_key:
+    raise SystemExit("CLOUDFLARE_API_TOKEN and SECRET_KEY in core/utils/env.py are required.")
+derive_registration_key = runpy.run_path(str(ROOT / "core" / "registration_auth.py"))["derive_registration_key"]
+REGISTER_TOKEN = derive_registration_key(secret_key)
+del secret_key
 
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
 SOURCE = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes()
