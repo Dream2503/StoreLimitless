@@ -462,7 +462,6 @@ def start_named_cloudflare_tunnel(
     Thread(target=forward_logs, daemon=True, name="storelimitless-named-tunnel-logs").start()
     return process
 
-def start_named_cloudflare_tunnel(
     public_hostname: str,
     *,
     token: str = "",
