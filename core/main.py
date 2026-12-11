@@ -203,12 +203,13 @@ async def main() -> None:
     write_log("INFO", Database, "LIFECYCLE", "server", f"Starting StoreLimitless services host={HOST}")
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
+    # This handle is also inspected during unconditional shutdown cleanup.
+    # Initialize it for VM/CLOUD modes, where no Vite process is started.
+    frontend_process: Popen[bytes] | None = None
 
     if not frozen and HOST == "LOCAL":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
-
-        frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"
     frontend_server: Server | None = None
     frontend_task: Task[None] | None = None
