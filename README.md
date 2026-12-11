@@ -449,11 +449,13 @@ counts, byte progress, and outcomes; mixed successful and skipped/cancelled chil
 `waiting_tasks`, all registered task records, parent jobs, dynamic queue ranks, current reservation
 bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
 work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot.
-Parent progress is currently recalculated synchronously by scanning the parent's registered
-child IDs on every progress update and structural refresh. This is the Phase-1 baseline; the opt-in
-`enable_parent_refresh_probe()` diagnostic on `UploadManager` records refresh/update counts,
-child inspections, and elapsed time during a bounded in-process measurement window. It is disabled
-by default and does not change the public snapshot or API contract.
+Parent aggregation can be grouped with `with upload_manager.batch_parent_refreshes():`.
+Progress updates inside the scope can pass `refresh_parent=False`; each affected parent is
+recomputed once when the outermost scope exits. Nested scopes share the pending-parent set.
+The context flushes in `finally`, including when a batch raises or is cancelled. This is a
+deferred full-refresh mechanism, not an incremental-counter implementation. The opt-in
+`enable_parent_refresh_probe()` diagnostic remains available to measure refresh counts,
+child inspections, and elapsed time during a bounded in-process window.
 
 `GET /auth/upload-batches` returns the existing `batches` payload together with an account-scoped
 `queue_snapshot`. The frontend maps canonical parent/child task state, progress, and live ranks into
