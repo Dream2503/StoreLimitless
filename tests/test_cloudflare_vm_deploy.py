@@ -51,6 +51,8 @@ class CloudflareVMDeployTests(unittest.TestCase):
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
         self.assertNotIn('VM = "VM"', config)
+        self.assertIn('if value == "VM":', config)
+        self.assertIn('value = "CLOUD"', config)
         self.assertNotIn('HOST == "VM"', main)
         self.assertIn('HOST == "CLOUD"', main)
         self.assertIn("start_cloudflare_tunnel", main)
