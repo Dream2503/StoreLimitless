@@ -118,6 +118,9 @@ async function proxyToVM(request, env, url) {
     headers,
     body: ["GET","HEAD"].includes(request.method) ? undefined : request.body,
     redirect: "manual",
+    // Node's Fetch implementation requires this for stream-backed bodies;
+    // Cloudflare Workers accepts the standard duplex hint as well.
+    duplex: "half",
   };
   const response = await fetch(new Request(target.href, init));
   const responseHeaders = new Headers(response.headers);
