@@ -91,6 +91,14 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn('{"type":"plain_text","name":"BACKEND_MODE","text":BACKEND_MODE}', source)
         self.assertNotIn('name":"VM_BACKEND_ORIGIN"', source)
 
+    def test_vm_settings_load_from_local_env_py(self) -> None:
+        config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
+        self.assertIn("from core.utils import env as local_env", config)
+        self.assertIn('configured = getattr(local_env, name, None)', config)
+        self.assertIn('os.environ.get(name, default)', config)
+        gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("core/utils/env.py", gitignore)
+
     def test_vm_runtime_uses_named_tunnel_and_loopback_only(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
