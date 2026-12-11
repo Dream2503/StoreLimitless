@@ -41,7 +41,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
     def test_production_upload_limit_is_eight(self):
         self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
 
-    async def test_global_limit_is_exactly_48_across_many_producers(self):
+    async def test_low_memory_profile_limit_is_eight_across_many_producers(self):
         scheduler = FairUploadScheduler(8)
         release = asyncio.Event()
         full = asyncio.Event()

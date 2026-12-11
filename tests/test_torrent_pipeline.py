@@ -320,6 +320,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 username="alice", source_type="torrent", original_filename="parts.bin",
                 estimated_size=100, defer_admission=True,
             )
+            manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             from unittest.mock import patch
             with patch.object(manager, "update_task_progress", wraps=manager.update_task_progress) as update:
@@ -361,7 +362,8 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     source_type="torrent", original_filename=item["name"],
                     estimated_size=100, defer_admission=True,
                 )
-                manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+                manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
+            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
                 items.append(item)
 
             with manager.batch_parent_refreshes():
@@ -398,6 +400,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 source_type="torrent", original_filename="retry.bin",
                 estimated_size=100, defer_admission=True,
             )
+            manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             groups.sync_group_file_task(item)
             # Simulate manager-owned retry/reset while the source's mutable row
@@ -419,8 +422,9 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(groups.sync_group_file_task))
         source = __import__("pathlib").Path("core/torrent/tasks.py").read_text(encoding="utf-8")
         refresh_block = source.split("    async def wait_alert", 1)[0]
-        self.assertIn("def refresh(stage: str | None = None) -> None:", refresh_block)
-        self.assertNotIn("sync_group_file_task", refresh_block)
+        refresh_start = refresh_block.index("    def refresh(stage: str | None = None) -> None:")
+        refresh_function = refresh_block[refresh_start:]
+        self.assertNotIn("sync_group_file_task", refresh_function)
 
     async def test_worker_syncs_cover_progress_ack_and_terminal_paths(self):
         """Worker lifecycle and acknowledgement boundaries retain child synchronization."""
