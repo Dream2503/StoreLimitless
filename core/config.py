@@ -27,6 +27,10 @@ HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 def _resolve_hosting_mode() -> HostingMode:
     """Read and validate the single HOST selector; LOCAL remains the default."""
     value = os.environ.get("HOST", HOST).strip().upper()
+    # Backward compatibility: old VM deployments now use the standard CLOUD
+    # Quick Tunnel lifecycle; there is no separate VM hosting mode.
+    if value == "VM":
+        value = "CLOUD"
     try:
         return HostingMode(value)
     except ValueError as error:
