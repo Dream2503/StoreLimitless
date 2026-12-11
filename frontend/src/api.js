@@ -12,7 +12,6 @@
  */
 const runtimeConfig = window.STORELIMITLESS_CONFIG || {};
 const runtimeApiUrl = runtimeConfig.API_URL;
-export const IS_VM_HOST = false;
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
@@ -74,11 +73,9 @@ function validateTunnelUrl(value) {
     }
     const hostname = tunnel.hostname.toLowerCase();
     const quickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(hostname);
-    const namedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
-        && hostname !== "cdn.storelimitless.workers.dev";
     if (
         tunnel.protocol !== "https:"
-        || (!quickTunnel && !namedTunnel)
+        || !quickTunnel
         || tunnel.username
         || tunnel.password
         || tunnel.port
