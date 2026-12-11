@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Upload Manager Phase 3 maintains parent child counts, completed/failed/cancelled/skipped buckets, active/pending buckets, transferred bytes, and effective total bytes using before/after deltas. Registration, progress, transitions, failure/cancellation, enqueue/size correction, retry reset and admission lifecycle update these aggregates. `_refresh_parent_now()` finalizes cached state in constant time without scanning child IDs. Private counters are excluded from `ParentSourceJob.to_dict()` to preserve the existing response schema.
+
 - **2026-12-11:** Low-memory deployment profile sets the process-wide Discord part-upload scheduler to 8 slots (all sources still share one fair scheduler). YouTube playlist imports now start at most two video workers at a time; this bounds worker/probe orchestration without changing disk admission, selected-file records, or the existing media pipeline. The upload-concurrency tests assert the 8-slot global cap and lazy payload loading.
 
 - **2026-12-11:** Upload Manager Phase 2 adds context-local `batch_parent_refreshes()` scopes. Child tasks created inside a scope inherit one shared pending-parent set; torrent reporting flushes deduplicated parents before each yielded snapshot with `flush_parent_refresh_batch()`. The outer scope flushes remaining IDs in `finally`. `refresh_parent=False` is rejected outside a batch. Torrent child registration, concurrent worker progress, cancellation finalization, and error synchronization use bounded batches. No global lock or incremental counters were introduced.
