@@ -971,14 +971,15 @@ class UploadManager:
     def update_task_progress(self, task_id: str, transferred: int,
                              total: int | None = None, message: str = "", *,
                              refresh_parent: bool = True) -> FileTask:
+        pending = self._parent_refresh_batch.get()
+        if not refresh_parent and pending is None:
+            raise RuntimeError(
+                "refresh_parent=False requires an active batch_parent_refreshes() scope"
+            )
         probe = self._parent_refresh_probe
         started = monotonic() if probe is not None else 0.0
         task = self._require_task(task_id)
         task.update_progress(transferred, total, message)
-        if not refresh_parent and self._parent_refresh_batch.get() is None:
-            raise RuntimeError(
-                "refresh_parent=False requires an active batch_parent_refreshes() scope"
-            )
         self._refresh_parent(task.parent_source_job_id)
         if probe is not None:
             self._record_progress_update_duration(started)
