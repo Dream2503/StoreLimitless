@@ -2,6 +2,20 @@
 const FRONTEND = "https://storelimitless.vercel.app";
 const KEY = "current-tunnel";
 const noStore = {"Cache-Control":"private, no-store, max-age=0","CDN-Cache-Control":"no-store","Referrer-Policy":"no-referrer"};
+export class TunnelRegistry {
+  constructor(ctx, env) { this.ctx=ctx; this.env=env; }
+  async fetch(request) {
+    if (request.method==="POST") {
+      const record=await request.json();
+      if (!tunnelOrigin(record.api_url)) return json({error:"Invalid origin"},400);
+      await this.ctx.storage.put(KEY,record);
+      return json(record);
+    }
+    let record=await this.ctx.storage.get(KEY);
+    if (!record) record=await this.env.REGISTRY.get(KEY,{type:"json"});
+    return json(record||{});
+  }
+}
 export function tunnelOrigin(value) {
   if (typeof value !== "string" || value.length > 512) return null;
   try {
