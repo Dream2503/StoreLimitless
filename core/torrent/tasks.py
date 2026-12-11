@@ -27,7 +27,7 @@ from core.ingestion.groups import (
     start_group_member,
     sync_group_file_task,
 )
-from core.ingestion.queue import guard_reserved_space, max_staging_file_size
+from core.ingestion.queue import guard_reserved_space, max_staging_file_size, upload_manager
 from core.torrent.performance import create_torrent_session
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
