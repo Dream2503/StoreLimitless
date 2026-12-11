@@ -30,7 +30,7 @@ from core.config import HOST, TRANSFER_PATH
 from core.storage import Database, Storage
 from core.discord_storage import Discord
 from core.transfer import file_upload
-from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, guard_disk_space
+from core.ingestion.queue import upload_manager, guard_disk_space
 from core.utils import write_log
 
 router: APIRouter = APIRouter()
@@ -563,9 +563,10 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
     ).encode("utf-8")
 
     file_path = TRANSFER_PATH / username / "clipboard" / uuid4().hex / SYSTEM_CLIPBOARD_FILE_NAME
-    ticket = await enqueue_ingestion_upload(SYSTEM_CLIPBOARD_FILE_NAME, username,
-                                            size=len(payload), root=file_path.parent)
-    async with ingestion_upload_slot(ticket):
+    async with upload_manager.file_task_slot(
+        label=SYSTEM_CLIPBOARD_FILE_NAME, username=username,
+        size=len(payload), root=file_path.parent, source_type="clipboard",
+    ):
         file_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:

@@ -24,7 +24,7 @@ from backend.server.utils import perform_validation
 from core.config import TRANSFER_PATH
 from core.storage import Database
 from core.transfer import file_upload
-from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, guard_disk_space, drain_task
+from core.ingestion.queue import upload_manager, guard_disk_space, drain_task
 from core.utils import write_log
 
 router: APIRouter = APIRouter()
@@ -809,9 +809,10 @@ async def replace_text_file_content(
             raise HTTPException(status_code=413, detail="Edited text files are limited to 5 MB")
 
     file_path = TRANSFER_PATH / user.username / "text-edits" / uuid4().hex / filename
-    ticket = await enqueue_ingestion_upload(filename, user.username,
-                                            size=MAX_EDITABLE_TEXT_SIZE, root=file_path.parent)
-    async with ingestion_upload_slot(ticket):
+    async with upload_manager.file_task_slot(
+        label=filename, username=user.username,
+        size=MAX_EDITABLE_TEXT_SIZE, root=file_path.parent, source_type="text_edit",
+    ):
         file_path.parent.mkdir(parents=True, exist_ok=True)
         total_size = 0
         previous_links = list(file.links)

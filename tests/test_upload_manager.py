@@ -38,7 +38,7 @@ class UploadManagerPolicyTests(unittest.TestCase):
         self.assertIsNone(queue.choose_fitting(waiting[:1], 64 * queue._MIB, 1))
 
     def test_per_user_active_limit_only_applies_when_accounts_compete(self):
-        ticket = queue.IngestionUploadTicket("fairness", username="alice")
+        ticket = queue._IngestionUploadTicket("fairness", username="alice")
         queue._tickets[ticket.ticket_id] = ticket
         try:
             self.assertTrue(queue.eligible_for_user("fairness", {"alice": 1}, competing_users=2))
@@ -151,7 +151,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         for ticket in list(queue._waiting.values()):
-            await queue.cancel_ingestion_upload(ticket)
+            await queue.upload_manager.cancel_file_task(ticket.ticket_id)
         # Tests must leave no active writer/lease before stopping the scheduler.
         for ticket in list(queue._tickets.values()):
             if ticket.ticket_id in queue._active_leases:
@@ -1548,50 +1548,45 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             release_second.set()
             await asyncio.gather(second_worker, return_exceptions=True)
 
-    async def test_legacy_ingestion_api_registers_a_canonical_manager_task(self):
-        ticket = await queue.enqueue_ingestion_upload(
-            "legacy-adapter.bin", "alice", size=32 * queue._MIB,
-        )
-        task = queue.upload_manager.get_file_task(ticket.ticket_id)
-        self.assertTrue(ticket.manager_task)
-        self.assertIsNotNone(task)
-        self.assertEqual(task.source_type, "staging")
-        self.assertEqual(task.username, "alice")
-        async with queue.ingestion_upload_slot(ticket):
-            queue.upload_manager.transition_task(
-                task.task_id, FileTaskStatus.DOWNLOADING, message="Writing",
-            )
+    async def test_file_task_slot_registers_completes_and_cleans_up(self):
+        async with queue.upload_manager.file_task_slot(
+            label="managed.bin", username="alice", size=32 * queue._MIB,
+            source_type="test",
+        ) as task:
+            self.assertIsNotNone(task)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            task_id = task.task_id
+            self.assertEqual(queue.upload_manager.held_file_task_id(), task_id)
+            self.assertGreaterEqual(queue.upload_manager.current_reservation(), 32 * queue._MIB)
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertIsNone(queue.upload_manager.held_file_task_id())
+        self.assertNotIn(task_id, queue.upload_manager._task_tickets)
+        self.assertNotIn(task_id, queue._active_leases)
+
+    async def test_nested_file_task_slot_inherits_one_manager_lease(self):
+        async with queue.upload_manager.file_task_slot(
+            label="outer.bin", username="alice", size=32 * queue._MIB,
+            source_type="test",
+        ) as outer:
+            async with queue.upload_manager.file_task_slot(
+                label="nested.bin", username="alice", size=16 * queue._MIB,
+                source_type="test",
+            ) as nested:
+                self.assertIs(nested, outer)
+                self.assertEqual(queue.upload_manager.held_file_task_id(), outer.task_id)
+            self.assertEqual(len(queue.upload_manager._file_tasks), 1)
+        self.assertEqual(outer.status, FileTaskStatus.COMPLETED)
+
+    async def test_cancel_current_file_task_updates_manager_state(self):
+        async with queue.upload_manager.file_task_slot(
+            label="cancel-current.bin", username="alice", size=32 * queue._MIB,
+            source_type="test",
+        ) as task:
+            await queue.upload_manager.cancel_current_file_task(message="Test cancellation")
+            self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         self.assertNotIn(task.task_id, queue._active_leases)
 
-    async def test_nested_legacy_ingestion_api_inherits_one_manager_lease(self):
-        ticket = await queue.enqueue_ingestion_upload(
-            "outer.bin", "alice", size=32 * queue._MIB,
-        )
-        async with queue.ingestion_upload_slot(ticket):
-            nested = await queue.enqueue_ingestion_upload(
-                "nested.bin", "alice", size=16 * queue._MIB,
-            )
-            self.assertTrue(nested.inherited)
-            self.assertEqual(nested.ticket_id, ticket.ticket_id)
-            async with queue.ingestion_upload_slot(nested):
-                pass
-            self.assertEqual(len(queue.upload_manager._file_tasks), 1)
-        self.assertEqual(
-            queue.upload_manager.get_file_task(ticket.ticket_id).status,
-            FileTaskStatus.COMPLETED,
-        )
-
-    async def test_legacy_ingestion_cancellation_updates_manager_task(self):
-        ticket = await queue.enqueue_ingestion_upload(
-            "cancel-adapter.bin", "alice", size=32 * queue._MIB,
-        )
-        await queue.cancel_ingestion_upload(ticket)
-        task = queue.upload_manager.get_file_task(ticket.ticket_id)
-        self.assertEqual(task.status, FileTaskStatus.CANCELLED)
-        self.assertNotIn(ticket.ticket_id, queue._waiting)
-        self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
     async def test_guarded_unknown_tasks_use_small_growth_seeds_and_share_capacity(self):
         self.disk = DiskUsage(2 * queue._GIB, 0, 2 * queue._GIB)
         tasks = []
