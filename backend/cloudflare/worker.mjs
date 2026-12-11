@@ -121,7 +121,10 @@ async function proxyToVM(request, env, url) {
   };
   const response = await fetch(new Request(target.href, init));
   const responseHeaders = new Headers(response.headers);
-  for (const [name, value] of corsHeaders(request)) responseHeaders.set(name, value);
+  for (const [name, value] of corsHeaders(request)) {
+    if (name.toLowerCase() !== "vary") responseHeaders.set(name, value);
+  }
+  responseHeaders.append("Vary", "Origin");
   return new Response(response.body, {status: response.status, statusText: response.statusText, headers: responseHeaders});
 }
 
@@ -132,8 +135,12 @@ export default {
     if (env.ROLE !== "cdn") return json({error:"Worker retired or unconfigured"},410,request);
     try {
       const backendMode = String(env.BACKEND_MODE || "cloud").toLowerCase();
-      if (url.pathname==="/health") return json({ok:true,worker:"cdn",backendMode,registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")},200,request);
+      const workerHealth = () => json({ok:true,worker:"cdn",backendMode,registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")},200,request);
+      if (url.pathname === "/worker-health") return workerHealth();
       if (backendMode !== "cloud" && backendMode !== "vm") return json({error:"Unsupported backend mode"},503,request);
+      // Keep the historical CDN /health response in CLOUD mode. VM /health
+      // must reach FastAPI so the VM startup probe checks the actual backend.
+      if (url.pathname === "/health" && backendMode !== "vm") return workerHealth();
       if (request.method === "OPTIONS") return preflight(request);
       // VM requests bypass the tunnel registry and are streamed to the configured VM origin.
       if (backendMode === "vm") {

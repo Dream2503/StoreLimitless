@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** VM `/health` now passes through to FastAPI so startup probes validate the actual backend; `/worker-health` is the Worker-only status endpoint. VM proxy CORS augmentation preserves upstream `Vary` values.
+
 - **2026-12-11:** Cloudflare VM deploy validation now runs before local secrets are loaded, so invalid VM origins fail deterministically without Cloudflare credentials. CDN preflight mirrors the application public-stream contract, including conditional/range headers, Media3 playback identity headers and exposed audio-cache readiness metadata; opaque-origin public media CORS remains supported.
 
 - **2026-12-11:** Cloudflare deployment supports explicit `CLOUDFLARE_BACKEND_MODE=cloud|vm`. VM mode validates and binds `VM_BACKEND_ORIGIN`; omitted mode remains CLOUD. The CDN Worker handles credentialed frontend CORS preflight locally before proxying VM requests. Focused deployment and routing regressions run without Cloudflare credentials or network access.

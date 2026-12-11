@@ -93,6 +93,9 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertNotIn('headers.delete("range")', source.lower())
         self.assertIn('body: ["GET","HEAD"].includes(request.method) ? undefined : request.body', source)
         self.assertIn("new Response(response.body", source)
+        self.assertIn('url.pathname === "/worker-health"', source)
+        self.assertIn('url.pathname === "/health" && backendMode !== "vm"', source)
+        self.assertIn('responseHeaders.append("Vary", "Origin")', source)
 
     def test_worker_rejects_unknown_backend_mode(self) -> None:
         source = WORKER.read_text(encoding="utf-8")
