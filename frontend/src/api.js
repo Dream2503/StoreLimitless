@@ -76,8 +76,8 @@ function validateTunnelUrl(value) {
         throw new Error("The tunnel registry returned an invalid backend URL.");
     }
     const hostname = tunnel.hostname.toLowerCase();
-    const quickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.trycloudflare\\.com$/i.test(hostname);
-    const namedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
+    const quickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(hostname);
+    const namedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
         && hostname !== "cdn.storelimitless.workers.dev";
     if (
         tunnel.protocol !== "https:"
