@@ -23,7 +23,7 @@ from uvicorn import Config, Server
 from backend.database.connection import POOL
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import HOST, TRANSFER_PATH
+from core.config import HOST, VM_BACKEND_URL, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
@@ -204,7 +204,7 @@ async def main() -> None:
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
 
-    if not frozen and HOST != "CLOUD":
+    if not frozen and HOST == "LOCAL":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
@@ -237,11 +237,13 @@ async def main() -> None:
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
-        configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
-        try:
-            ip: str = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
-        except ValueError as error:
-            raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
+        ip = "127.0.0.1"
+        if HOST == "LOCAL":
+            configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
+            try:
+                ip = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
+            except ValueError as error:
+                raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
             tunnel_stop = Event()
@@ -269,6 +271,20 @@ async def main() -> None:
                 # CDN Worker also redirects public byte-range streams to this tunnel;
                 # browsers can send Origin: null on those preflights, so keep null allowed too.
                 # Protected endpoints still enforce their bearer/share-token authorization.
+                allow_origins=[website_url, "null"],
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+                expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
+            )
+
+        elif HOST == "VM":
+            api_url = VM_BACKEND_URL
+            website_url = "https://storelimitless.vercel.app"
+            environ["STORELIMITLESS_API_URL"] = api_url
+            environ["VITE_API_URL"] = api_url
+            app.add_middleware(
+                CORSMiddleware,
                 allow_origins=[website_url, "null"],
                 allow_credentials=True,
                 allow_methods=["*"],
@@ -333,6 +349,14 @@ async def main() -> None:
 
         await wait_for(wait_for_api_startup(), timeout=60)
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
+
+        if HOST == "VM":
+            health_url = f"{VM_BACKEND_URL}/health"
+            if not await to_thread(_http_ready, health_url):
+                raise RuntimeError(
+                    f"VM backend health check failed at {health_url}. "
+                    "Verify the Cloudflare Worker VM origin binding and VM backend service."
+                )
 
         if HOST == "CLOUD":
             async def publish_tunnel() -> None:
@@ -420,8 +444,10 @@ async def main() -> None:
             endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
-            if HOST == "CLOUD":
+            elif HOST == "CLOUD":
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
+            elif HOST == "VM":
+                endpoints.append(("VM API proxy", VM_BACKEND_URL))
 
             endpoints.append(("Website", website_url))
 

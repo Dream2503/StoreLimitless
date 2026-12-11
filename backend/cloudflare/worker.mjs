@@ -1,4 +1,4 @@
-// CDN Worker: tunnel registration, discovery and public share redirects.
+// CDN Worker: CLOUD tunnel registry and VM-mode streaming reverse proxy.
 const FRONTEND = "https://storelimitless.vercel.app";
 const KEY = "current-tunnel";
 const noStore = {"Cache-Control":"private, no-store, max-age=0","CDN-Cache-Control":"no-store","Referrer-Policy":"no-referrer"};
@@ -69,6 +69,47 @@ export class TunnelRegistry {
 function registry(env) {
   return env.TUNNEL_REGISTRY.get(env.TUNNEL_REGISTRY.idFromName("current"));
 }
+function vmOrigin(env, requestUrl) {
+  const value = String(env.VM_BACKEND_ORIGIN || "").trim();
+  if (!value) return null;
+  try {
+    const origin = new URL(value);
+    if (origin.protocol !== "https:" || !origin.hostname || origin.username || origin.password ||
+        origin.pathname !== "/" || origin.search || origin.hash ||
+        origin.origin === new URL(requestUrl).origin) return null;
+    return origin.origin;
+  } catch { return null; }
+}
+
+async function proxyToVM(request, env, url) {
+  const origin = vmOrigin(env, request.url);
+  if (!origin) return json({error:"VM origin is not configured"},503,request);
+  const target = new URL(origin);
+  target.pathname = url.pathname;
+  target.search = url.search;
+  const headers = new Headers(request.headers);
+  for (const name of ["host","cf-connecting-ip","cf-ipcountry","cf-ray","cf-visitor",
+    "x-forwarded-for","x-forwarded-host","x-forwarded-proto"]) headers.delete(name);
+  headers.set("x-forwarded-host", url.host);
+  headers.set("x-forwarded-proto", "https");
+  const init = {
+    method: request.method,
+    headers,
+    body: ["GET","HEAD"].includes(request.method) ? undefined : request.body,
+    redirect: "manual",
+  };
+  const response = await fetch(new Request(target.href, init));
+  const responseHeaders = new Headers(response.headers);
+  if (request.headers.get("Origin") === FRONTEND) {
+    responseHeaders.set("Access-Control-Allow-Origin", FRONTEND);
+    responseHeaders.set("Access-Control-Allow-Credentials", "true");
+    responseHeaders.set("Access-Control-Expose-Headers",
+      "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, Retry-After");
+    responseHeaders.append("Vary", "Origin");
+  }
+  return new Response(response.body, {status: response.status, statusText: response.statusText, headers: responseHeaders});
+}
+
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
@@ -76,6 +117,14 @@ export default {
     if (env.ROLE !== "cdn") return json({error:"Worker retired or unconfigured"},410,request);
     try {
       if (url.pathname==="/health") return json({ok:true,worker:"cdn",registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")});
+      // VM requests bypass the tunnel registry and are streamed to the configured VM origin.
+      if (String(env.BACKEND_MODE || "").toLowerCase() === "vm") {
+        if (["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
+          const target = new URL(FRONTEND); target.pathname = url.pathname; target.search = url.search;
+          return redirect(target, request);
+        }
+        return proxyToVM(request, env, url);
+      }
       if (url.pathname==="/api/register") {
         if (request.method!=="POST") return json({error:"Method not allowed"},405,request);
         if (!(await authorized(request,env))) return json({error:"Unauthorized"},401,request);

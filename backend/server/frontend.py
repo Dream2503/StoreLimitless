@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 
-from core.config import HOST
+from core.config import HOST, VM_BACKEND_URL
 from fastapi.responses import FileResponse
 from fastapi.responses import Response, RedirectResponse
 
@@ -33,6 +33,8 @@ async def runtime_config(request: Request) -> Response:
         if ":" in hostname:
             hostname = f"[{hostname.strip('[]')}]"
         api_url = f"{request.url.scheme}://{hostname}:8000"
+    elif HOST == "VM":
+        api_url = VM_BACKEND_URL
     else:
         api_url = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000")
 
@@ -60,6 +62,8 @@ async def shared_file(request: Request, share_id: str) -> Response:
         if ":" in hostname:
             hostname = f"[{hostname.strip('[]')}]"
         base = f"{request.url.scheme}://{hostname}:8000"
+    elif HOST == "VM":
+        base = VM_BACKEND_URL
     else:
         base = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000").rstrip("/")
     return RedirectResponse(f"{base}/public/stream/{share_id}?external=1", status_code=307, headers=headers)

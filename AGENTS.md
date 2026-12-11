@@ -318,6 +318,8 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
+- **2026-12-11:** Hosting configuration supports validated `HOST=LOCAL|CLOUD|VM`. VM mode uses `VM_BACKEND_URL` for the public Worker API origin, skips Quick Tunnel startup and registration, and relies on the CDN Worker `BACKEND_MODE=vm` plus `VM_BACKEND_ORIGIN` binding to proxy requests to the VM. LOCAL/CLOUD startup behavior and desktop release overlays remain separate.
+
 - **2026-12-11:** Upload Manager Phase 10 removes the public legacy ticket adapter API and migrates standalone upload/download, clipboard, and text-edit entry points to `upload_manager.file_task_slot()`. The manager owns task registration, admission, cancellation, completion/failure, and cleanup. Nested uploads inherit the active task lease. Direct HTTP size corrections continue to requeue the same canonical task. Only private scheduler primitives create and release disk tickets.
 
 - **2026-12-11:** Upload Manager Phase 9 final audit confirms that all staged-file admission paths converge on `upload_manager` and one disk scheduler. The public ticket adapter API is removed; standalone operations use `upload_manager.file_task_slot()`, and nested operations inherit the current task lease. The global Discord send scheduler is configured to 8 slots in the current low-memory profile, while its independent 48-slot behavior remains covered by simulated tests. Grouped-sync regression fixtures now link each progress row to its canonical task ID and explicitly verify the signature-cache fast path and forced refresh.

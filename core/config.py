@@ -8,11 +8,61 @@ import sys
 from logging import INFO, WARNING, basicConfig, getLogger
 from threading import RLock
 from pathlib import Path
+from enum import Enum
 from typing import Literal, TextIO
 
 from filelock import FileLock
 
-HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
+class HostingMode(str, Enum):
+    """Supported StoreLimitless hosting modes."""
+
+    LOCAL = "LOCAL"
+    CLOUD = "CLOUD"
+    VM = "VM"
+
+
+# The desktop builder depends on this typed literal and replaces its value in isolated LOCAL/CLOUD copies.
+HOST: Literal["LOCAL", "CLOUD", "VM"] = "LOCAL"
+
+
+def _resolve_hosting_mode() -> HostingMode:
+    """Read and validate the single HOST selector; LOCAL remains the default."""
+    value = os.environ.get("HOST", HOST).strip().upper()
+    try:
+        return HostingMode(value)
+    except ValueError as error:
+        supported = ", ".join(mode.value for mode in HostingMode)
+        raise RuntimeError(
+            f"Unsupported HOST={value!r}. Supported hosting modes: {supported}."
+        ) from error
+
+
+HOST_MODE: HostingMode = _resolve_hosting_mode()
+HOST = HOST_MODE.value
+
+# Public HTTPS API origin for VM deployments. This is not the internal bind address.
+VM_BACKEND_URL = os.environ.get(
+    "VM_BACKEND_URL", "https://cdn.storelimitless.workers.dev"
+).strip().rstrip("/")
+
+if HOST_MODE is HostingMode.VM:
+    from urllib.parse import urlsplit
+
+    parsed_vm_backend = urlsplit(VM_BACKEND_URL)
+    if (
+        not VM_BACKEND_URL
+        or parsed_vm_backend.scheme != "https"
+        or not parsed_vm_backend.hostname
+        or parsed_vm_backend.username
+        or parsed_vm_backend.password
+        or parsed_vm_backend.query
+        or parsed_vm_backend.fragment
+        or parsed_vm_backend.path not in {"", "/"}
+    ):
+        raise RuntimeError(
+            "HOST=VM requires VM_BACKEND_URL to be a valid HTTPS origin, "
+            "for example https://cdn.storelimitless.workers.dev."
+        )
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 

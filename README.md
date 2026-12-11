@@ -61,6 +61,28 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
 
+
+### Hosting modes
+
+StoreLimitless uses the existing `HOST` environment variable as its only hosting-mode selector. Values are case-insensitive and normalized at startup; the default remains `LOCAL`.
+
+| Mode | Behavior |
+|---|---|
+| `HOST=LOCAL` | Runs the local frontend and backend. The browser-facing API URL follows the local/LAN host as before. |
+| `HOST=CLOUD` | Preserves the random Cloudflare Quick Tunnel, registration/discovery, and hosted Vercel frontend flow. |
+| `HOST=VM` | Runs the backend on the VM, does not create or register a Quick Tunnel, and serves browser API/media traffic through the stable Worker endpoint. |
+
+VM configuration:
+
+```env
+HOST=VM
+VM_BACKEND_URL=https://cdn.storelimitless.workers.dev
+```
+
+`VM_BACKEND_URL` is the public HTTPS API origin consumed by the frontend and generated public links. It is not the VM's internal bind address. The backend continues to listen on port 8000 on the VM. Configure the Cloudflare Worker with `BACKEND_MODE=vm` and `VM_BACKEND_ORIGIN=https://YOUR-VM-ORIGIN`. The VM origin must be reachable by Cloudflare, use HTTPS, and must not be the Worker hostname. The Worker forwards request paths, query strings, authorization and Range headers and streams response bodies. Restrict the VM origin so it is not an unintended public bypass, and configure TLS/firewall access for the Worker-to-VM connection.
+
+Do not set `VM_BACKEND_URL` for LOCAL or CLOUD. An unsupported `HOST` value fails during startup with the supported values in the error message.
+
 ## What it does
 
 StoreLimitless is a metadata-driven storage system. It does not treat the application machine's filesystem as the permanent home of users' cloud
@@ -153,17 +175,12 @@ The application provides these user-facing capabilities:
 
 ```
 
-The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
-At startup, the Python process registers its current tunnel. Browser sessions resolve it via
-GET /api/current-upstream and send API, upload, download, and streaming requests directly to
-the tunnel. The permanent CDN redirects anonymous public media reads to the current tunnel
-and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
-No private API response is cached.
+The Cloudflare CDN Worker supports two backend routing paths. In CLOUD mode it stores the active Quick Tunnel and registration timestamp in its registry; the Python process registers the tunnel at startup and browser sessions resolve it through GET /api/current-upstream before calling the tunnel directly. In VM mode the Worker proxies API, upload, download, and streaming requests to the configured VM HTTPS origin, preserving Range requests and streaming bodies without application processing. In both modes, /s and /f share pages open the Vercel frontend. Vercel hosts only the static React application. No private API response is cached.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend keeps a five-minute discovery check as a safety net and forces discovery again
-when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
+The CLOUD frontend keeps a five-minute discovery check as a safety net and forces discovery again
+when a hidden tab becomes visible or a page is restored. VM mode bypasses tunnel discovery and uses the configured Worker API origin directly. If a request to the active tunnel
 fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the browser
 immediately refreshes the registry and retries the original request at most once. Concurrent
 failures share the same in-flight discovery request. Non-idempotent requests are replayed only

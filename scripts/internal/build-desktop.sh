@@ -307,7 +307,7 @@ import pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
 pattern = re.compile(
-    r'^HOST:\s*Literal\[\s*"LOCAL"\s*,\s*"CLOUD"\s*\]\s*=\s*"(?:LOCAL|CLOUD)"\s*(?:#.*)?$',
+    r'^HOST:\s*Literal\[\s*"LOCAL"\s*,\s*"CLOUD"\s*,\s*"VM"\s*\]\s*=\s*"(?:LOCAL|CLOUD)"\s*(?:#.*)?$',
     re.MULTILINE,
 )
 if len(pattern.findall(text)) != 1:
@@ -366,7 +366,7 @@ shutil.copytree(
 config = destination / "config.py"
 text = config.read_text(encoding="utf-8")
 pattern = re.compile(
-    r'^(HOST:\s*Literal\[\s*"LOCAL"\s*,\s*"CLOUD"\s*\]\s*=\s*)"(?:LOCAL|CLOUD)"(\s*(?:#.*)?)$',
+    r'^(HOST:\s*Literal\[\s*"LOCAL"\s*,\s*"CLOUD"\s*,\s*"VM"\s*\]\s*=\s*)"(?:LOCAL|CLOUD)"(\s*(?:#.*)?)$',
     re.MULTILINE,
 )
 updated, count = pattern.subn(lambda match: f'{match.group(1)}"{host}"{match.group(2)}', text)
