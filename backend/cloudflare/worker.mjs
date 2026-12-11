@@ -22,9 +22,7 @@ export function tunnelOrigin(value) {
     const u = new URL(value);
     const hostname = u.hostname.toLowerCase();
     const isQuickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(hostname);
-    const isNamedTunnel = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
-      && hostname !== "cdn.storelimitless.workers.dev";
-    if ((!isQuickTunnel && !isNamedTunnel) ||
+    if (!isQuickTunnel ||
         u.protocol !== "https:" || u.username || u.password || u.port || u.pathname !== "/" || u.search || u.hash) return null;
     return u.origin;
   } catch { return null; }
