@@ -15,7 +15,7 @@ const runtimeApiUrl = runtimeConfig.API_URL;
 // Static Vercel output cannot receive the backend's /config.js response.
 // Its build supplies a mode fallback; embedded apps retain runtime priority.
 const buildHostMode = String(import.meta.env.VITE_HOST_MODE || "").trim().toUpperCase();
-export const IS_VM_HOST = String(runtimeConfig.HOST_MODE || buildHostMode || "").toUpperCase() === "VM";
+export const IS_VM_HOST = false;
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
@@ -54,7 +54,7 @@ function getOrigin(value) {
 
 // Only the stable hosted API origin uses dynamic Quick Tunnel discovery.
 // Local and custom/self-hosted deployments keep their explicitly configured URL.
-const usesDynamicTunnel = !IS_VM_HOST && (getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL)));
+const usesDynamicTunnel = (getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL)));
 let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
