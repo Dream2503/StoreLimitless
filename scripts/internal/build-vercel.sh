@@ -72,6 +72,8 @@ FRONTEND_ENV_FILE="$REPO_ROOT/build/vercel-env/frontend.env"
 FRONTEND_DOMAIN="${VERCEL_FRONTEND_DOMAIN:-storelimitless.vercel.app}"
 BACKEND_DOMAIN="cdn.storelimitless.workers.dev"
 BACKEND_API_URL="https://${BACKEND_DOMAIN}"
+# Static Vercel output has no backend /config.js endpoint.
+FRONTEND_HOST_MODE="${VERCEL_FRONTEND_HOST_MODE:-VM}"
 FRONTEND_PROJECT="${VERCEL_FRONTEND_PROJECT:-store-limitless-frontend}"
 VERCEL_SCOPE="${VERCEL_SCOPE:-store-limitless1}"
 EXPECTED_VERCEL_USER="${VERCEL_EXPECTED_USER:-}"
@@ -456,7 +458,7 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
                 -type f ! -name '.env*' ! -name '*.log' ! -name '*.pyc' ! -name '*.pyo' -print0 \
                 | sort -z | xargs -0 -r sha256sum
             sha256sum "$FRONTEND_ENV_FILE"
-            printf '%s\n' "$BACKEND_API_URL" "$STORELIMITLESS_APP_LINK_SHA256"
+            printf '%s\n' "$BACKEND_API_URL" "$FRONTEND_HOST_MODE" "$STORELIMITESS_APP_LINK_SHA256"
         } | sha256sum | awk '{print $1}'
     )"
     if [[ -f "$VERCEL_FRONTEND_MARKER" \
@@ -465,7 +467,7 @@ remove_invalid_npm_cache_env "$FRONTEND_DIR" "frontend"
         log "Reusing unchanged cached Vercel frontend output"
     else
         log "Building the Vite frontend because its source or production environment changed"
-        (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" npm run build -- --outDir "$VERCEL_FRONTEND_DIST" --emptyOutDir)
+        (cd "$FRONTEND_DIR" && VITE_API_URL="$BACKEND_API_URL" VITE_HOST_MODE="$FRONTEND_HOST_MODE" npm run build -- --outDir "$VERCEL_FRONTEND_DIST" --emptyOutDir)
         [[ -s "$VERCEL_FRONTEND_DIST/index.html" ]] || fail "The Vercel frontend build did not produce index.html."
         printf '%s\n' "$VERCEL_FRONTEND_FINGERPRINT" > "$VERCEL_FRONTEND_MARKER"
     fi
