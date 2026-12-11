@@ -852,27 +852,22 @@ without an account.
 
 ---
 
-## Cloudflare gateway migration
+## Cloudflare gateway and Quick Tunnel routing
 
-FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Android application for file access. To retire the old WebDAV hostname in an existing deployment, disable the `webdav` Worker's workers.dev endpoint in the Cloudflare dashboard; retain the `cdn` Worker and shared registry KV namespace. `./build.sh proxy` now deploys only the CDN Worker.
+StoreLimitless uses two stable Cloudflare Worker endpoints while the backend runs its own random Cloudflare Quick Tunnel in `HOST=CLOUD` mode. No fixed VM origin, named tunnel, custom domain, Nginx, or public API port is required.
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
-- Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
-- Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
-  Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
-- Actual API calls, uploads, media and downloads use the random Quick Tunnel.
-- Registry: authenticated POST /api/register stores one validated HTTPS origin
-  in Workers KV; GET /api/current-upstream returns api_url and updated_at.
-  KV is eventually consistent; allow propagation after a restart. No
-  permanent public origin is guaranteed when the backend is offline.
-- Anonymous /public/ GET/HEAD requests redirect to the tunnel. Authenticated
-  API clients must discover the origin before submitting credentials or writes.
-- The CDN Worker has a free daily request allowance. Quick Tunnels have concurrency and acceptable-use limits.
+- CDN/API gateway: https://cdn.storelimitless.workers.dev.
+- WebDAV gateway: https://webdav.storelimitless.workers.dev.
+- Browser file and folder share links use the Vercel frontend at `/s/{share_id}` and `/f/{share_id}`.
 
-Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
+At startup, the backend starts `cloudflared tunnel --url http://127.0.0.1:8000`, waits for the generated `https://<random>.trycloudflare.com` URL, and registers it with the CDN Worker using an authenticated `POST /api/register`. The Worker writes the current origin and update timestamp to the shared Workers KV key `current-tunnel`. The WebDAV Worker reads that same record and forwards DAV requests to the current tunnel's `/webdav` path.
 
-The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS. Deploy the Worker with `./build.sh proxy` and `CLOUDFLARE_API_TOKEN` in the shell; it derives the tunnel registration key automatically. VM routing is opt-in via `CLOUDFLARE_BACKEND_MODE=vm` and `VM_BACKEND_ORIGIN`. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
+The hosted frontend calls `GET /api/current-upstream` before issuing authenticated API traffic, then connects directly to the currently registered Quick Tunnel. The CDN Worker also provides a stream-preserving reverse-proxy path to the current registered tunnel. It forwards request/response streams and Range/conditional headers without buffering private payloads or caching private responses. The WebDAV Worker forwards WebDAV methods and rewrites `Destination` and same-origin `Location` headers so clients keep using the stable WebDAV URL.
 
+The registry contains one active Quick Tunnel URL. It is eventually consistent, so allow propagation after a backend restart. When the backend is offline or has not registered a tunnel yet, the Workers return a service-unavailable response rather than falling back to a fixed origin.
+
+The CDN Worker secret `TUNNEL_REGISTRATION_KEY` is derived from the local `SECRET_KEY` using HMAC-SHA256. Never upload the raw `SECRET_KEY`. Deploy both Workers with `./build.sh proxy` and `CLOUDFLARE_API_TOKEN` in the shell; the deployment helper derives the registration key and deploys the CDN and WebDAV Worker sources from `backend/cloudflare/`. The legacy `HOST="VM"` value is accepted only as an alias for `CLOUD`, so VM installations use the same random Quick Tunnel startup and registration flow.
 ## Database model
 
 The database schema is initialized by `backend/database/connection.py` when the module connects to PostgreSQL. The connection pool uses dictionary
