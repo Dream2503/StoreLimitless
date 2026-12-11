@@ -57,8 +57,8 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn("new Request(target.href, request)", source)
         self.assertIn("new Request(upstreamRequest", source)
         self.assertIn("new Response(response.body", source)
-        self.assertIn('url.pathname === "/worker-health"', source)
-        self.assertIn('url.pathname === "/health" && backendMode !== "vm"', source)
+        self.assertIn('url.pathname==="/health"', source)
+        self.assertIn('const ORIGIN = "https://129.203.8.72"', source)
         self.assertIn('responseHeaders.append("Vary", "Origin")', source)
 
     def test_static_vercel_frontend_compiles_vm_mode(self) -> None:

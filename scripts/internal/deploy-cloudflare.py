@@ -1,4 +1,4 @@
-"""Deploy direct-IP Workers without reading core/utils/env.py or application credentials."""
+"""Deploy direct-IP Workers without reading application credentials."""
 import json
 import os
 import secrets

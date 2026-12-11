@@ -25,7 +25,8 @@ function rewriteLocation(value,publicOrigin) { if(!value)return value; try { con
 function upstreamURL(pathname,search="") { const target=new URL(ORIGIN); target.pathname=pathname; target.search=search; return target; }
 async function proxy(request,target,publicOrigin,env) {
   const headers=upstreamHeaders(request,new URL(request.url).host,env);
-  const response=await fetch(new Request(target.href,request),{redirect:"manual",cache:"no-store",headers});
+  const upstreamRequest=new Request(target.href,request);
+  const response=await fetch(new Request(upstreamRequest,{redirect:"manual",cache:"no-store",headers}));
   const output=new Headers(response.headers); for(const [key,value] of Object.entries(noStore)) output.set(key,value);
   for(const [key,value] of corsHeaders(request)) output.set(key,value);
   const location=output.get("Location"); if(location) output.set("Location",rewriteLocation(location,publicOrigin));
@@ -36,7 +37,8 @@ async function handleDAV(request,url,env) {
   if(!davMethods.has(request.method)) return new Response(null,{status:405,headers:{...noStore,Allow:[...davMethods].join(", ")}});
   const headers=upstreamHeaders(request,url.host,env); headers.delete("x-storelimitless-dav-root"); headers.set("X-StoreLimitless-DAV-Root","1");
   if(headers.has("Destination")) { try { headers.set("Destination",davDestination(headers.get("Destination"))); } catch { return json({error:"Destination must be on this WebDAV server"},502,request); } }
-  const response=await fetch(new Request(upstreamURL("/webdav"+url.pathname,url.search).href,request),{redirect:"manual",cache:"no-store",headers});
+  const upstreamRequest=new Request(upstreamURL("/webdav"+url.pathname,url.search).href,request);
+  const response=await fetch(new Request(upstreamRequest,{redirect:"manual",cache:"no-store",headers}));
   const output=new Headers(response.headers); for(const [key,value] of Object.entries(noStore)) output.set(key,value); for(const [key,value] of corsHeaders(request)) output.set(key,value);
   const location=output.get("Location"); if(location) output.set("Location",rewriteLocation(location,DAV));
   return new Response(response.body,{status:response.status,statusText:response.statusText,headers:output});
