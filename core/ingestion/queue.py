@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from asyncio import Task, CancelledError, TimeoutError as AsyncTimeoutError, Lock, Event as AsyncEvent, Future, create_task, gather, sleep, current_task, to_thread, shield, wait_for, get_running_loop, run_coroutine_threadsafe
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -763,6 +763,11 @@ class UploadManager:
         # reserved until its context drains writers and removes staging files.
         self._task_owners: dict[str, Task] = {}
         self._parent_refresh_probe: dict[str, float | int] | None = None
+        # Context-local batch sets defer only aggregate recomputation; they do
+        # not lock task mutation or serialize progress updates from other workers.
+        self._parent_refresh_batch: ContextVar[set[str] | None] = ContextVar(
+            f"upload-manager-parent-refresh-batch-{id(self)}", default=None,
+        )
         # Opt-in Phase-1 diagnostics. No logging, allocations, or timers on the
         # normal path while disabled. Tests/benchmarks may enable explicitly.
 
@@ -964,12 +969,14 @@ class UploadManager:
         return task
 
     def update_task_progress(self, task_id: str, transferred: int,
-                             total: int | None = None, message: str = "") -> FileTask:
+                             total: int | None = None, message: str = "", *,
+                             refresh_parent: bool = True) -> FileTask:
         probe = self._parent_refresh_probe
         started = monotonic() if probe is not None else 0.0
         task = self._require_task(task_id)
         task.update_progress(transferred, total, message)
-        self._refresh_parent(task.parent_source_job_id)
+        if refresh_parent or self._parent_refresh_batch.get() is not None:
+            self._refresh_parent(task.parent_source_job_id)
         if probe is not None:
             self._record_progress_update_duration(started)
         return task
@@ -1041,7 +1048,37 @@ class UploadManager:
             raise KeyError(f"Unknown file task: {task_id}")
         return task
 
+    @contextmanager
+    def batch_parent_refreshes(self):
+        """Refresh each affected parent once after an outer logical batch.
+
+        Nested batches reuse the same pending-parent set. Refreshes happen in
+        finally so exceptions and cancellation cannot leave stale parents.
+        """
+        pending = self._parent_refresh_batch.get()
+        if pending is not None:
+            yield pending
+            return
+
+        pending = set()
+        token = self._parent_refresh_batch.set(pending)
+        try:
+            yield pending
+        finally:
+            self._parent_refresh_batch.reset(token)
+            for parent_id in pending:
+                self._refresh_parent_now(parent_id)
+
     def _refresh_parent(self, parent_id: str) -> None:
+        if not parent_id:
+            return
+        pending = self._parent_refresh_batch.get()
+        if pending is not None:
+            pending.add(parent_id)
+            return
+        self._refresh_parent_now(parent_id)
+
+    def _refresh_parent_now(self, parent_id: str) -> None:
         """Rebuild one parent's aggregate state from its registered child tasks."""
         # Phase-1 baseline counter: intentionally cheap, process-local, and
         # disabled unless an in-process diagnostic consumer enables collection.
