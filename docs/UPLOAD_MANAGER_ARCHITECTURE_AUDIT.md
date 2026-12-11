@@ -3,9 +3,9 @@
 **Audit date:** 2026-12-10  
 **Audited branch:** `main`  
 **Audited revision:** `1d4a5d1eae0d8a05c7fc3bbff6e57f6f53343cde`  
-**Scope:** Read-only architecture audit for Global Upload Manager Phase 1. No application behavior was changed.
+**Scope:** Historical read-only architecture audit for Global Upload Manager Phase 1. Its ticket-era call paths are superseded by the Phase 10 migration.
 
-> **Historical baseline:** This document records the pre-migration architecture observed during Phase 1. Its descriptions of torrent aggregate admission, rolling windows, and source-specific schedulers are historical findings, not current implementation guidance. Phases 2–6 have since migrated the ingestion sources to canonical per-file tasks. For current invariants, use `AGENTS.md` and the current Upload Manager sections in `README.md`.
+> **Historical baseline (superseded):** This document records a pre-migration architecture observed during Phase 1. Its ticket-based API paths, torrent aggregate admission, rolling windows, and source-specific scheduler descriptions are not current implementation guidance. Phases 2–10 migrated sources to canonical per-file tasks. For current invariants and call paths, use `AGENTS.md` and the Upload Manager sections in `README.md`.
 >
 > **Phase 6 status (2026-12-10):** Torrent files now enter the global queue independently through `core/torrent/tasks.py`. The native libtorrent adapter serializes handles per torrent, applies and awaits file-priority changes, keeps boundary-piece part-file bytes inside the admitted task root, flushes/removes native handles before upload or cleanup, and retains the reservation until the root is removed. Native storage behavior is covered by `tests/test_torrent_storage_safety.py`. The obsolete aggregate-exclusive torrent admission and torrent-local rolling disk allocator have been retired.
 
@@ -49,7 +49,7 @@ The application is intentionally one backend process with process-local transien
 
 `core/ingestion/queue.py` contains the central scheduler:
 
-- `_waiting` stores pending `IngestionUploadTicket` objects.
+- `_waiting` stores pending private `_IngestionUploadTicket` records.
 - `_active_leases` stores granted `DiskLease` objects.
 - `_admission` serializes capacity/admission changes; it does not serialize the actual transfers.
 - `_schedule()` samples filesystem capacity, selects a fitting waiting ticket, creates its lease, and wakes the ticket waiter.
@@ -105,8 +105,8 @@ This is conservative and safe in important paths, but a future manager will need
 
 ### 3.3 Reservation release and staging cleanup
 
-- `ingestion_upload_slot` owns the active lease context and releases the ticket in its `finally` path.
-- `cancel_ingestion_upload` releases a waiting ticket or arranges release of an unused grant; it does not free an entered lease while its writer is still active.
+- The private `_ingestion_upload_slot` context owns the active lease and releases it after writers drain and staging cleanup succeeds.
+- `UploadManager.cancel_file_task()` releases a waiting task or arranges release of an unused grant; it never frees an entered lease while its writer is still active.
 - `run_staging_thread`, `drain_task`, and `stop_staging` prevent cancellation from releasing a reservation while a native/threaded writer may still be writing.
 - Direct HTTP/Google Drive cleanup in `download.py` stops/drains download workers and removes temporary staging paths in its finalization path.
 - HTTP directory workers release their member ticket after the member's download/storage pipeline completes or fails. The directory implementation explicitly requeues a member if the actual response size differs before payload upload begins.
@@ -319,7 +319,7 @@ This section is the current implementation reference. Sections 1–12 above pres
 
 - `core/ingestion/queue.py` contains the only process-wide staging-disk admission scheduler (`_schedule`), waiting registry, active lease registry, capacity sampler, reservation-growth path, and lease-release path.
 - The process-wide `upload_manager` owns canonical `FileTask` and `ParentSourceJob` records. Every staged file has one task ID and one manager ticket/lease. Parent jobs aggregate children and progress; they never reserve disk.
-- The module-level ticket API remains only as a compatibility adapter for auxiliary single-file staging entry points. It delegates registration, admission, cancellation, and release to the same manager and creates no second scheduler. New source code must use `upload_manager` directly.
+- The no public module-level ticket adapter remains for auxiliary single-file staging entry points. It delegates registration, admission, cancellation, and release to the same manager and creates no second scheduler. New source code must use `upload_manager` directly.
 - The scheduler is process-local and guarded by a filesystem ownership lock on supported desktop/server deployments. The supported boundary is one active backend process per transfer filesystem.
 
 ### Source coverage
@@ -332,7 +332,7 @@ This section is the current implementation reference. Sections 1–12 above pres
 | Torrent | One child task per selected torrent file under a parent torrent job; aggregate torrent size is ignored for admission. |
 | Google Drive | One task per file, including folder members; guarded gdown writes grow reservations before exceeding the grant. |
 | YouTube | One task per video, including playlist members; input streams and mux output are included in peak staging estimates and media hooks grow reservations through the manager. |
-| Auxiliary staged files | Clipboard, editable text, generic transfer, and direct downloader entry points use manager-backed file tickets through the compatibility adapter where not yet calling the facade directly. |
+| Auxiliary staged files | Clipboard, editable text, generic transfer, and direct downloader entry points use manager-backed file tickets through `upload_manager.file_task_slot()`. |
 
 ### Capacity and reservation rules
 
@@ -360,3 +360,8 @@ This section is the current implementation reference. Sections 1–12 above pres
 ### Validation scope
 
 The repository's automated regression workflow compiles `backend`, `core`, and `tests`; runs the Upload Manager, torrent metadata, and torrent recovery unittest modules; runs native libtorrent storage-safety tests; and runs frontend lint and production build. The frontend package currently defines no separate test script. Record the exact workflow run and commit when reporting validation; do not infer a passing result from a successful build or from source inspection.
+
+
+## Phase 10 follow-up: current standalone entry points
+
+The public module-level ticket adapters have been removed. Standalone ordinary uploads, direct YouTube imports, clipboard writes, and text-editor saves enter through `upload_manager.file_task_slot()`. Nested file-upload calls inherit the current task ID through the active lease ContextVar; they do not register another task or acquire another reservation. Direct HTTP downloads that need to discover or correct source size register a deferred canonical task, enqueue it once the source estimate is known, and use `upload_manager.admit_file_task()` for the writer lifetime. Size corrections continue to use the manager retry path. The `_IngestionUploadTicket` class and low-level ticket functions remain private scheduler internals only.
