@@ -320,6 +320,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 username="alice", source_type="torrent", original_filename="parts.bin",
                 estimated_size=100, defer_admission=True,
             )
+            item["_task_id"] = task.task_id
             manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             from unittest.mock import patch
@@ -362,6 +363,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     source_type="torrent", original_filename=item["name"],
                     estimated_size=100, defer_admission=True,
                 )
+                item["_task_id"] = task.task_id
                 manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
                 manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
                 items.append(item)
@@ -409,7 +411,9 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(groups.sync_group_file_task(item))
             self.assertEqual(task.status, FileTaskStatus.COMPLETED)
             task.status = FileTaskStatus.DOWNLOADING
-            self.assertTrue(groups.sync_group_file_task(item))
+            # The row signature still matches, so the fast path skips this
+            # unchanged projection. A forced refresh bypasses that shortcut.
+            self.assertFalse(groups.sync_group_file_task(item))
             forced = groups.sync_group_file_task(item, force=True)
             self.assertTrue(forced)
         finally:
