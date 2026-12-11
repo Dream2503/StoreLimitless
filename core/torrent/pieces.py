@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Callable
 
+from core.transfers.progress import chunk_payload_slot
+
 
 def torrent_peak_staging_requirement(file_size: int, piece_length: int) -> int:
     """Peak native disk bytes: selected file plus two possible boundary pieces.
@@ -329,6 +331,12 @@ class ProgressiveTorrentUploader:
         self.submitted: set[int] = set()
         self.references: dict[int, str] = {}
         self.uploaded_bytes = 0
+        # Bound producer-side task objects. Discord's shared scheduler remains
+        # the authoritative process-wide 48-payload limit; this is only a
+        # per-uploader dispatch batch bound, not another upload semaphore.
+        self._max_scheduled_parts = max(
+            1, int(getattr(storage, "MAX_PARALLEL_UPLOADS", 48)),
+        )
         self._tasks: dict[int, asyncio.Task] = {}
 
     @property
@@ -340,16 +348,26 @@ class ProgressiveTorrentUploader:
         )
 
     async def submit_ready_parts(self) -> int:
-        """Flush and submit newly safe parts without loading payloads while queued."""
+        """Dispatch every newly-ready part as capacity becomes available.
+
+        Parts are independent: a later part is not held behind an earlier
+        download or acknowledgement. Producer task creation is kept bounded;
+        Discord's shared fair scheduler separately enforces the application-wide
+        48 active-payload limit and lazily invokes each payload factory.
+        """
+        available = self._max_scheduled_parts - len(self._tasks)
+        if available <= 0:
+            return 0
         ready = self.layout.ready_parts(self.reader.handle, self.submitted)
         if not ready:
             return 0
+        dispatch = ready[:available]
         required_pieces = {
-            piece for part in ready for piece in part.pieces
+            piece for part in dispatch for piece in part.pieces
         }
         await self.reader.flush_verified_pieces(required_pieces)
         added = 0
-        for part in ready:
+        for part in dispatch:
             if part.index in self.submitted:
                 continue
             self.submitted.add(part.index)
@@ -371,8 +389,12 @@ class ProgressiveTorrentUploader:
                         producer=self.producer,
                     )
                 else:
-                    payload = await self.reader.read_part(part)
-                    reference = await self.storage.upload(payload, filename, self.progress)
+                    # Compatibility adapters cannot defer payload reads until
+                    # scheduler admission. Use the existing shared payload
+                    # budget rather than retaining an unbounded set of chunks.
+                    async with chunk_payload_slot(self.storage):
+                        payload = await self.reader.read_part(part)
+                        reference = await self.storage.upload(payload, filename, self.progress)
                 if not isinstance(reference, str) or not reference:
                     raise RuntimeError(
                         f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
@@ -384,13 +406,22 @@ class ProgressiveTorrentUploader:
                 await asyncio.sleep(self.retry_delay)
 
     async def collect_completed(self) -> int:
-        """Collect successful acknowledgements once, regardless of completion order."""
+        """Collect every completed task and retain references by original part index."""
         completed = 0
+        failure: BaseException | None = None
         for index, task in tuple(self._tasks.items()):
             if not task.done():
                 continue
             del self._tasks[index]
-            reference = task.result()
+            try:
+                reference = task.result()
+            except BaseException as error:
+                # Drain all other completed tasks in this pass before propagating
+                # the first failure. Successful sibling references remain keyed
+                # by their original part indexes, never completion order.
+                if failure is None:
+                    failure = error
+                continue
             if index in self.references:
                 raise RuntimeError(f"Duplicate torrent upload acknowledgement for part {index + 1}")
             part = self.layout.parts[index]
@@ -401,6 +432,8 @@ class ProgressiveTorrentUploader:
                 self.on_part_acknowledged(index, self.uploaded_bytes)
             if self.on_acknowledged is not None:
                 self.on_acknowledged(self.uploaded_bytes)
+        if failure is not None:
+            raise failure
         return completed
 
     def ordered_references(self) -> list[str]:

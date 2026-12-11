@@ -321,6 +321,92 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await _drain(uploader))
         await uploader.close()
 
+    async def test_part_nine_is_submitted_before_part_zero_is_ready(self):
+        storage = _Storage(block=True)
+        uploader, handle, _ = self.make_uploader(
+            size=40, chunk=4, ready={9}, storage=storage,
+        )
+        self.assertEqual(await uploader.submit_ready_parts(), 1)
+        await asyncio.wait_for(storage.started.wait(), 1)
+        self.assertEqual(uploader.submitted, {9})
+        self.assertNotIn(0, uploader.submitted)
+        self.assertEqual(storage.payloads[9], bytes(range(36, 40)))
+
+        handle.ready.update(range(10))
+        storage.release.set()
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(len(uploader.ordered_references()), 10)
+        await uploader.close()
+
+    async def test_part_three_finishes_while_part_one_is_still_pending(self):
+        storage = _Storage(delays={1: 0.2, 3: 0.0})
+        uploader, handle, _ = self.make_uploader(
+            size=20, chunk=4, ready={1, 3}, storage=storage,
+        )
+        self.assertEqual(await uploader.submit_ready_parts(), 2)
+        await asyncio.sleep(0.04)
+        await uploader.collect_completed()
+        self.assertIn(3, uploader.references)
+        self.assertNotIn(1, uploader.references)
+        self.assertIn(1, uploader._tasks)
+
+        handle.ready.update(range(5))
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(uploader.ordered_references(), [
+            "channel/message-1", "channel/message-2", "channel/message-3",
+            "channel/message-4", "channel/message-5",
+        ])
+        await uploader.close()
+
+    async def test_all_non_adjacent_ready_parts_are_submitted_without_dependencies(self):
+        uploader, _, _ = self.make_uploader(
+            size=24, chunk=4, ready={0, 2, 5},
+        )
+        self.assertEqual(await uploader.submit_ready_parts(), 3)
+        self.assertEqual(uploader.submitted, {0, 2, 5})
+        self.assertEqual(set(uploader._tasks), {0, 2, 5})
+
+        uploader.reader.handle.ready.update(range(6))
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(len(uploader.ordered_references()), 6)
+        await uploader.close()
+
+    async def test_dispatch_task_creation_is_bounded_and_refills_after_completion(self):
+        storage = _Storage(block=True)
+        uploader, handle, _ = self.make_uploader(
+            size=60, chunk=1, ready=set(range(15)), storage=storage,
+        )
+        self.assertEqual(await uploader.submit_ready_parts(), 48)
+        self.assertEqual(len(uploader._tasks), 48)
+        self.assertEqual(len(uploader.submitted), 48)
+        await asyncio.wait_for(storage.started.wait(), 1)
+        storage.release.set()
+        deadline = asyncio.get_running_loop().time() + 2
+        while any(not task.done() for task in uploader._tasks.values()):
+            if asyncio.get_running_loop().time() >= deadline:
+                self.fail("first bounded upload batch did not drain")
+            await asyncio.sleep(0.005)
+        await uploader.collect_completed()
+        self.assertEqual(await uploader.submit_ready_parts(), 12)
+        self.assertEqual(len(uploader._tasks), 12)
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(len(uploader.ordered_references()), 60)
+        await uploader.close()
+
+    async def test_transient_failure_does_not_change_reference_part_order(self):
+        storage = _Storage(delays={0: 0.03, 1: 0.0, 2: 0.01}, fail_once={1})
+        uploader, _, _ = self.make_uploader(
+            size=12, chunk=4, ready={0, 1, 2}, storage=storage,
+        )
+        self.assertEqual(await uploader.submit_ready_parts(), 3)
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(storage.attempts[1], 2)
+        self.assertEqual(uploader.ordered_references(), [
+            "channel/message-1", "channel/message-2", "channel/message-3",
+        ])
+        self.assertEqual(set(uploader.references), {0, 1, 2})
+        await uploader.close()
+
     async def test_one_file_uploads_while_sibling_file_is_still_downloading(self):
         storage = _Storage(block=True)
         first, first_handle, _ = self.make_uploader(
