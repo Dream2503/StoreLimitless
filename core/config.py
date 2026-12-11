@@ -21,7 +21,7 @@ class HostingMode(str, Enum):
 
 
 # The desktop builder depends on this typed literal and replaces its value in isolated LOCAL/CLOUD copies.
-HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
+HOST: Literal["LOCAL", "CLOUD"] = "CLOUD"
 
 
 def _resolve_hosting_mode() -> HostingMode:
