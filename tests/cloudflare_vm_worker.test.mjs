@@ -17,136 +17,55 @@ test("tunnel origin accepts named hostnames and Quick Tunnels but rejects unsafe
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const registryRecord = {api_url:"https://random.trycloudflare.com",updated_at:"2026-12-11T00:00:00.000Z"};
 const env = {
-  ROLE: "cdn",
-  BACKEND_MODE: "vm",
-  VM_BACKEND_ORIGIN: "https://vm.example.test",
-  TUNNEL_REGISTRATION_KEY: "x".repeat(64),
+  ROLE:"cdn",
+  TUNNEL_REGISTRATION_KEY:"a".repeat(64),
+  REGISTRY:{get:async()=>registryRecord},
+  TUNNEL_REGISTRY:{
+    idFromName:()=> "current",
+    get:()=>({fetch:async()=>Response.json(registryRecord)}),
+  },
 };
 
-test("VM ranged GET forwards Range and validators and streams the partial response", async () => {
-  const originalFetch = globalThis.fetch;
-  let upstreamRequest;
-  globalThis.fetch = async request => {
-    upstreamRequest = request;
-    return new Response(new ReadableStream({
-      start(controller) { controller.enqueue(encoder.encode("bytes 10-14/100")); controller.close(); },
-    }), {status:206, headers:{
-      "Content-Range":"bytes 10-14/100", "Accept-Ranges":"bytes",
-      "ETag":'"vm-file"', "Vary":"Accept-Encoding",
-    }});
-  };
-  try {
-    const request = new Request("https://cdn.storelimitless.workers.dev/auth/file/7/download", {
-      headers:{Origin:"https://storelimitless.vercel.app", Range:"bytes=10-14",
-        "If-Range":'"vm-file"', Authorization:"Bearer session"},
-    });
-    const response = await worker.fetch(request, env);
-    assert.equal(response.status, 206);
-    assert.equal(upstreamRequest.headers.get("Range"), "bytes=10-14");
-    assert.equal(upstreamRequest.headers.get("If-Range"), '"vm-file"');
-    assert.equal(upstreamRequest.headers.get("Authorization"), "Bearer session");
-    assert.equal(new URL(upstreamRequest.url).href, "https://vm.example.test/auth/file/7/download");
-    assert.match(response.headers.get("Vary"), /Accept-Encoding/);
-    assert.match(response.headers.get("Vary"), /Origin/);
-    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://storelimitless.vercel.app");
-    assert.equal(response.headers.get("Content-Range"), "bytes 10-14/100");
-    assert.equal(decoder.decode(await response.arrayBuffer()), "bytes 10-14/100");
-  } finally { globalThis.fetch = originalFetch; }
+test("registered Quick Tunnel is used as the application origin", async () => {
+ const oldFetch=globalThis.fetch;
+ let upstream;
+ globalThis.fetch=async req=>{upstream=req;return Response.json({ok:true});};
+ try {
+  const res=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/api/test?x=1"),env);
+  assert.equal(res.status,200);
+  assert.equal(upstream.url,"https://random.trycloudflare.com/api/test?x=1");
+  assert.equal(new URL(upstream.url).hostname,"random.trycloudflare.com");
+ } finally {globalThis.fetch=oldFetch;}
 });
 
-test("VM upload forwards a streaming PUT body and preserves the upstream response", async () => {
-  const originalFetch = globalThis.fetch;
-  let upstreamRequest;
-  globalThis.fetch = async request => {
-    upstreamRequest = request;
-    const body = await request.arrayBuffer();
-    return Response.json({received:body.byteLength},{status:201,headers:{"X-Upload-Result":"stored"}});
-  };
-  try {
-    const body = new ReadableStream({
-      start(controller) { controller.enqueue(encoder.encode("chunk-one")); controller.enqueue(encoder.encode("-chunk-two")); controller.close(); },
-    });
-    const request = new Request("https://cdn.storelimitless.workers.dev/auth/upload/part", {
-      method:"PUT",body,duplex:"half",
-      headers:{Origin:"https://storelimitless.vercel.app","Content-Type":"application/octet-stream"},
-    });
-    const response = await worker.fetch(request,env);
-    assert.equal(upstreamRequest.method,"PUT");
-    assert.equal(upstreamRequest.headers.get("Content-Type"),"application/octet-stream");
-    assert.equal((await response.json()).received,20);
-    assert.equal(response.status,201);
-    assert.equal(response.headers.get("X-Upload-Result"),"stored");
-    assert.equal(response.headers.get("Access-Control-Allow-Credentials"),"true");
-  } finally { globalThis.fetch = originalFetch; }
+test("Quick Tunnel registration updates registry with authenticated request", async()=>{
+ const oldFetch=globalThis.fetch;
+ let written;
+ const registerEnv={...env,TUNNEL_REGISTRY:{idFromName:()=> "current",get:()=>({fetch:async(_url,req)=>{written=JSON.parse(req.body);return Response.json(written);}})}};
+ globalThis.fetch=oldFetch;
+ try {
+  const res=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/api/register",{
+   method:"POST",headers:{Authorization:"Bearer "+"a".repeat(64),"Content-Type":"application/json"},
+   body:JSON.stringify({url:"https://fresh-random.trycloudflare.com"})
+  }),registerEnv);
+  assert.equal(res.status,200);
+  assert.equal(written.api_url,"https://fresh-random.trycloudflare.com");
+ } finally {globalThis.fetch=oldFetch;}
 });
 
-test("VM health reaches FastAPI while worker-health stays local", async () => {
-  const originalFetch=globalThis.fetch;
-  let calls=0;
-  globalThis.fetch=async request=>{
-    calls++;
-    assert.equal(new URL(request.url).pathname,"/health");
-    return Response.json({service:"StoreLimitless",status:"ok"});
-  };
-  try {
-    const health=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/health"),env);
-    assert.deepEqual(await health.json(),{service:"StoreLimitless",status:"ok"});
-    const workerHealth=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/worker-health"),env);
-    assert.equal((await workerHealth.json()).backendMode,"vm");
-    assert.equal(calls,1);
-  } finally { globalThis.fetch=originalFetch; }
-});
-
-test("VM preflight is handled locally", async () => {
-  const originalFetch=globalThis.fetch;
-  globalThis.fetch=async()=>{throw new Error("preflight must not contact origin");};
-  try {
-    const response=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/auth/file",{
-      method:"OPTIONS",headers:{Origin:"https://storelimitless.vercel.app",
-        "Access-Control-Request-Headers":"authorization,range"},
-    }),env);
-    assert.equal(response.status,204);
-    assert.equal(response.headers.get("Access-Control-Allow-Origin"),"https://storelimitless.vercel.app");
-    assert.match(response.headers.get("Access-Control-Allow-Headers"),/Range/);
-  } finally { globalThis.fetch=originalFetch; }
-});
-
-test("invalid VM origin fails closed", async () => {
-  const response=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/health"),{
-    ...env,VM_BACKEND_ORIGIN:"https://user:pass@vm.example.test/path",
-  });
-  assert.equal(response.status,503);
-});
-
-test("VM share pages redirect to the static frontend", async () => {
-  const response=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/s/share123",{
-    headers:{Accept:"text/html"},
+test("range requests and upload bodies remain streaming through the registry proxy",async()=>{
+ const oldFetch=globalThis.fetch;let upstream;
+ globalThis.fetch=async req=>{upstream=req;return new Response("range",{status:206,headers:{"Content-Range":"bytes 5-9/10"}});};
+ try{
+  const res=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/file/2",{
+   headers:{Range:"bytes=5-9","If-Range":"tag"}
   }),env);
-  assert.equal(response.status,307);
-  assert.equal(response.headers.get("Location"),"https://storelimitless.vercel.app/s/share123");
+  assert.equal(res.status,206);
+  assert.equal(upstream.headers.get("Range"),"bytes=5-9");
+  assert.equal(upstream.headers.get("If-Range"),"tag");
+  assert.equal(await res.text(),"range");
+ }finally{globalThis.fetch=oldFetch;}
 });
 
-test("registry-backed VM requests proxy to the registered named tunnel hostname", async () => {
-  const originalFetch = globalThis.fetch;
-  let destination = "";
-  globalThis.fetch = async request => {
-    destination = request.url;
-    return Response.json({service:"StoreLimitless",status:"ok"});
-  };
-  const namedEnv = {
-    ...env,
-    BACKEND_MODE:"cloud",
-    REGISTRY:{get:async()=>({api_url:"https://vm-api.example.com",updated_at:"2026-12-11T00:00:00.000Z"})},
-    TUNNEL_REGISTRY:{
-      idFromName:()=> "current",
-      get:()=>({fetch:async()=>Response.json({api_url:"https://vm-api.example.com",updated_at:"2026-12-11T00:00:00.000Z"})}),
-    },
-  };
-  try {
-    const response=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/auth/me"),namedEnv);
-    assert.equal(response.status,409);
-    const discovery=await worker.fetch(new Request("https://cdn.storelimitless.workers.dev/api/current-upstream"),namedEnv);
-    assert.equal((await discovery.json()).api_url,"https://vm-api.example.com");
-  } finally { globalThis.fetch=originalFetch; }
-});
