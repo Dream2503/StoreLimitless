@@ -97,6 +97,15 @@ class CloudflareVMDeployTests(unittest.TestCase):
         self.assertIn('url.pathname === "/health" && backendMode !== "vm"', source)
         self.assertIn('responseHeaders.append("Vary", "Origin")', source)
 
+    def test_static_vercel_frontend_compiles_vm_mode(self) -> None:
+        api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+        deploy = (ROOT / "scripts" / "internal" / "build-vercel.sh").read_text(encoding="utf-8")
+        self.assertIn("import.meta.env.VITE_HOST_MODE", api)
+        self.assertIn("runtimeConfig.HOST_MODE || buildHostMode", api)
+        self.assertIn('VITE_HOST_MODE="$FRONTEND_HOST_MODE"', deploy)
+        self.assertIn('FRONTEND_HOST_MODE="${VERCEL_FRONTEND_HOST_MODE:-VM}"', deploy)
+        self.assertIn("const usesDynamicTunnel = !IS_VM_HOST", api)
+
     def test_worker_rejects_unknown_backend_mode(self) -> None:
         source = WORKER.read_text(encoding="utf-8")
         self.assertIn('backendMode !== "cloud" && backendMode !== "vm"', source)
