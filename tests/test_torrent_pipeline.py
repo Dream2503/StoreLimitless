@@ -239,6 +239,40 @@ async def _run_file(
 
 
 class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parent_refresh_batch_is_shared_by_concurrent_torrent_workers(self):
+        from core.ingestion.queue import UploadManager
+
+        manager = UploadManager()
+        parent = manager.register_parent_job("torrent-shared-batch", username="alice")
+        tasks = []
+        for index in range(5):
+            tasks.append(await manager.register_file_task(
+                task_id=f"torrent-shared-{index}",
+                parent_source_job_id=parent.job_id, username="alice",
+                source_type="torrent", original_filename=f"{index}.bin",
+                estimated_size=100, defer_admission=True,
+            ))
+        probe = manager.enable_parent_refresh_probe()
+
+        async def update_child(task, amount):
+            manager.update_task_progress(
+                task.task_id, amount, 100, refresh_parent=False,
+            )
+            await asyncio.sleep(0)
+
+        with manager.batch_parent_refreshes():
+            workers = [
+                asyncio.create_task(update_child(task, (index + 1) * 10))
+                for index, task in enumerate(tasks)
+            ]
+            await asyncio.gather(*workers)
+            self.assertEqual(parent.progress_bytes, 0)
+            self.assertEqual(manager.flush_parent_refresh_batch(), 1)
+            self.assertEqual(parent.progress_bytes, 150)
+        result = manager.disable_parent_refresh_probe()
+        self.assertEqual(result["refreshes"], 1)
+        self.assertEqual(result["child_inspections"], 5)
+
     async def test_parent_refresh_batch_deduplicates_torrent_style_sibling_updates(self):
         from core.ingestion.queue import UploadManager
 
@@ -262,7 +296,7 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 manager.update_task_progress(
                     tasks[0].task_id, 90, 100, refresh_parent=False,
                 )
-        self.assertEqual(parent.progress_bytes, 190 + 20 + 30 + 40 + 50)
+        self.assertEqual(parent.progress_bytes, 90 + 20 + 30 + 40 + 50)
         self.assertEqual(parent.progress_total, 500)
 
     async def test_mixed_files_progressively_download_and_upload_with_different_layouts(self):
