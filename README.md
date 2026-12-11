@@ -73,6 +73,8 @@ StoreLimitless uses the existing `HOST` environment variable as its only hosting
 
 CLOUD mode does not require a named tunnel, custom domain, fixed VM origin, or certificate. The generated Quick Tunnel hostname changes whenever cloudflared provisions a new tunnel; the Worker registry is updated automatically by the running backend.
 
+For existing VM installations, the legacy `HOST="VM"` setting is accepted as an alias for `CLOUD`. It does not enable a separate VM mode: the process starts the same random Quick Tunnel and registers it with the CDN Worker.
+
 
 ## What it does
 
