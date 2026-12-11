@@ -189,10 +189,16 @@ class ParentSourceJob:
     progress_total: int = 0
     progress_percent: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Internal aggregate buckets; these are excluded from to_dict().
+    _child_count: int = field(default=0, repr=False)
+    _active_tasks: int = field(default=0, repr=False)
+    _pending_tasks: int = field(default=0, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         for key in ("created_at", "started_at", "completed_at"):
             if value[key] is not None:
                 value[key] = value[key].isoformat()
+        for key in ("_child_count", "_active_tasks", "_pending_tasks"):
+            value.pop(key, None)
         return value
