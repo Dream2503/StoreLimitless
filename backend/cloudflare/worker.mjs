@@ -113,16 +113,19 @@ async function proxyToVM(request, env, url) {
     "x-forwarded-for","x-forwarded-host","x-forwarded-proto"]) headers.delete(name);
   headers.set("x-forwarded-host", url.host);
   headers.set("x-forwarded-proto", "https");
-  const init = {
-    method: request.method,
-    headers,
-    body: ["GET","HEAD"].includes(request.method) ? undefined : request.body,
+  // Clone the original request with only its URL replaced. This preserves
+  // browser-provided body streaming, duplex semantics, method, and request
+  // metadata without buffering uploads in the Worker.
+  const upstreamRequest = new Request(target.href, request);
+  const upstreamHeaders = new Headers(upstreamRequest.headers);
+  for (const name of ["host","cf-connecting-ip","cf-ipcountry","cf-ray","cf-visitor",
+    "x-forwarded-for","x-forwarded-host","x-forwarded-proto"]) upstreamHeaders.delete(name);
+  upstreamHeaders.set("x-forwarded-host", url.host);
+  upstreamHeaders.set("x-forwarded-proto", "https");
+  const response = await fetch(new Request(upstreamRequest, {
+    headers: upstreamHeaders,
     redirect: "manual",
-    // Node's Fetch implementation requires this for stream-backed bodies;
-    // Cloudflare Workers accepts the standard duplex hint as well.
-    duplex: "half",
-  };
-  const response = await fetch(new Request(target.href, init));
+  }));
   const responseHeaders = new Headers(response.headers);
   for (const [name, value] of corsHeaders(request)) {
     if (name.toLowerCase() !== "vary") responseHeaders.set(name, value);
