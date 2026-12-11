@@ -67,10 +67,13 @@ class CloudflareQuickTunnelDeployTests(unittest.TestCase):
     def test_only_local_and_cloud_host_modes_remain(self) -> None:
         config = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
         main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        packaged_frontend = (ROOT / "backend" / "server" / "frontend.py").read_text(encoding="utf-8")
         self.assertNotIn('VM = "VM"', config)
         self.assertIn('if value == "VM":', config)
         self.assertIn('value = "CLOUD"', config)
         self.assertNotIn('HOST == "VM"', main)
+        self.assertNotIn("VM_BACKEND_URL", packaged_frontend)
+        self.assertNotIn('HOST == "VM"', packaged_frontend)
         self.assertIn('HOST == "CLOUD"', main)
         self.assertIn("start_cloudflare_tunnel", main)
 
