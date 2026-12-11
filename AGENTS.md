@@ -80,7 +80,7 @@ For every non-trivial task, use this workflow:
 
 ## 3. Product and architecture overview
 
-The Vercel frontend is a separately built static app and does not receive backend `/config.js`. Its VM build supplies `VITE_API_URL` as the stable Worker origin and `VITE_HOST_MODE=VM`; the frontend prefers runtime `HOST_MODE` when present and uses build mode as the static-host fallback. Keep both settings in the build fingerprint; `HOST` remains the sole backend hosting selector.
+The Vercel frontend is a separately built static app and does not receive backend `/config.js`. Its build supplies `VITE_API_URL=https://cdn.storelimitless.workers.dev`, which the frontend uses to discover the current random Cloudflare Quick Tunnel. The backend `HOST` selector supports only `LOCAL` and `CLOUD`.
 
 StoreLimitless is a self-hosted, metadata-driven personal cloud-storage application. The tracked application combines:
 
@@ -320,9 +320,7 @@ Required maintenance procedure:
 
 ### Recent implementation notes
 
-- **2026-12-11:** `core/main.py` initializes the optional Vite process handle before the hosting-mode branch because shutdown cleanup runs for every mode. This prevents a VM/CLOUD startup failure from being masked by `UnboundLocalError`; it does not replace the VM Worker's separate `/health` origin check.
-
-- **2026-12-11:** The separate VM hosting mode and its fixed-origin proxy deployment have been retired. Supported modes are `LOCAL` and `CLOUD`; the legacy `HOST=VM` selector is normalized to `CLOUD` for existing installations. Both local and VM machines in CLOUD mode start a random Cloudflare Quick Tunnel, register its HTTPS origin through the authenticated CDN Worker endpoint, and use Workers KV key `current-tunnel` as the shared current-origin record. The CDN Worker proxies requests to that origin with streaming and no-store semantics; the WebDAV Worker reads the same record and forwards DAV traffic to the tunnel's `/webdav` path. Keep both Worker sources in `backend/cloudflare/` and deploy both through `./build.sh proxy`. Do not reintroduce a fixed VM origin, `HOST=VM` branch, named tunnel token/hostname settings, or direct-IP origin authentication.
+- **2026-12-11:** Hosting has exactly two supported modes: `LOCAL` and `CLOUD`. CLOUD always provisions a random Cloudflare Quick Tunnel and registers it in Workers KV under `current-tunnel`; the CDN and WebDAV Workers both read that shared record. No compatibility alias, named tunnel, fixed origin, or separate remote-hosting mode exists.
 
 - **2026-12-11:** Upload Manager Phase 10 removes the public legacy ticket adapter API and migrates standalone upload/download, clipboard, and text-edit entry points to `upload_manager.file_task_slot()`. The manager owns task registration, admission, cancellation, completion/failure, and cleanup. Nested uploads inherit the active task lease. Direct HTTP size corrections continue to requeue the same canonical task. Only private scheduler primitives create and release disk tickets.
 
