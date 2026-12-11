@@ -48,6 +48,7 @@ async def probe_size(func, *args):
 
 @dataclass
 class Member:
+    key: tuple[str, int]
     item: dict
     task: Task | None = None
     cancel_status: str | None = None
@@ -71,7 +72,7 @@ def start_group_member(group_id: str, item: dict, run) -> Task:
     key = (group_id, int(item["file_index"]))
     if key in _members:
         raise RuntimeError("Duplicate group member")
-    member = Member(item)
+    member = Member(key=key, item=item)
     _members[key] = member
 
     async def worker():
@@ -180,8 +181,7 @@ async def drain_group_members(tasks: list[Task]) -> None:
         # turn. Make drain's ownership boundary explicit and idempotent.
         member = _members_by_task.pop(task, None)
         if member is not None:
-            _members.pop((member.task.get_name().removeprefix("import-").rsplit("-", 1)[0],
-                          int(member.item["file_index"])), None)
+            _members.pop(member.key, None)
 
 
 def ensure_group_parent(group_id: str, *, username: str, source_type: str,
