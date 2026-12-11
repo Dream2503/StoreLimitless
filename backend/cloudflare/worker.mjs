@@ -1,4 +1,4 @@
-// CDN Worker: CLOUD tunnel registry and VM-mode streaming reverse proxy.
+// CDN Worker: Cloudflare Quick Tunnel registry and streaming reverse proxy.
 const FRONTEND = "https://storelimitless.vercel.app";
 const KEY = "current-tunnel";
 const noStore = {"Cache-Control":"private, no-store, max-age=0","CDN-Cache-Control":"no-store","Referrer-Policy":"no-referrer"};
