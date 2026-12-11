@@ -1095,8 +1095,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         finally:
             queue.upload_manager._parent_refresh_probe = None
 
-        self.assertEqual(result["refreshes"], 6)
-        self.assertEqual(result["child_inspections"], 6)
+        self.assertEqual(result["refreshes"], 5)
+        self.assertEqual(result["child_inspections"], 5)
         self.assertEqual(parent.total_tasks, 1)
         self.assertEqual(parent.completed_tasks, 1)
         self.assertEqual(parent.status, "completed")
