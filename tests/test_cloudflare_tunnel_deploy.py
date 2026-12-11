@@ -76,6 +76,18 @@ class CloudflareQuickTunnelDeployTests(unittest.TestCase):
         self.assertIn("start_cloudflare_tunnel", main)
 
 
+    def test_tunnel_registration_logs_and_verifies_the_live_registry(self) -> None:
+        runtime = (ROOT / "core" / "runtime" / "__init__.py").read_text(encoding="utf-8")
+        main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("New Cloudflare Quick Tunnel generated:", runtime)
+        self.assertIn("response={_safe_registration_body(body)}", runtime)
+        self.assertIn("/api/current-upstream", runtime)
+        self.assertIn("actual_url != expected_url", runtime)
+        self.assertIn("Worker accepted the derived registration credential", runtime)
+        self.assertIn("after 3 attempts", main)
+        self.assertIn("Startup has been aborted", main)
+        self.assertNotIn("while not await to_thread(register_cloudflare_backend_tunnel", main)
+
     def test_legacy_vm_selector_is_rejected(self) -> None:
         env = os.environ.copy()
         env["HOST"] = "VM"
