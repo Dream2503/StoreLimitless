@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import traceback
+from core.runtime.lifecycle import drain_cleanup
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -286,31 +287,45 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
 
                 tasks = [task for task in (api_task, frontend_task) if task is not None]
                 if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    await drain_cleanup(asyncio.gather(*tasks, return_exceptions=True))
 
-                # ASGI lifespan owns upload-worker, scheduler, and memory-state shutdown.
                 from backend.server.services.upload_state import shutdown_upload_workers
-                await shutdown_upload_workers()
+                from core.runtime.lifecycle import run_cleanup_steps, raise_cleanup_failures
 
-                from core.discord_storage import Discord
+                async def close_uploads() -> None:
+                    await shutdown_upload_workers()
 
-                if discord_session_started:
-                    try:
-                        await asyncio.wait_for(Discord.close_download_session(), timeout=5)
-                    except Exception:
-                        pass
+                async def close_discord_client() -> None:
+                    if discord_thread is not None:
+                        await Discord.shutdown()
+                        await asyncio.to_thread(discord_thread.join)
+                        if discord_thread.is_alive():
+                            raise RuntimeError("Android Discord client thread did not exit after client.close()")
 
-                if discord_thread is not None:
-                    try:
-                        await asyncio.wait_for(Discord.shutdown(), timeout=5)
-                    except Exception:
-                        pass
-                    discord_thread.join(timeout=3)
+                async def close_discord_http() -> None:
+                    if discord_session_started:
+                        await Discord.close_download_session()
 
-                try:
-                    await asyncio.wait_for(MemoryManager.close(), timeout=3)
-                except Exception:
-                    pass
+                async def close_memory_state() -> None:
+                    await MemoryManager.close()
+
+                def log_cleanup(owner: str, error: BaseException) -> None:
+                    _write_startup_log(
+                        data_dir,
+                        f"Cleanup failed owner={owner}: {type(error).__name__}: {error}",
+                        logs_dir,
+                    )
+
+                report = await run_cleanup_steps(
+                    [
+                        ("upload_workers_fallback", close_uploads),
+                        ("discord_client", close_discord_client),
+                        ("discord_attachment_http", close_discord_http),
+                        ("process_memory_fallback", close_memory_state),
+                    ],
+                    logger=log_cleanup,
+                )
+                raise_cleanup_failures(report, context="Android application shutdown")
 
                 _API_SERVER = None
                 _FRONTEND_SERVER = None

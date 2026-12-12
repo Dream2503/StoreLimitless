@@ -323,17 +323,19 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @classmethod
     async def close_download_session(cls) -> None:
-        """Close the shared attachment HTTP connection pool during application shutdown."""
-
+        """Close the shared attachment HTTP pool on its owner loop; idempotent."""
         session = cls._download_session
         session_loop = cls._download_session_loop
-        cls._download_session = None
-        cls._download_session_loop = None
-
-        if session is not None and not session.closed:
-            if session_loop is not get_running_loop():
-                raise RuntimeError("Discord attachment HTTP session must be closed on its owning event loop")
+        if session is None:
+            cls._download_session_loop = None
+            return
+        if session_loop is not get_running_loop():
+            raise RuntimeError("Discord attachment HTTP session must be closed on its owning event loop")
+        if not session.closed:
             await session.close()
+        if session.closed and cls._download_session is session:
+            cls._download_session = None
+            cls._download_session_loop = None
 
     @classmethod
     def _select_upload_channel(cls) -> TextChannel:

@@ -229,6 +229,16 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entry["created_at"].endswith("+00:00"))
         self.assertGreaterEqual(entry["age_seconds"], 0)
         await self.manager.release(reservation)
+    async def test_close_refuses_while_reservations_are_still_active(self):
+        reservation = await self.manager.reserve(1024, category="active-owner")
+        with self.assertRaisesRegex(RuntimeError, "reservations remain active"):
+            await self.manager.close()
+        self.assertFalse(self.manager._closed)
+        await self.manager.release(reservation)
+        await self.manager.close()
+        await self.manager.close()
+        self.assertTrue(self.manager._closed)
+
     async def test_snapshot_after_manager_close_is_safe(self):
         await self.manager.close()
         with self.assertRaises(MemoryPressureError):

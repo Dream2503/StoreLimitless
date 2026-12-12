@@ -65,7 +65,10 @@ class ProcessMemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.memory.aclose()
         self.assertIsNone(self.memory._cleanup_task)
         await self.memory.aclose()
+        self.assertIsNone(self.memory._cleanup_task)
         self.assertTrue(self.memory._closed)
+        with self.assertRaisesRegex(RuntimeError, "Process memory is closed"):
+            await self.memory.initialize()
 
     async def test_cancelled_cleanup_task_can_be_restarted(self):
         self.memory = ProcessMemory()

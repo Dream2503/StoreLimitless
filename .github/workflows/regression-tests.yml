@@ -35,7 +35,7 @@ jobs:
       - name: Run Resource Manager cancellation and pressure tests
         run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_cancellation_removes_waiter_or_releases_owned_reservation tests.test_resource_manager.MemoryResourceManagerTests.test_critical_pressure_blocks_new_work_but_keeps_active tests.test_resource_manager.MemoryResourceManagerTests.test_unavailable_system_and_process_metrics_fail_closed
       - name: Run Resource Manager lifecycle tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_memory_pressure_monitor_starts_and_stops tests.test_resource_manager.MemoryResourceManagerTests.test_snapshot_after_manager_close_is_safe
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_memory_pressure_monitor_starts_and_stops tests.test_resource_manager.MemoryResourceManagerTests.test_close_refuses_while_reservations_are_still_active tests.test_resource_manager.MemoryResourceManagerTests.test_snapshot_after_manager_close_is_safe
       - name: Run streaming memory admission tests
         run: python -m unittest -v tests.test_streaming_memory_admission
       - name: Run media and metadata memory admission tests

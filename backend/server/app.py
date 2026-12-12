@@ -132,42 +132,53 @@ async def lifespan(application: FastAPI):
     from backend.server.services.upload_state import shutdown_upload_workers
     from core.resources.manager import resource_manager
     from core.runtime.io_executor import initialize as initialize_io_executor, shutdown as shutdown_io_executor
+    from core.runtime.lifecycle import run_cleanup_steps, raise_cleanup_failures
 
-    # Validate standard hosting worker configuration before initializing transient state.
     validate_single_process_backend()
 
+    io_initialized = False
+    memory_initialized = False
+    resources_started = False
+    scheduler_started = False
+    torrent_discovery_warmed = False
     try:
         initialize_io_executor()
+        io_initialized = True
         await MemoryManager.initialize()
+        memory_initialized = True
         await resource_manager.start()
+        resources_started = True
         write_log("INFO", Database, "LIFECYCLE", "server",
                   "Process-local state manager initialized; transient state starts empty")
         await start_disk_scheduler()
+        scheduler_started = True
         try:
-            # DHT bootstrap happens on native threads while the server is idle.
-            # Android without libtorrent simply skips this optional initialization.
             warm_torrent_metadata_discovery()
+            torrent_discovery_warmed = True
         except Exception as error:
             write_log("WARNING", Database, "TORRENT", "server",
                       f"Could not prewarm torrent discovery: {type(error).__name__}")
         yield
     finally:
-        try:
-            await shutdown_upload_workers()
-        finally:
-            try:
-                close_torrent_metadata_discovery()
-            finally:
-                try:
-                    await stop_disk_scheduler()
-                finally:
-                    try:
-                        await resource_manager.close()
-                    finally:
-                        try:
-                            await MemoryManager.close()
-                        finally:
-                            await shutdown_io_executor()
+        def log_cleanup(owner: str, error: BaseException) -> None:
+            write_log(
+                "ERROR", Database, "LIFECYCLE", "server",
+                f"Cleanup failed owner={owner} error={type(error).__name__}: {str(error)[:300]}",
+            )
+
+        steps = [("upload_workers", shutdown_upload_workers)]
+        if torrent_discovery_warmed:
+            steps.append(("torrent_metadata_discovery", close_torrent_metadata_discovery))
+        if scheduler_started:
+            steps.append(("disk_scheduler", stop_disk_scheduler))
+        if resources_started:
+            steps.append(("resource_manager", resource_manager.close))
+        if memory_initialized:
+            steps.append(("process_memory", MemoryManager.close))
+        if io_initialized:
+            steps.append(("io_executor", shutdown_io_executor))
+        report = await run_cleanup_steps(steps, logger=log_cleanup)
+        raise_cleanup_failures(report, context="FastAPI lifespan shutdown")
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)

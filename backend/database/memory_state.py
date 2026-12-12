@@ -160,14 +160,20 @@ class ProcessMemory:
 
 
     async def aclose(self) -> None:
-        task, self._cleanup_task = self._cleanup_task, None
+        """Stop expiry cleanup and release volatile state; safe to call repeatedly."""
+        task = self._cleanup_task
         if task is not None and task is not asyncio.current_task():
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
+            finally:
+                if self._cleanup_task is task:
+                    self._cleanup_task = None
         async with self._guard:
+            if self._closed:
+                return
             self._closed = True
             self._values.clear()
             self._expires_at.clear()

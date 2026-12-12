@@ -262,6 +262,7 @@ async def main() -> None:
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
+    discord_session_started: bool = False
     discord_started: bool = False
     restart_requested: bool = False
 
@@ -280,6 +281,7 @@ async def main() -> None:
         # The CDN session belongs to this API event loop, not Discord's bot thread.
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
+        discord_session_started = True
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
         ip = "127.0.0.1"
         if HOST == "LOCAL":

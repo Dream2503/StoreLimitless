@@ -611,20 +611,37 @@ class MemoryResourceManager:
         self._monitor_task = asyncio.create_task(monitor(), name="storelimitless-memory-resource-monitor")
 
     async def stop(self) -> None:
-        task, self._monitor_task = self._monitor_task, None
+        """Stop the monitor without changing reservation ownership."""
+        task = self._monitor_task
         if task is not None:
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
+            finally:
+                if self._monitor_task is task:
+                    self._monitor_task = None
+
     async def close(self) -> None:
-        await self.stop()
+        """Close admission idempotently after every reservation owner has drained."""
         async with self._condition:
             if self._closed:
                 return
+            active = [
+                item for item in self._reservations.values()
+                if item.state is ReservationState.RESERVED
+            ]
+            if active:
+                summary = ", ".join(
+                    f"{item.category}:{item.reserved_bytes}" for item in active[:8]
+                )
+                raise RuntimeError(
+                    f"Cannot close Resource Manager while reservations remain active: {summary}"
+                )
             self._closed = True
             self._condition.notify_all()
+        await self.stop()
 
 
 resource_manager = MemoryResourceManager()
