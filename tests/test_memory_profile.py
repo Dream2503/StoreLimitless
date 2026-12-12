@@ -73,11 +73,11 @@ class MemoryProfilerTests(unittest.TestCase):
         summary = profiler.snapshot(include_tracemalloc=True)["tracemalloc"]
         self.assertGreater(summary["current_bytes"], 0)
         self.assertFalse(any(
-            "memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
+            "core/memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
             for item in summary["top_locations"]
         ))
         self.assertFalse(any(
-            "memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
+            "core/memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
             for item in result
         ))
 
