@@ -15,6 +15,7 @@ _media_spec = spec_from_file_location(
     Path(__file__).resolve().parents[1] / "core" / "runtime" / "media_process.py",
 )
 media_process = module_from_spec(_media_spec)
+sys.modules[_media_spec.name] = media_process
 _media_spec.loader.exec_module(media_process)
 
 
