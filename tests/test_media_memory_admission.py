@@ -108,6 +108,7 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_remote_ffprobe_uses_shared_supervisor(self):
         manager = make_manager()
+        from core import metadata_probe
         observed = {}
 
         async def fake_probe(reader, name, mime, timeout):
