@@ -89,6 +89,21 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         from core.discord_storage import _ImmutableBytesReader
         with self.assertRaisesRegex(TypeError, "immutable bytes"):
             _ImmutableBytesReader(bytearray(b"mutable"))
+
+    def test_immutable_bytes_reader_accepts_readonly_memoryview(self):
+        from core.discord_storage import _ImmutableBytesReader
+
+        backing = bytearray(b"torrent-payload")
+        payload = memoryview(backing).toreadonly()
+        reader = _ImmutableBytesReader(payload)
+        self.assertTrue(reader.seekable())
+        self.assertTrue(reader.readable())
+        self.assertEqual(reader.read(7), b"torrent")
+        reader.seek(0)
+        self.assertEqual(reader.read(), b"torrent-payload")
+        reader.close()
+        self.assertTrue(payload.obj is backing)
+        payload.release()
     def test_immutable_bytes_reader_is_seekable_without_bytesio_copy(self):
         from io import BytesIO
         from core.discord_storage import _ImmutableBytesReader
