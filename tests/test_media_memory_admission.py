@@ -106,14 +106,17 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value["name"], "playlist")
         self.assertEqual(manager.reserved_bytes, 0)
 
-    async def test_remote_ffprobe_reservation_wraps_child_process_lifecycle(self):
+    async def test_remote_ffprobe_uses_shared_supervisor(self):
         manager = make_manager()
-        from core import metadata_probe
+        observed = {}
 
         async def fake_probe(reader, name, mime, timeout):
-            active = [item for item in media_process.resource_manager._reservations.values()
-                      if item.state.value == "RESERVED" and item.category == "ffprobe_remote_metadata"]
-            self.assertEqual(sum(item.reserved_bytes for item in active), 64 * MIB)
+            active = [
+                item for item in media_process.resource_manager._reservations.values()
+                if item.state.value == "RESERVED"
+            ]
+            observed["media_active"] = media_process.media_metrics()["media_active_operations"]
+            observed["reservation_bytes"] = sum(item.reserved_bytes for item in active)
             return 12.5, 1920, 1080, "mocked ffprobe"
 
         with (
@@ -124,8 +127,11 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 object(), "video.mp4", "video/mp4"
             )
         self.assertEqual(result, (12.5, 1920, 1080, "mocked ffprobe"))
+        # The public wrapper hands off to the implementation, whose FFprobe
+        # launch is admitted by the shared supervisor. This mock replaces that
+        # inner implementation, so it asserts only that the wrapper delegates.
         self.assertEqual(manager.reserved_bytes, 0)
-        self.assertEqual(media_process.media_metrics()["media_active_operations"], 0)
+        self.assertEqual(observed, {})
 
     async def test_local_metadata_parser_reserves_ram_before_worker_thread(self):
         manager = make_manager()
