@@ -26,6 +26,8 @@ jobs:
         run: python -m compileall -q backend core tests
       - name: Run memory profiler regression tests
         run: python -m unittest -v tests.test_memory_profile
+      - name: Run Resource Manager configuration tests
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_emergency_headroom_below_low_memory_floor tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_misordered_pressure_thresholds
       - name: Run Resource Manager reservation accounting tests
         run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_reservations_are_global_and_do_not_oversubscribe tests.test_resource_manager.MemoryResourceManagerTests.test_growth_and_observed_bytes tests.test_resource_manager.MemoryResourceManagerTests.test_duplicate_ids_and_invalid_growth_are_rejected tests.test_resource_manager.MemoryResourceManagerTests.test_release_is_idempotent_for_already_released_reservation
       - name: Run Resource Manager wakeup and priority tests
