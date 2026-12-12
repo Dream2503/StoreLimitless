@@ -518,7 +518,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                     if response.status != 200:
                         raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
 
-                    expected_length = int(expected_size) if expected_size is not None else response.content_length
+                    expected_length = int(expected_size) if expected_size is not None else getattr(response, "content_length", None)
                     if expected_length is not None and expected_length < 0:
                         raise OSError("Discord attachment delivery returned an invalid content length")
                     # The caller explicitly requested one complete part. Reserve for the
