@@ -100,6 +100,10 @@ class TorrentPieceLayout:
         return all(bool(handle.have_piece(piece)) for piece in self.file_pieces)
 
 
+class TorrentPieceReadError(RuntimeError):
+    """A transient libtorrent piece-read failure safe to retry by part index."""
+
+
 class TorrentPieceReader:
     """Read verified piece buffers from libtorrent without racing native writes."""
 
@@ -140,11 +144,11 @@ class TorrentPieceReader:
     def _alert_bytes(alert, piece: int) -> bytes:
         error = getattr(alert, "error", getattr(alert, "ec", None))
         if TorrentPieceReader._has_error(error):
-            raise RuntimeError(f"libtorrent could not read verified torrent piece {piece}: {error}")
+            raise TorrentPieceReadError(f"libtorrent could not read verified torrent piece {piece}: {error}")
         buffer = getattr(alert, "buffer", None)
         size = int(getattr(alert, "size", 0) or 0)
         if buffer is None or size <= 0:
-            raise RuntimeError(f"libtorrent returned an empty buffer for verified torrent piece {piece}")
+            raise TorrentPieceReadError(f"libtorrent returned an empty buffer for verified torrent piece {piece}")
         try:
             view = memoryview(buffer)
             if view.nbytes < size:
@@ -157,7 +161,7 @@ class TorrentPieceReader:
         except RuntimeError:
             raise
         except (TypeError, ValueError, BufferError) as error:
-            raise RuntimeError(f"libtorrent returned an invalid buffer for torrent piece {piece}") from error
+            raise TorrentPieceReadError(f"libtorrent returned an invalid buffer for torrent piece {piece}") from error
         if len(data) != size:
             raise RuntimeError(
                 f"libtorrent returned a truncated torrent piece {piece}: expected={size}, got={len(data)}"
@@ -474,7 +478,7 @@ class ProgressiveTorrentUploader:
                         f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
                     )
                 return reference
-            except (OSError, RuntimeError, TimeoutError):
+            except (OSError, TorrentPieceReadError):
                 # A native read or transport failure is isolated to this part.
                 # Its scheduler attempt has released the global slot and payload
                 # reservation before the same original part index retries.
