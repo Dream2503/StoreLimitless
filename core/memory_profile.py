@@ -114,6 +114,11 @@ def _application_counts() -> dict[str, int | None]:
         "torrent_sessions": None,
         "download_active_buffers": None,
         "download_buffer_bytes": None,
+        "download_buffer_reserved_bytes": None,
+        "source_download_active_buffers": None,
+        "source_download_reserved_bytes": None,
+        "torrent_session_reserved_bytes": None,
+        "python_gc_tracked_objects": None,
     }
     try:
         from core.ingestion.queue import upload_manager
