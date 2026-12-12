@@ -160,10 +160,26 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
             and current["max_queued_disk_bytes"] < DISK_QUEUE_FLOOR
         ):
             changes["max_queued_disk_bytes"] = DISK_QUEUE_FLOOR
-        # Retain the default alert categories and opt into performance warnings.
+        # Keep memory diagnostics enabled without consuming an unbounded
+        # alert queue. Progressive uploads require storage alerts, while the
+        # monitor also consumes periodic performance warnings.
         category = getattr(getattr(getattr(engine, "alert", None), "category_t", None), "performance_warning", None)
         if category is not None and "alert_mask" in current:
             changes["alert_mask"] = int(current["alert_mask"]) | int(category)
+
+        # Explicit alert retention bounds are supported by current libtorrent
+        # 2.x builds. Apply them only when exposed by the installed binding;
+        # older 1.2 builds keep their own defaults. Do not change disk-cache,
+        # outstanding-operation, or expiry values without target-host
+        # throughput/disk measurements.
+        if profile == "parallel_file":
+            for key, value in (
+                ("alert_queue_size", 1000),
+                ("alert_maximum_queue_size", 1000),
+            ):
+                if key in current:
+                    changes[key] = min(int(current[key]), value) if int(current[key]) > 0 else value
+
         if changes:
             session.apply_settings(changes)
     except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
