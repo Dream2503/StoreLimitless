@@ -36,7 +36,16 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.manager = MemoryResourceManager(self.config, memory_reader=lambda: self.environment.copy())
 
-    async def test_reservations_are_global_and_do_not_oversubscribe(self):
+    def test_config_rejects_emergency_headroom_below_low_memory_floor(self):
+        with self.assertRaisesRegex(ValueError, "at least 200 MiB"):
+            ResourceManagerConfig(emergency_headroom_bytes=199 * 1024 * 1024)
+
+    def test_config_rejects_misordered_pressure_thresholds(self):
+        with self.assertRaisesRegex(ValueError, "CRITICAL < HIGH < ELEVATED"):
+            ResourceManagerConfig(critical_available_bytes=512 * 1024 * 1024)
+        with self.assertRaisesRegex(ValueError, "ELEVATED < HIGH < CRITICAL"):
+            ResourceManagerConfig(elevated_process_rss_bytes=512 * 1024 * 1024)
+        async def test_reservations_are_global_and_do_not_oversubscribe(self):
         first = await self.manager.reserve(80 * 1024**2, category="test")
         with self.assertRaises(asyncio.TimeoutError):
             await self.manager.reserve(64 * 1024**2, category="test", timeout=0.01)
