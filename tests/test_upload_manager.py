@@ -332,6 +332,29 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             bob = await queue.upload_manager.snapshot(username="bob")
             self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
 
+    async def test_snapshot_metadata_is_detached_and_reused_across_progress(self):
+        parent = queue.upload_manager.register_parent_job(
+            "snapshot-metadata-parent", username="alice",
+            metadata={"nested": {"value": 1}},
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="snapshot-metadata-task", parent_source_job_id=parent.job_id,
+            username="alice", original_filename="metadata.bin",
+            estimated_size=100, defer_admission=True,
+            source_metadata={"nested": {"value": 2}},
+        )
+        first = await queue.upload_manager.snapshot(username="alice")
+        first["tasks"][0]["metadata"]["nested"]["value"] = 99
+        first["parent_jobs"][0]["metadata"]["nested"]["value"] = 99
+        self.assertEqual(task.metadata["nested"]["value"], 2)
+        self.assertEqual(parent.metadata["nested"]["value"], 1)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+        queue.upload_manager.update_task_progress(task.task_id, 25, 100)
+        second = await queue.upload_manager.snapshot(username="alice")
+        self.assertEqual(second["tasks"][0]["metadata"]["nested"]["value"], 2)
+        self.assertEqual(second["parent_jobs"][0]["metadata"]["nested"]["value"], 1)
+        self.assertEqual(second["tasks"][0]["progress_bytes"], 25)
+
     async def test_snapshot_cache_tracks_retry_and_dynamic_queue_positions(self):
         task = await queue.upload_manager.register_file_task(
             task_id="snapshot-retry-task", username="alice",
