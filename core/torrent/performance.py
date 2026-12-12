@@ -53,12 +53,17 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
         # request fan-out moderate so disk admission, not a hidden file-count
         # semaphore, remains the concurrency authority.
         settings.update({
-            "connections_limit": 64,
-            "connection_speed": 20,
-            "torrent_connect_boost": 20,
-            "request_queue_time": 5,
-            "max_out_request_queue": 256,
-            "file_pool_size": 40,
+            # This profile is instantiated once per admitted file. Keep peer
+            # and disk resource ceilings modest per session so aggregate native
+            # usage does not explode when a torrent contains many selected files.
+            # Each session still has enough peers and request depth to sustain
+            # normal throughput on typical home/VM links.
+            "connections_limit": 24,
+            "connection_speed": 10,
+            "torrent_connect_boost": 10,
+            "request_queue_time": 3,
+            "max_out_request_queue": 96,
+            "file_pool_size": 16,
         })
     return settings
 
