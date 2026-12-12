@@ -448,6 +448,31 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(uploader.ordered_references()), 60)
         await uploader.close()
 
+    async def test_native_piece_read_failure_retries_same_original_part(self):
+        storage = _Storage()
+        uploader, handle, _ = self.make_uploader(
+            size=8, chunk=4, ready={0, 1}, storage=storage,
+        )
+        original = uploader.reader._read_piece
+        failures = {0}
+
+        async def fail_once(piece):
+            if piece in failures:
+                failures.remove(piece)
+                raise RuntimeError("transient native read failure")
+            return await original(piece)
+
+        uploader.reader._read_piece = fail_once
+        await uploader.submit_ready_parts()
+        self.assertTrue(await _drain(uploader))
+        self.assertEqual(set(uploader.references), {0, 1})
+        self.assertEqual(uploader.uploaded_bytes, 8)
+        self.assertEqual(uploader.submitted, {0, 1})
+        self.assertEqual(uploader.ordered_references(), [
+            "channel/message-1", "channel/message-2",
+        ])
+        await uploader.close()
+
     async def test_transient_failure_does_not_change_reference_part_order(self):
         storage = _Storage(delays={0: 0.03, 1: 0.0, 2: 0.01}, fail_once={1})
         uploader, _, _ = self.make_uploader(
