@@ -176,6 +176,7 @@ class MemoryResourceManager:
         self._pressure = MemoryPressure.NORMAL
         self._closed = False
         self._poll_interval = min(1.0, max(0.1, self.config.sample_interval_seconds))
+        self._monitor_task: asyncio.Task[None] | None = None
 
     @property
     def pressure(self) -> MemoryPressure:
@@ -425,7 +426,34 @@ class MemoryResourceManager:
             self._sampled_at = 0.0
             self._condition.notify_all()
 
+    async def start(self) -> None:
+        """Start lightweight periodic pressure sampling for the API lifecycle."""
+        if self._monitor_task is not None and not self._monitor_task.done():
+            return
+
+        async def monitor() -> None:
+            try:
+                while True:
+                    async with self._condition:
+                        self._sampled_at = 0.0
+                        self._refresh_pressure()
+                        self._condition.notify_all()
+                    await asyncio.sleep(self.config.sample_interval_seconds)
+            except asyncio.CancelledError:
+                raise
+
+        self._monitor_task = asyncio.create_task(monitor(), name="storelimitless-memory-resource-monitor")
+
+    async def stop(self) -> None:
+        task, self._monitor_task = self._monitor_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     async def close(self) -> None:
+        await self.stop()
         async with self._condition:
             if self._closed:
                 return
