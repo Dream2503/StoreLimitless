@@ -88,6 +88,7 @@ def _upload_metrics() -> dict[str, int | None]:
         return {
             "discord_upload_limit": int(Discord.MAX_PARALLEL_UPLOADS),
             "discord_upload_active_slots": int(scheduler.active_count) if scheduler else 0,
+            "discord_upload_waiting_admissions": int(scheduler.admitting_count) if scheduler else 0,
             "discord_upload_active_payloads": int(scheduler.active_payload_count) if scheduler else 0,
             "discord_upload_pending_parts": int(scheduler.pending_count) if scheduler else 0,
             "discord_upload_active_payload_bytes": int(scheduler.active_payload_bytes) if scheduler else 0,
