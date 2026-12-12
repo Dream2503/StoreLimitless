@@ -716,8 +716,12 @@ class UploadManager:
         # lease bytes are refreshed separately for every response.
         self._task_versions: dict[str, int] = {}
         self._task_serialized_cache: dict[str, tuple[int, dict[str, object]]] = {}
+        self._task_metadata_versions: dict[str, int] = {}
+        self._task_metadata_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._parent_versions: dict[str, int] = {}
         self._parent_serialized_cache: dict[str, tuple[int, dict[str, object]]] = {}
+        self._parent_metadata_versions: dict[str, int] = {}
+        self._parent_metadata_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._parent_refresh_probe: dict[str, float | int] | None = None
         # Context-local batch sets defer only aggregate recomputation; they do
         # not lock task mutation or serialize progress updates from other workers.
@@ -737,7 +741,15 @@ class UploadManager:
         version = self._task_versions.get(task.task_id, 0)
         cached = self._task_serialized_cache.get(task.task_id)
         if cached is None or cached[0] != version:
-            value = task.to_dict()
+            metadata_version = self._task_metadata_versions.get(task.task_id, 0)
+            metadata_cache = self._task_metadata_cache.get(task.task_id)
+            if metadata_cache is None or metadata_cache[0] != metadata_version:
+                from copy import deepcopy
+                metadata = deepcopy(task.metadata)
+                self._task_metadata_cache[task.task_id] = (metadata_version, metadata)
+            else:
+                metadata = metadata_cache[1]
+            value = task.to_dict(metadata=metadata)
             self._task_serialized_cache[task.task_id] = (version, value)
             return value
         return cached[1]
@@ -746,7 +758,15 @@ class UploadManager:
         version = self._parent_versions.get(parent.job_id, 0)
         cached = self._parent_serialized_cache.get(parent.job_id)
         if cached is None or cached[0] != version:
-            value = parent.to_dict()
+            metadata_version = self._parent_metadata_versions.get(parent.job_id, 0)
+            metadata_cache = self._parent_metadata_cache.get(parent.job_id)
+            if metadata_cache is None or metadata_cache[0] != metadata_version:
+                from copy import deepcopy
+                metadata = deepcopy(parent.metadata)
+                self._parent_metadata_cache[parent.job_id] = (metadata_version, metadata)
+            else:
+                metadata = metadata_cache[1]
+            value = parent.to_dict(metadata=metadata)
             self._parent_serialized_cache[parent.job_id] = (version, value)
             return value
         return cached[1]
@@ -929,6 +949,7 @@ class UploadManager:
         )
         self._parent_jobs[job_id] = parent
         self._parent_versions[job_id] = 0
+        self._parent_metadata_versions[job_id] = 0
         return parent
 
     def held_file_task_id(self) -> str | None:
@@ -1015,6 +1036,7 @@ class UploadManager:
         )
         self._file_tasks[identifier] = task
         self._task_versions[identifier] = 0
+        self._task_metadata_versions[identifier] = 0
         if parent is not None:
             parent.task_ids.append(identifier)
             self._seed_parent_task(parent, task)
