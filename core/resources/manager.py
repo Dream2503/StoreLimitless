@@ -302,9 +302,7 @@ class MemoryResourceManager:
                     # releasing the lock before the await below.
                     self._wake_event.clear()
                 try:
-                    await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
-                except asyncio.TimeoutError:
-                    self._sampled_at = 0.0
+                    await self._wake_event.wait()
         except BaseException:
             async with self._condition:
                 reservation.cancelled = True
@@ -359,9 +357,7 @@ class MemoryResourceManager:
                         return
                     self._wake_event.clear()
                 try:
-                    await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
-                except asyncio.TimeoutError:
-                    self._sampled_at = 0.0
+                    await self._wake_event.wait()
         except BaseException:
             async with self._condition:
                 waiter.cancelled = True
