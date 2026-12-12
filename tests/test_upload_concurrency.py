@@ -145,6 +145,9 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item.closed for item in wrappers))
         self.assertIsInstance(wrappers[0].fp, _ImmutableBytesReader)
         self.assertIsInstance(wrappers[1].fp, _ImmutableBytesReader)
+        self.assertEqual(wrappers[0].filename, wrappers[1].filename)
+        self.assertIs(wrappers[0].fp._data, payload)
+        self.assertIs(wrappers[1].fp._data, payload)
         self.assertIs(wrappers[0].fp._data, payload)
         self.assertIs(wrappers[1].fp._data, payload)
     def test_production_upload_limit_is_eight(self):
