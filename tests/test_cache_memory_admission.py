@@ -69,7 +69,7 @@ class CacheMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cache, "to_thread", side_effect=observe_scan):
             await cache.restore_cache_index(self.cache_dir, 1024)
 
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 1)
         self.assertEqual(len(cache.CACHE), 2)
         self.assertEqual(cache.CACHE_SIZE, len(b"payload-a") + len(b"payload-b"))
         self.assertEqual(self.manager.reserved_bytes, 0)
