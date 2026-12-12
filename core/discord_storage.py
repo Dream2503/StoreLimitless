@@ -437,34 +437,66 @@ class Discord(Storage, metaclass=ConfigMeta):
     ) -> bytes:
         """Read a complete attachment, optionally reporting network byte offsets."""
 
-        session = await Discord._get_download_session()
-        if on_request_started is not None:
-            on_request_started()
-        async with session.get(url, timeout=timeout) as response:
-                if response.status != 200:
-                    raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
+        estimate = max(1, int(expected_size or Discord.MAX_SIZE))
+        reservation_bytes = estimate * 2 + 256 * 1024
+        async with resource_manager.reservation(
+            reservation_bytes,
+            category="discord_attachment_download",
+            priority=55,
+        ):
+            session = await Discord._get_download_session()
+            if on_request_started is not None:
+                on_request_started()
+            async with session.get(url, timeout=timeout) as response:
+                    if response.status != 200:
+                        raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
 
-                chunks: list[bytes] = []
-                remote_offset = 0
-                async for chunk in response.content.iter_chunked(256 * 1024):
-                    if chunk:
-                        if on_bytes_received is not None:
-                            on_bytes_received(remote_offset, len(chunk))
-                        remote_offset += len(chunk)
-                        chunks.append(chunk)
+                    chunks: list[bytes] = []
+                    remote_offset = 0
+                    async for chunk in response.content.iter_chunked(256 * 1024):
+                        if chunk:
+                            if on_bytes_received is not None:
+                                on_bytes_received(remote_offset, len(chunk))
+                            remote_offset += len(chunk)
+                            chunks.append(chunk)
 
-                data = b"".join(chunks)
-                if not data:
-                    raise OSError("Discord attachment delivery returned an empty attachment")
-                if expected_size is not None and len(data) != expected_size:
-                    raise OSError(
-                        f"Discord attachment delivery returned {len(data)} bytes; expected {expected_size}"
-                    )
+                    data = b"".join(chunks)
+                    if not data:
+                        raise OSError("Discord attachment delivery returned an empty attachment")
+                    if expected_size is not None and len(data) != expected_size:
+                        raise OSError(
+                            f"Discord attachment delivery returned {len(data)} bytes; expected {expected_size}"
+                        )
 
-                return data
+                    return data
+
+
 
     @staticmethod
     async def stream_download(
+            message_reference: str,
+            expected_size: int,
+            range_start: int = 0,
+            range_end: int | None = None,
+            *,
+            on_request_started: Callable[[], None] | None = None,
+            on_bytes_received: Callable[[int, int], None] | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Stream a Discord range under a small bounded process-memory reservation."""
+        async with resource_manager.reservation(
+            512 * 1024,
+            category="discord_attachment_stream",
+            priority=55,
+        ):
+            async for chunk in Discord._stream_download_impl(
+                message_reference, expected_size, range_start, range_end,
+                on_request_started=on_request_started,
+                on_bytes_received=on_bytes_received,
+            ):
+                yield chunk
+
+    @staticmethod
+    async def _stream_download_impl(
             message_reference: str,
             expected_size: int,
             range_start: int = 0,
