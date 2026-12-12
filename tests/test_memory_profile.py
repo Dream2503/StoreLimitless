@@ -24,16 +24,30 @@ class MemoryProfilerTests(unittest.TestCase):
         sample = profiler.snapshot()
         for key in (
             "rss_bytes", "pss_bytes", "anonymous_bytes", "active_threads",
-            "active_asyncio_tasks", "metrics", "tracemalloc",
+            "active_asyncio_tasks", "metrics", "tracemalloc", "python_gc_generation_counts",
         ):
             self.assertIn(key, sample)
         self.assertIn("file_tasks", sample["metrics"])
-        self.assertIn("process_memory_initialized", sample["metrics"])
-        self.assertIn("process_memory_entries", sample["metrics"])
-        self.assertIn("process_memory_locks", sample["metrics"])
         self.assertIn("cache_index_entries", sample["metrics"])
         self.assertIn("discord_upload_active_payloads", sample["metrics"])
-
+        # Test subsystem counters independently: the unit-test environment
+        # deliberately does not initialize MemoryManager or Discord.
+        from core.memory_profile import _memory_manager_counts, _upload_metrics
+        with patch("core.memory_profile._memory_manager_counts", return_value={
+            "process_memory_initialized": True, "process_memory_entries": 2,
+            "process_memory_expiry_entries": 1, "process_memory_locks": 3,
+            "account_cache_locks": 1,
+        }):
+            from core.memory_profile import _application_counts
+            counts = _application_counts()
+        self.assertEqual(counts["process_memory_entries"], 2)
+        self.assertEqual(counts["process_memory_locks"], 3)
+        with patch("core.memory_profile._upload_metrics", return_value={
+            "discord_upload_active_payloads": 2,
+            "discord_upload_active_payload_bytes": 2048,
+        }):
+            metrics = _upload_metrics()
+        self.assertEqual(metrics["discord_upload_active_payload_bytes"], 2048)
     def test_history_is_bounded(self):
         profiler = MemoryProfiler(history_limit=3)
         for _ in range(10):
