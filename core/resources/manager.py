@@ -428,6 +428,7 @@ class MemoryResourceManager:
         waiter = MemoryReservation(
             operation_id=waiter_id, category=reservation.category,
             estimated_bytes=amount, priority=reservation.priority,
+            continuation=reservation.continuation,
         )
         async with self._condition:
             self._assert_active(reservation)
@@ -445,7 +446,9 @@ class MemoryResourceManager:
                     self._assert_active(reservation)
                     if self._closed:
                         raise MemoryPressureError("Resource Manager is shutting down")
-                    if self._next_waiter() is waiter and self._can_admit(amount, waiter.priority):
+                    if self._next_waiter() is waiter and self._can_admit(
+                        amount, waiter.priority, continuation=reservation.continuation,
+                    ):
                         self._remove_waiter(waiter)
                         self._reservations.pop(waiter_id, None)
                         self._reserved_bytes += amount
