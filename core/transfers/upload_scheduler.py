@@ -24,6 +24,7 @@ class _UploadJob(Generic[PayloadT, ResultT]):
     result: Future[ResultT]
     worker: Task[None] | None = None
     payload_bytes: int = 0
+    payload_active: bool = False
 
 
 class FairUploadScheduler(Generic[PayloadT, ResultT]):
@@ -35,6 +36,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         self._rotation: deque[int] = deque()
         self._active = 0
         self._active_payload_bytes = 0
+        self._active_payload_count = 0
         self._peak_payload_bytes = 0
 
     @property
@@ -44,6 +46,11 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
     @property
     def pending_count(self) -> int:
         return sum(len(queue) for queue in self._queues.values())
+
+    @property
+    def active_payload_count(self) -> int:
+        """Number of admitted workers that have completed payload loading."""
+        return self._active_payload_count
 
     @property
     def active_payload_bytes(self) -> int:
@@ -104,6 +111,8 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             payload = await job.load_payload()
             payload_size = len(payload) if isinstance(payload, (bytes, bytearray, memoryview)) else 0
             job.payload_bytes = payload_size
+            job.payload_active = True
+            self._active_payload_count += 1
             self._active_payload_bytes += payload_size
             self._peak_payload_bytes = max(self._peak_payload_bytes, self._active_payload_bytes)
             value = await job.upload_payload(payload)
@@ -117,6 +126,9 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if not job.result.done():
                 job.result.set_exception(error)
         finally:
+            if job.payload_active:
+                self._active_payload_count = max(0, self._active_payload_count - 1)
+                job.payload_active = False
             if job.payload_bytes:
                 self._active_payload_bytes = max(0, self._active_payload_bytes - job.payload_bytes)
                 job.payload_bytes = 0
