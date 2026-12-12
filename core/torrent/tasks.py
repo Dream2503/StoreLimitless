@@ -365,7 +365,6 @@ async def download_torrent_tasks(
                 )
                 rss_before = read_memory_environment().get("process_rss_bytes")
                 native_session = create_torrent_session(libtorrent, profile="parallel_file")
-                enable_torrent_alert_categories(native_session, libtorrent)
                 rss_after = read_memory_environment().get("process_rss_bytes")
                 if rss_before is not None and rss_after is not None:
                     # Attribute the measured process-RSS growth at session creation

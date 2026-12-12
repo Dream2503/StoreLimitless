@@ -180,6 +180,10 @@ def enable_torrent_alert_categories(session, engine) -> tuple[str, ...]:
 def create_torrent_session(engine, *, metadata_only=False, profile=None):
     settings = torrent_performance_settings(metadata_only=metadata_only, profile=profile)
     session = engine.session(settings)
+    # Enable storage alerts at the single session initialization boundary,
+    # before any handle can generate flush/read alerts. Preserve existing
+    # categories while adding storage, error and status notifications.
+    enable_torrent_alert_categories(session, engine)
     if "max_out_request_queue" not in settings:
         return session
     # Older 1.2 builds can have a much smaller disk queue than current 2.x.

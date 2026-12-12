@@ -70,6 +70,25 @@ class TorrentAlertCategoryCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no storage alert category"):
             enable_torrent_alert_categories(session, engine)
 
+    def test_session_factory_enables_storage_alerts_before_handle_creation(self):
+        from core.torrent.performance import create_torrent_session
+
+        class FakeEngine:
+            alert = _FakeAlert(_AlertCategoriesLegacy)
+
+            def __init__(self):
+                self.created = _AlertMaskSession()
+
+            def session(self, settings):
+                self.created.apply_settings(settings)
+                return self.created
+
+        engine = FakeEngine()
+        session = create_torrent_session(engine, profile="parallel_file")
+        mask = session.get_settings()["alert_mask"]
+        self.assertEqual(mask & 1, 1)
+        self.assertEqual(mask & 2, 2)
+        self.assertEqual(mask & 4, 4)
 
 
 class read_piece_alert:
