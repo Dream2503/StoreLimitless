@@ -51,6 +51,10 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         self._resource_continuation = bool(resource_continuation)
         self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
         self._rotation: deque[int] = deque()
+        # Admission waiters are deliberately separate from real upload slots.
+        # Resource Manager may block a payload reservation under memory pressure;
+        # that wait must not be reported as an active Discord send.
+        self._admitting = 0
         self._active = 0
         self._active_payload_bytes = 0
         self._active_payload_count = 0
@@ -63,6 +67,11 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
     @property
     def pending_count(self) -> int:
         return sum(len(queue) for queue in self._queues.values())
+
+    @property
+    def admitting_count(self) -> int:
+        """Jobs waiting for memory admission before they own an upload slot."""
+        return self._admitting
 
     @property
     def active_payload_count(self) -> int:
@@ -102,7 +111,10 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             raise
 
     def _pump(self) -> None:
-        while self._active < self.limit and self._rotation:
+        # Bound both memory-admission waiters and active sends by the one global
+        # limit, but do not count a waiter as a live upload slot. This matters on
+        # low-memory hosts: reserve() can wait while no Discord request exists.
+        while self._active + self._admitting < self.limit and self._rotation:
             key = self._rotation.popleft()
             queue = self._queues.get(key)
             if not queue:
@@ -118,7 +130,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if job.result.cancelled():
                 continue
 
-            self._active += 1
+            self._admitting += 1
             job.worker = create_task(self._run(job))
 
     async def _run(self, job: _UploadJob[PayloadT, ResultT]) -> None:
@@ -127,10 +139,10 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         cancelled = False
         payload: PayloadT | None = None
         payload_size = 0
+        owns_slot = False
         try:
-            # No payload object is created until a fair global slot is assigned
-            # and RAM admission succeeds. Keep the reservation for the whole
-            # retry/send lifetime.
+            # Memory admission is separate from network-slot admission. A job
+            # waiting for RAM must not consume one of the process-wide send slots.
             if self._memory_manager is not None and self._payload_reservation_bytes:
                 job.memory_reservation = await self._memory_manager.reserve(
                     self._payload_reservation_bytes,
@@ -138,6 +150,12 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                     priority=self._resource_priority,
                     continuation=self._resource_continuation,
                 )
+            self._admitting = max(0, self._admitting - 1)
+            self._active += 1
+            owns_slot = True
+            self._pump()
+            # No payload object is created until both the global send slot and
+            # RAM reservation are held. Keep both for the whole send/retry life.
             payload = await job.load_payload()
             payload_size = len(payload) if isinstance(payload, (bytes, bytearray, memoryview)) else 0
             job.payload_bytes = payload_size
@@ -174,7 +192,10 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                 except Exception as error:
                     if failure is None:
                         failure = error
-            self._active -= 1
+            if owns_slot:
+                self._active = max(0, self._active - 1)
+            else:
+                self._admitting = max(0, self._admitting - 1)
             self._pump()
 
         # Completion is signalled only after payload memory has been accounted
