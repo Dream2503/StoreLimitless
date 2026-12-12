@@ -6,7 +6,7 @@ from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_ru
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from io import BytesIO
+from io import IOBase
 from logging import Filter, LogRecord, getLogger
 from math import isfinite
 import re
@@ -158,6 +158,74 @@ class _RateLimitRetryLog(Filter):
             pass
         return True
 
+
+class _ImmutableBytesReader(IOBase):
+    """Seekable read-only IOBase view over immutable bytes without copying them.
+
+    discord.File requires a readable and seekable IOBase. BytesIO(bytes) copies
+    the complete chunk, so this adapter provides the small interface aiohttp
+    consumes while keeping the immutable payload owned by the scheduler.
+    """
+
+    __slots__ = ("_data", "_position", "_closed")
+
+    def __init__(self, data: bytes) -> None:
+        if not isinstance(data, bytes):
+            raise TypeError("Discord upload payload must be immutable bytes")
+        self._data = data
+        self._position = 0
+        self._closed = False
+
+    def readable(self) -> bool:
+        return not self._closed
+
+    def seekable(self) -> bool:
+        return not self._closed
+
+    def writable(self) -> bool:
+        return False
+
+    def tell(self) -> int:
+        self._checkClosed()
+        return self._position
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self._checkClosed()
+        if whence == 0:
+            position = offset
+        elif whence == 1:
+            position = self._position + offset
+        elif whence == 2:
+            position = len(self._data) + offset
+        else:
+            raise ValueError("Invalid seek whence")
+        if position < 0:
+            raise ValueError("Negative seek position")
+        self._position = min(position, len(self._data))
+        return self._position
+
+    def read(self, size: int = -1) -> bytes:
+        self._checkClosed()
+        if size is None or size < 0:
+            end = len(self._data)
+        else:
+            end = min(len(self._data), self._position + size)
+        start = self._position
+        self._position = end
+        # Slicing returns the bytes required by aiohttp. The original complete
+        # upload payload is never duplicated into a BytesIO backing buffer.
+        return self._data[start:end]
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._data = b""
+            self._position = 0
+        super().close()
+
+    def _checkClosed(self) -> None:
+        if self._closed:
+            raise ValueError("I/O operation on closed upload payload")
 
 class Discord(Storage, metaclass=ConfigMeta):
     """Send and retrieve storage chunks through configured Discord text channels."""
@@ -381,16 +449,17 @@ class Discord(Storage, metaclass=ConfigMeta):
         max_attempts: int = 5
 
         for attempt in range(1, max_attempts + 1):
+            upload_file = discord.File(_ImmutableBytesReader(chunk), filename=attachment_name)
+            send_future = None
+            log_token = _upload_log_context.set(progress)
             try:
-                # The scheduled bot task inherits this context across event loops.
-                log_token = _upload_log_context.set(progress)
-                try:
-                    send_future = run_coroutine_threadsafe(
-                        channel.send(file=discord.File(BytesIO(memoryview(chunk)), filename=attachment_name)),
-                        Discord.LOOP,
-                    )
-                finally:
-                    _upload_log_context.reset(log_token)
+                # discord.py File instances are single-use. Construct a fresh
+                # lightweight file view for every retry and let discord.py reset
+                # it between its own internal HTTP attempts.
+                send_future = run_coroutine_threadsafe(
+                    channel.send(file=upload_file),
+                    Discord.LOOP,
+                )
                 message: Message = await wrap_future(send_future)
                 if not message.attachments:
                     raise RuntimeError(f"Discord upload returned message {message.id} without an attachment")
@@ -402,12 +471,8 @@ class Discord(Storage, metaclass=ConfigMeta):
             except (ClientPayloadError, ClientConnectionError, TimeoutError) as error:
                 if attempt >= max_attempts:
                     raise
-
                 write_log(
-                    "WARNING",
-                    Discord,
-                    "UPLOAD",
-                    "",
+                    "WARNING", Discord, "UPLOAD", "",
                     f"Transient Discord connection error uploading {filename} "
                     f"(attempt {attempt}/{max_attempts}): {error}",
                 )
@@ -415,16 +480,17 @@ class Discord(Storage, metaclass=ConfigMeta):
             except discord.HTTPException as error:
                 if not 500 <= error.status < 600 or attempt >= max_attempts:
                     raise
-
                 write_log(
-                    "WARNING",
-                    Discord,
-                    "UPLOAD",
-                    "",
-                    f"Transient Discord HTTP {error.status} uploading {filename} (attempt {attempt}/{max_attempts})",
+                    "WARNING", Discord, "UPLOAD", "",
+                    f"Transient Discord HTTP {error.status} uploading {filename} "
+                    f"(attempt {attempt}/{max_attempts})",
                 )
+            finally:
+                # discord.py normally closes File after multipart handling;
+                # explicitly close on every completion/error/cancellation path too.
+                upload_file.close()
+                _upload_log_context.reset(log_token)
             await sleep(min(2 ** (attempt - 1), 8))
-
         raise RuntimeError(f"Discord upload loop ended without a result for {filename}")
 
     @staticmethod
