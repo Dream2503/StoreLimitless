@@ -331,10 +331,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(foreign.task_id, {row["task_id"] for row in alice["tasks"]})
             bob = await queue.upload_manager.snapshot(username="bob")
             self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
-        finally:
-            # No disk ticket was created; terminal rows intentionally stay in
-            # history rather than being pruned while cleanup may still be active.
-            pass
 
     async def test_snapshot_cache_tracks_retry_and_dynamic_queue_positions(self):
         task = await queue.upload_manager.register_file_task(
