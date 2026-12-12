@@ -362,7 +362,10 @@ async def download_torrent_tasks(
                     # Attribute the measured process-RSS growth at session creation
                     # up to the reservation; concurrent native work remains
                     # conservatively covered by the unobserved estimate.
-                    await resource_manager.observe(memory_reservation, max(0, rss_after - rss_before))
+                    await resource_manager.observe(
+                        memory_reservation,
+                        min(memory_reservation.reserved_bytes, max(0, rss_after - rss_before)),
+                    )
                 handle = None
                 try:
                     priorities = [0] * int(torrent_files.num_files())
