@@ -460,12 +460,18 @@ class ProgressiveTorrentUploader:
             try:
                 schedule = getattr(self.storage, "upload_part", None)
                 if callable(schedule):
-                    reference = await schedule(
-                        lambda: self.reader.read_part(part),
-                        filename,
-                        self.progress,
-                        producer=self.producer,
-                    )
+                    try:
+                        reference = await schedule(
+                            lambda: self.reader.read_part(part),
+                            filename,
+                            self.progress,
+                            producer=self.producer,
+                        )
+                    except TorrentPieceReadError:
+                        # The lazy reader runs inside the scheduler worker. By
+                        # the time submit() propagates this typed failure, its
+                        # slot and RAM reservation have already been released.
+                        raise
                 else:
                     # Compatibility adapters cannot defer payload reads until
                     # scheduler admission. Use the existing shared payload
