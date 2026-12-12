@@ -94,7 +94,9 @@ class MemoryProfilerTests(unittest.TestCase):
                 reservations.append(await manager.reserve(2 * MIB, category="source_download_buffer"))
                 from unittest.mock import patch
                 with patch("core.resources.manager.resource_manager", manager):
-                    return _application_counts()
+                    from core.resources.manager import resource_manager as active_manager
+                    with patch("core.memory_profile.resource_manager", active_manager, create=True):
+                        return _application_counts()
             finally:
                 for reservation in reservations:
                     await manager.release(reservation)
@@ -109,7 +111,9 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(counts["source_download_reserved_bytes"], 2 * MIB)
         from core.memory_profile import MemoryProfiler
         with patch("core.resources.manager.resource_manager", manager):
-            profile = MemoryProfiler().snapshot()
+            from core.resources.manager import resource_manager as active_manager
+            with patch("core.memory_profile.resource_manager", active_manager, create=True):
+                profile = MemoryProfiler().snapshot()
         self.assertEqual(profile["metrics"]["torrent_sessions"], 1)
         self.assertEqual(profile["metrics"]["download_active_buffers"], 1)
         self.assertEqual(profile["metrics"]["source_download_active_buffers"], 1)
