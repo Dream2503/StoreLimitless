@@ -262,55 +262,52 @@ class MemoryResourceManager:
             raise ValueError("A non-empty resource category (max 80 chars) is required")
         if amount <= 0 or amount > self.config.budget_bytes:
             raise MemoryPressureError("Requested memory reservation exceeds the configured budget")
-        if self._closed:
-            raise MemoryPressureError("Resource Manager is shutting down")
         reservation = MemoryReservation(
             operation_id=operation_id or uuid.uuid4().hex,
             category=category,
             estimated_bytes=amount,
             priority=int(priority),
         )
-        if reservation.operation_id in self._reservations:
-            raise ValueError("Memory reservation operation_id already exists")
 
-        async with self._condition:
-            if sum(len(items) for items in self._waiters.values()) >= self.config.max_waiters:
-                raise MemoryPressureError("Resource Manager wait queue is full")
-            self._reservations[reservation.operation_id] = reservation
-            self._waiters.setdefault(reservation.priority, []).append(reservation)
-            try:
-                async def wait_for_admission() -> None:
+        async def wait_for_admission() -> None:
+            async with self._condition:
+                if self._closed:
+                    raise MemoryPressureError("Resource Manager is shutting down")
+                if reservation.operation_id in self._reservations:
+                    raise ValueError("Memory reservation operation_id already exists")
+                if sum(len(items) for items in self._waiters.values()) >= self.config.max_waiters:
+                    raise MemoryPressureError("Resource Manager wait queue is full")
+                self._reservations[reservation.operation_id] = reservation
+                self._waiters.setdefault(reservation.priority, []).append(reservation)
+                try:
                     while True:
                         if self._closed:
                             raise MemoryPressureError("Resource Manager is shutting down")
-                        current = self._next_waiter()
-                        if current is reservation and self._can_admit(amount):
-                            self._waiters[reservation.priority].remove(reservation)
-                            if not self._waiters[reservation.priority]:
-                                self._waiters.pop(reservation.priority, None)
+                        if self._next_waiter() is reservation and self._can_admit(amount):
+                            self._remove_waiter(reservation)
                             self._reserved_bytes += amount
                             reservation.reserved_bytes = amount
                             reservation.state = ReservationState.RESERVED
                             reservation.granted_at = monotonic()
+                            self._condition.notify_all()
                             return
                         try:
                             await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
                         except asyncio.TimeoutError:
                             self._sampled_at = 0.0
+                except BaseException:
+                    reservation.cancelled = True
+                    reservation.state = ReservationState.CANCELLED
+                    self._remove_waiter(reservation)
+                    self._reservations.pop(reservation.operation_id, None)
+                    self._condition.notify_all()
+                    raise
 
-                if timeout is None:
-                    await wait_for_admission()
-                else:
-                    await asyncio.wait_for(wait_for_admission(), timeout=max(0.0, timeout))
-                return reservation
-            except BaseException:
-                reservation.cancelled = True
-                reservation.state = ReservationState.CANCELLED
-                self._remove_waiter(reservation)
-                self._reservations.pop(reservation.operation_id, None)
-                self._condition.notify_all()
-                raise
-
+        if timeout is None:
+            await wait_for_admission()
+        else:
+            await asyncio.wait_for(wait_for_admission(), timeout=max(0.0, timeout))
+        return reservation
     def _remove_waiter(self, reservation: MemoryReservation) -> None:
         group = self._waiters.get(reservation.priority)
         if group is not None:
