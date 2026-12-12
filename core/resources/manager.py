@@ -295,7 +295,7 @@ class MemoryResourceManager:
                             reservation.state = ReservationState.RESERVED
                             reservation.granted_at = monotonic()
                             self._condition.notify_all()
-            self._wake_event.set()
+                            self._wake_event.set()
                             return
                         self._wake_event.clear()
                         try:
@@ -308,6 +308,7 @@ class MemoryResourceManager:
                     self._remove_waiter(reservation)
                     self._reservations.pop(reservation.operation_id, None)
                     self._condition.notify_all()
+                    self._wake_event.set()
                     raise
 
         if timeout is None:
@@ -354,9 +355,11 @@ class MemoryResourceManager:
                         reservation.estimated_bytes += amount
                         reservation.reserved_bytes = target
                         self._condition.notify_all()
+                        self._wake_event.set()
                         return
+                    self._wake_event.clear()
                     try:
-                        await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
+                        await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
                     except asyncio.TimeoutError:
                         self._sampled_at = 0.0
             except BaseException:
@@ -365,6 +368,7 @@ class MemoryResourceManager:
                 self._remove_waiter(waiter)
                 self._reservations.pop(waiter_id, None)
                 self._condition.notify_all()
+                self._wake_event.set()
                 raise
 
     async def observe(self, reservation: MemoryReservation, amount: int) -> None:
@@ -467,6 +471,7 @@ class MemoryResourceManager:
                         self._sampled_at = 0.0
                         self._refresh_pressure()
                         self._condition.notify_all()
+                        self._wake_event.set()
                     await asyncio.sleep(self.config.sample_interval_seconds)
             except asyncio.CancelledError:
                 raise
@@ -488,6 +493,7 @@ class MemoryResourceManager:
                 return
             self._closed = True
             self._condition.notify_all()
+            self._wake_event.set()
 
 
 resource_manager = MemoryResourceManager()
