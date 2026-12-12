@@ -39,7 +39,7 @@ def tearDownModule():
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
-    def test_production_discord_scheduler_uses_global_resource_manager(self):
+    async def test_production_discord_scheduler_uses_global_resource_manager(self):
         from core.resources.manager import resource_manager
         scheduler = Discord._get_upload_scheduler()
         self.assertEqual(scheduler.limit, 8)
