@@ -26,8 +26,14 @@ jobs:
         run: python -m compileall -q backend core tests
       - name: Run memory profiler regression tests
         run: python -m unittest -v tests.test_memory_profile
-      - name: Run Resource Manager admission tests
-        run: python -m unittest -v tests.test_resource_manager
+      - name: Run Resource Manager reservation accounting tests
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_reservations_are_global_and_do_not_oversubscribe tests.test_resource_manager.MemoryResourceManagerTests.test_growth_and_observed_bytes tests.test_resource_manager.MemoryResourceManagerTests.test_duplicate_ids_and_invalid_growth_are_rejected tests.test_resource_manager.MemoryResourceManagerTests.test_release_is_idempotent_for_already_released_reservation
+      - name: Run Resource Manager wakeup and priority tests
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_waiter_is_woken_when_capacity_is_released tests.test_resource_manager.MemoryResourceManagerTests.test_priority_orders_waiters tests.test_resource_manager.MemoryResourceManagerTests.test_growth_waits_behind_higher_priority_reservation
+      - name: Run Resource Manager cancellation and pressure tests
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_cancellation_removes_waiter_or_releases_owned_reservation tests.test_resource_manager.MemoryResourceManagerTests.test_critical_pressure_blocks_new_work_but_keeps_active tests.test_resource_manager.MemoryResourceManagerTests.test_unavailable_system_and_process_metrics_fail_closed
+      - name: Run Resource Manager lifecycle tests
+        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_memory_pressure_monitor_starts_and_stops tests.test_resource_manager.MemoryResourceManagerTests.test_snapshot_after_manager_close_is_safe
       - name: Run streaming memory admission tests
         run: python -m unittest -v tests.test_streaming_memory_admission
       - name: Run Upload Manager benchmark smoke test
