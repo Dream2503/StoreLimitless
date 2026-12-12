@@ -79,6 +79,8 @@ class TorrentPerformanceSettingsTests(unittest.TestCase):
         self.assertEqual(settings["request_queue_time"], 2)
         self.assertEqual(settings["max_out_request_queue"], 32)
         self.assertEqual(settings["file_pool_size"], 4)
+        self.assertEqual(settings["aio_threads"], 1)
+        self.assertEqual(settings["hashing_threads"], 1)
         self.assertNotIn("max_queued_disk_bytes", settings)
 
     def test_fast_profile_retains_high_throughput_request_budget(self):
