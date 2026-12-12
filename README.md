@@ -624,7 +624,7 @@ transfer layer.
    only after the complete transfer succeeds and the worker acquires the same finalization lock used by cancellation.
 9. The frontend waits for the active item to reach a terminal state through the same batch snapshot; it does not issue a separate
    `GET /auth/upload-jobs/{job_id}/status` poll.
-10. The dashboard polls `GET /auth/upload-batches` every 500 ms while a queue is active and every 5 seconds while idle. The backend includes the current child status and byte
+10. The dashboard polls `GET /auth/upload-batches` once per second while a queue is active and every 10 seconds while idle. Requests are single-flight, allow up to 45 seconds for slow Quick Tunnel connection setup, and use bounded exponential retry backoff with jitter after failures. The backend includes the current child status and byte
     counters in that response, including bytes arriving inside unfinished chunk requests. This single snapshot drives the upload tray and wakes the
     browser worker when an item completes. The affected directory is refreshed after the whole batch reaches a terminal state.
 
