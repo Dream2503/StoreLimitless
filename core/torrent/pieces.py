@@ -370,6 +370,11 @@ class TorrentPieceReader:
             self._piece_cache.clear()
             self._flushed_pieces.clear()
             flush_future, self._flush_future = self._flush_future, None
+            # The uploader can remain reachable for progress/reference
+            # finalization after native handle removal. Drop both strong
+            # references here so the detached session/handle can be reclaimed.
+            self.handle = None
+            self.session = None
             failure = RuntimeError("Torrent piece reader closed before native storage detached")
             for future in pending:
                 if not future.done():
@@ -409,7 +414,6 @@ class ProgressiveTorrentUploader:
         self.submitted: set[int] = set()
         self.references: dict[int, str] = {}
         self.uploaded_bytes = 0
-        self._retryable_failures: set[int] = set()
         # Bound producer-side task objects. Discord's shared scheduler remains
         # the authoritative process-wide 48-payload limit; this is only a
         # per-uploader dispatch batch bound, not another upload semaphore.
