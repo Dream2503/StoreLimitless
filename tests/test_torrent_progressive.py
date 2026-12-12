@@ -459,7 +459,8 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         async def fail_once(piece):
             if piece in failures:
                 failures.remove(piece)
-                raise RuntimeError("transient native read failure")
+                from core.torrent.pieces import TorrentPieceReadError
+                raise TorrentPieceReadError("transient native read failure")
             return await original(piece)
 
         uploader.reader._read_piece = fail_once
