@@ -120,6 +120,9 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             job.worker = create_task(self._run(job))
 
     async def _run(self, job: _UploadJob[PayloadT, ResultT]) -> None:
+        value: ResultT | None = None
+        failure: Exception | None = None
+        cancelled = False
         try:
             # The payload is not read/allocated until this job owns one of the
             # global slots. Reserve process RAM before invoking the payload
@@ -141,20 +144,21 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                 await self._memory_manager.observe(job.memory_reservation, payload_size)
             value = await job.upload_payload(payload)
         except CancelledError:
-            if not job.result.done():
-                job.result.cancel()
-            raise
+            cancelled = True
         except Exception as error:
-            if not job.result.done():
-                job.result.set_exception(error)
+            failure = error
         finally:
             if self._memory_manager is not None and job.memory_reservation is not None:
                 reservation, job.memory_reservation = job.memory_reservation, None
-                await asyncio.shield(self._memory_manager.release(
-                    reservation,
-                    cancelled=job.result.cancelled(),
-                    actual_bytes=job.payload_bytes,
-                ))
+                try:
+                    await asyncio.shield(self._memory_manager.release(
+                        reservation,
+                        cancelled=cancelled,
+                        actual_bytes=job.payload_bytes,
+                    ))
+                except Exception as error:
+                    if failure is None:
+                        failure = error
             if job.payload_active:
                 self._active_payload_count = max(0, self._active_payload_count - 1)
                 job.payload_active = False
@@ -163,9 +167,18 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                 job.payload_bytes = 0
             self._active -= 1
             self._pump()
-        if not job.result.done():
-            job.result.set_result(value)
 
+        # Completion is signalled only after payload memory has been accounted
+        # for and the reservation has been released.
+        if cancelled:
+            if not job.result.done():
+                job.result.cancel()
+            raise CancelledError
+        if failure is not None:
+            if not job.result.done():
+                job.result.set_exception(failure)
+        elif not job.result.done():
+            job.result.set_result(value)
     def _cancel(self, job: _UploadJob[PayloadT, ResultT], key: int) -> None:
         if job.worker is not None:
             job.worker.cancel()
