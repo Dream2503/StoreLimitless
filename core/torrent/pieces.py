@@ -528,11 +528,11 @@ class ProgressiveTorrentUploader:
     async def close(self) -> None:
         """Cancel and drain part uploads and native piece readers before handle removal."""
         pending = tuple(self._tasks.values())
-        self._tasks.clear()
         for task in pending:
             if not task.done():
                 task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        self._tasks.clear()
         await self.reader.close()
         self.submitted.clear()
