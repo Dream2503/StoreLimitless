@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from core.transfers.upload_scheduler import FairUploadScheduler
 from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
+from core.transfers.progress import Progress
 
 # env.py is intentionally local-only. These tests use harmless import-time
 # placeholders, never the developer's credentials or local configuration.
