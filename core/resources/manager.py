@@ -8,6 +8,7 @@ available RAM and never terminates work that already owns a reservation.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import threading
 import uuid
@@ -146,18 +147,86 @@ def _read_process_rss() -> int | None:
     return None
 
 
+def _read_windows_memory() -> dict[str, int | None]:
+    """Read system availability and backend working set through Win32 APIs."""
+    if os.name != "nt":
+        return {}
+    try:
+        from ctypes import wintypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return {}
+        result: dict[str, int | None] = {
+            "system_available_bytes": int(status.ullAvailPhys),
+            "system_total_bytes": int(status.ullTotalPhys),
+            "process_rss_bytes": None,
+        }
+
+        class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+
+        counters = PROCESS_MEMORY_COUNTERS_EX()
+        counters.cb = ctypes.sizeof(counters)
+        process = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+            result["process_rss_bytes"] = int(counters.WorkingSetSize)
+        return result
+    except (AttributeError, OSError, TypeError, ValueError):
+        return {}
+
+
+def _read_psutil_memory() -> dict[str, int | None]:
+    """Optional cross-platform fallback; psutil is never a required dependency."""
+    try:
+        import psutil
+        virtual = psutil.virtual_memory()
+        rss = psutil.Process(os.getpid()).memory_info().rss
+        return {
+            "system_available_bytes": int(virtual.available),
+            "system_total_bytes": int(virtual.total),
+            "process_rss_bytes": int(rss),
+        }
+    except Exception:
+        return {}
+
+
 def read_memory_environment() -> dict[str, int | None]:
-    """Read current system/cgroup/process headroom; null where unavailable."""
+    """Read current system/cgroup/process headroom with platform fallbacks."""
     meminfo = _read_meminfo()
     system_available = meminfo.get("MemAvailable")
+    system_total = meminfo.get("MemTotal")
     cgroup_available = _read_cgroup_available()
+    process_rss = _read_process_rss()
+    if system_available is None or process_rss is None:
+        fallback = _read_windows_memory() if os.name == "nt" else _read_psutil_memory()
+        system_available = system_available if system_available is not None else fallback.get("system_available_bytes")
+        system_total = system_total if system_total is not None else fallback.get("system_total_bytes")
+        process_rss = process_rss if process_rss is not None else fallback.get("process_rss_bytes")
     limits = [v for v in (system_available, cgroup_available) if v is not None]
     return {
         "system_available_bytes": system_available,
         "cgroup_available_bytes": cgroup_available,
         "effective_available_bytes": min(limits) if limits else None,
-        "process_rss_bytes": _read_process_rss(),
-        "system_total_bytes": meminfo.get("MemTotal"),
+        "process_rss_bytes": process_rss,
+        "system_total_bytes": system_total,
     }
 
 
