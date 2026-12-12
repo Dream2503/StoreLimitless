@@ -139,8 +139,13 @@ def _application_counts() -> dict[str, int | None]:
     except Exception:
         pass
     try:
-        from core.runtime.io_executor import metrics as io_executor_metrics
-        result.update(io_executor_metrics())
+        from importlib.util import module_from_spec, spec_from_file_location
+        executor_path = Path(__file__).resolve().parent / "runtime" / "io_executor.py"
+        spec = spec_from_file_location("_storelimitless_io_executor_metrics", executor_path)
+        if spec is not None and spec.loader is not None:
+            module = module_from_spec(spec)
+            spec.loader.exec_module(module)
+            result.update(module.metrics())
     except Exception:
         pass
     # Resource reservations expose safe subsystem counts for the lifetime of

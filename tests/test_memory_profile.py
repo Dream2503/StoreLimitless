@@ -57,7 +57,14 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(metrics["discord_upload_active_payload_bytes"], 2048)
     def test_io_executor_reuses_bounded_workers_and_reports_metrics(self):
         import asyncio
-        from core.runtime import io_executor
+        from importlib.util import module_from_spec, spec_from_file_location
+        from pathlib import Path
+        spec = spec_from_file_location(
+            "_storelimitless_io_executor_test",
+            Path(__file__).resolve().parents[1] / "core" / "runtime" / "io_executor.py",
+        )
+        io_executor = module_from_spec(spec)
+        spec.loader.exec_module(io_executor)
 
         async def exercise():
             pool = io_executor.initialize()
@@ -78,7 +85,14 @@ class MemoryProfilerTests(unittest.TestCase):
 
     def test_io_executor_counts_failed_work_without_retaining_exceptions(self):
         import asyncio
-        from core.runtime import io_executor
+        from importlib.util import module_from_spec, spec_from_file_location
+        from pathlib import Path
+        spec = spec_from_file_location(
+            "_storelimitless_io_executor_test",
+            Path(__file__).resolve().parents[1] / "core" / "runtime" / "io_executor.py",
+        )
+        io_executor = module_from_spec(spec)
+        spec.loader.exec_module(io_executor)
 
         async def exercise():
             before = io_executor.metrics()
