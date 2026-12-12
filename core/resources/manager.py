@@ -14,6 +14,7 @@ import threading
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from time import monotonic
@@ -89,6 +90,7 @@ class MemoryReservation:
     category: str
     estimated_bytes: int
     created_at: float = field(default_factory=monotonic)
+    created_at_utc: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     priority: int = 50
     state: ReservationState = ReservationState.WAITING
     observed_bytes: int = 0
@@ -540,6 +542,7 @@ class MemoryResourceManager:
                         "reserved_bytes": item.reserved_bytes,
                         "state": item.state.value,
                         "priority": item.priority,
+                        "created_at": item.created_at_utc.isoformat(),
                         "age_seconds": max(0.0, monotonic() - item.created_at),
                         "cancelled": item.cancelled,
                         "continuation": item.continuation,
