@@ -355,7 +355,8 @@ first-element message reference in its original order and discards all saved tem
 ### 4. Cache and transfer files are disposable
 
 The local part cache lives under `TRANSFER_PATH/cached`. Its current configured limit is **256 MiB**, and it uses least-recently-used eviction
-bookkeeping. Cache files are not the canonical copy of user data.
+bookkeeping. Cache files are not the canonical copy of user data. This is a disk-cache ceiling, not a RAM limit; cache reads and network payloads
+still require bounded transfer buffers.
 
 In source mode, `TRANSFER_PATH` is normally `data/transfer/`; in frozen mode it is placed under the OS-specific StoreLimitless data directory. On
 shutdown, all contents beneath this path, including temporary staging and the disposable part cache, are moved to an isolated location for asynchronous
