@@ -509,6 +509,8 @@ cancelled or drained before the task staging root is removed. The reservation is
 if cleanup fails, the lease remains held and the scheduler fails closed rather than crediting occupied disk
 space to another task. Cleanup is safe to repeat.
 
+Snapshot serialization uses explicit public-field serializers instead of recursive dataclass `asdict()` copies. Upload Manager caches versioned task and parent API records, invalidating them on progress, lifecycle, retry, queue-rank, reservation, and parent aggregate changes; each response still receives fresh top-level records and live queue positions/reservation values. Account filtering is applied before records are serialized into a response. Terminal task history is retained; cancellation remains visible while its active reservation and worker cleanup are still draining. The `GET /auth/upload-batches` response keys and frontend tray fields are unchanged.
+
 ### Browser and direct HTTP uploads through the Upload Manager
 
 Normal browser uploads and direct single-file HTTP links now register individual canonical tasks with
