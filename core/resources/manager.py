@@ -428,8 +428,12 @@ class MemoryResourceManager:
         operation_id: str | None = None,
         priority: int = 50,
         timeout: float | None = None,
+        continuation: bool = False,
     ) -> AsyncIterator[MemoryReservation]:
-        item = await self.reserve(amount, category=category, operation_id=operation_id, priority=priority, timeout=timeout)
+        item = await self.reserve(
+            amount, category=category, operation_id=operation_id, priority=priority,
+            timeout=timeout, continuation=continuation,
+        )
         try:
             yield item
         except asyncio.CancelledError:
@@ -439,7 +443,7 @@ class MemoryResourceManager:
             await asyncio.shield(self.release(item))
             raise
         else:
-            await self.release(item)
+            await asyncio.shield(self.release(item))
 
     async def snapshot(self) -> dict[str, Any]:
         async with self._condition:
