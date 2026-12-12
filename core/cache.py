@@ -6,6 +6,8 @@ from collections import OrderedDict
 from pathlib import Path
 from shutil import rmtree
 from time import monotonic
+
+from core.resources.manager import resource_manager
 from typing import cast
 
 CACHE: OrderedDict[str, tuple[int, float]] = OrderedDict()
@@ -82,40 +84,63 @@ async def evict(cache_limit: int) -> None:
 
 
 async def restore_cache_index(cache_dir: Path, cache_limit: int) -> None:
-    """Restore the bounded cache index without deleting reusable on-disk chunks."""
-
+    """Restore the bounded cache index under an estimated process-RAM reservation."""
     global CACHE_SIZE
+
+    def count_cache_files() -> int:
+        """Count candidate part files without materializing the index."""
+        count = 0
+        try:
+            for parent in cache_dir.iterdir():
+                if not parent.is_dir():
+                    continue
+                try:
+                    for path in parent.iterdir():
+                        try:
+                            if path.is_file() and path.stat().st_size > 0:
+                                count += 1
+                        except OSError:
+                            continue
+                except OSError:
+                    continue
+        except OSError:
+            return 0
+        return count
 
     def scan_cache() -> list[tuple[float, str, int]]:
         """Collect existing cache files in least-recently-used order."""
-
         entries: list[tuple[float, str, int]] = []
         for path in cache_dir.glob("*/*"):
             try:
                 stat_result = path.stat()
             except OSError:
                 continue
-
             if not path.is_file() or stat_result.st_size <= 0:
                 continue
-
             entries.append((stat_result.st_mtime, str(path), stat_result.st_size))
-
         entries.sort(key=lambda entry: entry[0])
         return entries
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    entries = await to_thread(scan_cache)
-
-    async with lock():
-        CACHE.clear()
-        CACHE_SIZE = 0
-
-        for _, path, size in entries:
-            CACHE[path] = (size, monotonic())
-            CACHE_SIZE += size
-
-        await evict(cache_limit)
+    file_count = await to_thread(count_cache_files)
+    # Each entry is a key string, tuple, timestamps/size integers and an
+    # OrderedDict node; 512 bytes is a conservative metadata+sort-buffer
+    # estimate, independent of the on-disk payload size.
+    estimated_bytes = max(1 * 1024 * 1024, file_count * 512)
+    async with resource_manager.reservation(
+        estimated_bytes,
+        category="cache_index_restore",
+        priority=40,
+    ) as memory_reservation:
+        entries = await to_thread(scan_cache)
+        async with lock():
+            CACHE.clear()
+            CACHE_SIZE = 0
+            for _, path, size in entries:
+                CACHE[path] = (size, monotonic())
+                CACHE_SIZE += size
+            await evict(cache_limit)
+        await resource_manager.observe(memory_reservation, min(estimated_bytes, file_count * 512))
 
 
 
