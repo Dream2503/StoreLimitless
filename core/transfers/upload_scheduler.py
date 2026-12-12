@@ -12,6 +12,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
+from core.resources.manager import MemoryReservation, MemoryResourceManager
+
 PayloadT = TypeVar("PayloadT")
 ResultT = TypeVar("ResultT")
 
@@ -25,13 +27,26 @@ class _UploadJob(Generic[PayloadT, ResultT]):
     worker: Task[None] | None = None
     payload_bytes: int = 0
     payload_active: bool = False
+    memory_reservation: MemoryReservation | None = None
 
 
 class FairUploadScheduler(Generic[PayloadT, ResultT]):
     """Round-robin ready-part dispatcher with one global in-flight limit."""
 
-    def __init__(self, limit: int = 48) -> None:
+    def __init__(
+        self,
+        limit: int = 48,
+        *,
+        memory_manager: MemoryResourceManager | None = None,
+        payload_reservation_bytes: int = 0,
+        resource_category: str = "upload_payload",
+        resource_priority: int = 50,
+    ) -> None:
         self.limit = max(1, int(limit))
+        self._memory_manager = memory_manager
+        self._payload_reservation_bytes = max(0, int(payload_reservation_bytes))
+        self._resource_category = resource_category
+        self._resource_priority = int(resource_priority)
         self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
         self._rotation: deque[int] = deque()
         self._active = 0
@@ -107,7 +122,14 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
     async def _run(self, job: _UploadJob[PayloadT, ResultT]) -> None:
         try:
             # The payload is not read/allocated until this job owns one of the
-            # global slots. The slot remains owned across all send retries.
+            # global slots. Reserve process RAM before invoking the payload
+            # factory, then retain the reservation through all send retries.
+            if self._memory_manager is not None and self._payload_reservation_bytes:
+                job.memory_reservation = await self._memory_manager.reserve(
+                    self._payload_reservation_bytes,
+                    category=self._resource_category,
+                    priority=self._resource_priority,
+                )
             payload = await job.load_payload()
             payload_size = len(payload) if isinstance(payload, (bytes, bytearray, memoryview)) else 0
             job.payload_bytes = payload_size
@@ -115,6 +137,8 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             self._active_payload_count += 1
             self._active_payload_bytes += payload_size
             self._peak_payload_bytes = max(self._peak_payload_bytes, self._active_payload_bytes)
+            if self._memory_manager is not None and job.memory_reservation is not None:
+                await self._memory_manager.observe(job.memory_reservation, payload_size)
             value = await job.upload_payload(payload)
             if not job.result.done():
                 job.result.set_result(value)
@@ -126,6 +150,13 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if not job.result.done():
                 job.result.set_exception(error)
         finally:
+            if self._memory_manager is not None and job.memory_reservation is not None:
+                reservation, job.memory_reservation = job.memory_reservation, None
+                await asyncio.shield(self._memory_manager.release(
+                    reservation,
+                    cancelled=job.result.cancelled(),
+                    actual_bytes=job.payload_bytes,
+                ))
             if job.payload_active:
                 self._active_payload_count = max(0, self._active_payload_count - 1)
                 job.payload_active = False
