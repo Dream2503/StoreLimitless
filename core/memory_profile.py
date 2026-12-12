@@ -11,7 +11,6 @@ import asyncio
 import gc
 import os
 import platform
-import sys
 import threading
 import tracemalloc
 from collections import deque
@@ -19,7 +18,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MIB = 1024 * 1024
 _DEFAULT_HISTORY = 120
 _MAX_HISTORY = 600
 _MAX_SNAPSHOT_FRAMES = 25
@@ -79,7 +77,8 @@ def _upload_metrics() -> dict[str, int | None]:
         scheduler = Discord._upload_scheduler
         return {
             "discord_upload_limit": int(Discord.MAX_PARALLEL_UPLOADS),
-            "discord_upload_active_payloads": int(scheduler.active_count) if scheduler else 0,
+            "discord_upload_active_slots": int(scheduler.active_count) if scheduler else 0,
+            "discord_upload_active_payloads": int(scheduler.active_payload_count) if scheduler else 0,
             "discord_upload_pending_parts": int(scheduler.pending_count) if scheduler else 0,
             "discord_upload_active_payload_bytes": int(scheduler.active_payload_bytes) if scheduler else 0,
             "discord_upload_peak_payload_bytes": int(scheduler.peak_payload_bytes) if scheduler else 0,
@@ -87,6 +86,7 @@ def _upload_metrics() -> dict[str, int | None]:
     except Exception:
         return {
             "discord_upload_limit": 8,
+            "discord_upload_active_slots": None,
             "discord_upload_active_payloads": None,
             "discord_upload_pending_parts": None,
             "discord_upload_active_payload_bytes": None,
@@ -111,6 +111,9 @@ def _application_counts() -> dict[str, int | None]:
         result["parent_tasks"] = len(upload_manager._parent_jobs)
     except Exception:
         pass
+    memory_counts = _memory_manager_counts()
+    if memory_counts:
+        result.update(memory_counts)
     try:
         from core import cache
         result["cache_index_entries"] = len(cache.CACHE)
@@ -203,8 +206,9 @@ class MemoryProfiler:
             "pss_bytes": smaps.get("pss"),
             "anonymous_bytes": smaps.get("pss_anon", smaps.get("private_anon", smaps.get("anonymous"))),
             "private_anonymous_bytes": smaps.get("private_anon"),
-            "python_gc_tracked_objects": len(gc.get_objects()),
+            "python_gc_generation_counts": list(gc.get_count()),
             "active_threads": threading.active_count(),
+            "os_thread_count": proc.get("threads"),
             "active_asyncio_tasks": task_count,
             "native_memory_attribution": "not_available_from_python_tracing",
             "metrics": counts,
