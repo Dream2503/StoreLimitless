@@ -44,6 +44,7 @@ class _Handle:
         self.piece_length = piece_length
         self.ready = set(ready)
         self.reads = []
+        self.flush_calls = 0
         self.piece_priorities = [0] * ((len(torrent_bytes) + piece_length - 1) // piece_length)
 
     def prioritize_pieces(self, priorities):
@@ -52,7 +53,8 @@ class _Handle:
         self.piece_priorities = list(map(int, priorities))
 
     def flush_cache(self):
-        self.session.alerts.append(cache_flushed_alert())
+        self.flush_calls += 1
+        # Progressive reads must not depend on cache_flushed_alert.
 
     def have_piece(self, piece):
         return piece in self.ready
@@ -243,13 +245,27 @@ class TorrentPieceEligibilityTests(unittest.TestCase):
 
 
 class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_progressive_reads_do_not_wait_for_or_trigger_cache_flush_alert(self):
+        session = _Session()
+        data = b"verified piece bytes"
+        handle = _Handle(session, data, 4, ready=set(range(5)))
+        layout = TorrentPieceLayout(0, len(data), 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
+        payload = await reader.read_part(layout.parts[0])
+
+        self.assertEqual(payload.tobytes(), data[:8])
+        self.assertEqual(handle.flush_calls, 0)
+        await reader.close()
+
     async def test_piece_cache_retains_only_one_full_piece(self):
         session = _Session()
         data = bytes(range(64))
         handle = _Handle(session, data, 4, ready=set(range(16)))
         layout = TorrentPieceLayout(0, 64, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
         await reader.read_part(layout.parts[0])
         self.assertLessEqual(len(reader._piece_cache), 1)
         await reader.read_part(layout.parts[1])
@@ -267,7 +283,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handle.reads, [])
 
         handle.ready.add(1)
-        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
+        await reader.prepare_verified_pieces(set(layout.parts[0].pieces))
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
         self.assertEqual(handle.reads, [0, 1])
 
@@ -277,7 +293,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready=set(range(8)))
         layout = TorrentPieceLayout(0, 16, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
         payload = await reader.read_part(layout.parts[0])
         self.assertIsInstance(payload, memoryview)
         self.assertTrue(payload.readonly)
@@ -293,7 +309,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready={0, 1, 2})
         layout = TorrentPieceLayout(0, 10, 4, 10)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
+        await reader.prepare_verified_pieces(set(layout.parts[0].pieces))
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefghij")
 
     async def test_non_aligned_file_offset_slices_shared_boundary_pieces(self):
@@ -302,7 +318,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready={0, 1, 2, 3})
         layout = TorrentPieceLayout(3, 7, 4, 4)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
         first = await reader.read_part(layout.parts[0])
         second = await reader.read_part(layout.parts[1])
         self.assertIsInstance(first, memoryview)
@@ -317,7 +333,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready=set(range(16)))
         layout = TorrentPieceLayout(0, 64, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
         await reader.read_part(layout.parts[0])
         self.assertLessEqual(len(reader._piece_cache), 1)
         await reader.read_part(layout.parts[1])
@@ -329,7 +345,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready=set(range(8)))
         layout = TorrentPieceLayout(0, 16, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.prepare_verified_pieces(set(layout.file_pieces))
         await reader.read_part(layout.parts[0])
         self.assertLessEqual(len(reader._piece_cache), 1)
         await reader.close()
@@ -346,7 +362,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready=set(range(4)))
         layout = TorrentPieceLayout(0, 8, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
+        await reader.prepare_verified_pieces(set(layout.parts[0].pieces))
         loop = asyncio.get_running_loop()
         pending = loop.create_future()
         reader._pending_reads[0] = pending
