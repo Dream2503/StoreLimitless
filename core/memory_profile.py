@@ -137,6 +137,10 @@ def _application_counts() -> dict[str, int | None]:
     # each worker/session/buffer. Reading these counters does not retain native
     # objects or change admission behavior.
     try:
+        result["python_gc_tracked_objects"] = len(gc.get_objects())
+    except (MemoryError, RuntimeError):
+        result["python_gc_tracked_objects"] = None
+    try:
         from core.resources.manager import ReservationState, resource_manager
 
         counts: dict[str, int] = {
