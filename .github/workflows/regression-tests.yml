@@ -54,7 +54,7 @@ jobs:
       - name: Run Upload Manager benchmark smoke test
         run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
       - name: Run bounded multi-source scheduler stress test
-        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_production_scheduler_stress_across_many_sources_never_exceeds_eight
+        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_production_scheduler_stress_across_many_sources_never_exceeds_configured_limit
       - name: Run bounded memory soak harness smoke test
         run: python -m scripts.benchmarks.memory_stress --batches 3 --tasks-per-batch 100 --sample-interval 0.05
       - name: Run upload manager and Quick Tunnel Cloudflare tests

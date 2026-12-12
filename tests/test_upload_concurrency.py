@@ -43,7 +43,7 @@ finally:
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_production_scheduler_stress_across_many_sources_never_exceeds_eight(self):
+    async def test_production_scheduler_stress_across_many_sources_never_exceeds_configured_limit(self):
         scheduler = FairUploadScheduler(Discord.MAX_PARALLEL_UPLOADS)
         gate = asyncio.Event()
         first_wave = asyncio.Event()
@@ -95,7 +95,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 producer_count * parts_per_producer - Discord.MAX_PARALLEL_UPLOADS,
             )
             self.assertEqual(loaded, Discord.MAX_PARALLEL_UPLOADS)
-            self.assertLessEqual(peak, 8)
+            self.assertLessEqual(peak, Discord.MAX_PARALLEL_UPLOADS)
         finally:
             gate.set()
             await asyncio.gather(*producers, return_exceptions=True)
@@ -215,7 +215,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
     async def test_production_discord_scheduler_uses_global_resource_manager(self):
         from core.resources.manager import resource_manager
         scheduler = Discord._get_upload_scheduler()
-        self.assertEqual(scheduler.limit, 8)
+        self.assertEqual(scheduler.limit, Discord.MAX_PARALLEL_UPLOADS)
         self.assertIs(scheduler._memory_manager, resource_manager)
         self.assertEqual(scheduler._payload_reservation_bytes, Discord.MAX_SIZE)
     def test_immutable_bytes_reader_rejects_mutable_payloads(self):
@@ -315,8 +315,8 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reader_backings[1], payload)
         self.assertEqual(wrappers[0].fp._data, b"")
         self.assertEqual(wrappers[1].fp._data, b"")
-    def test_production_upload_limit_is_eight(self):
-        self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
+    def test_production_upload_limit_uses_configured_default(self):
+        self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 24)
 
     async def test_low_memory_profile_limit_is_eight_across_many_producers(self):
         scheduler = FairUploadScheduler(8)

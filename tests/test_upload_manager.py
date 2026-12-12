@@ -208,7 +208,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_account_can_use_more_than_three_disk_leases(self):
         tickets = [
             await self.register_task(f"single-user-{index}", "alice", size=32 * queue._MIB)
-            for index in range(8)
+            for index in range(max(8, queue.MAX_ACTIVE_PER_USER + 1))
         ]
         release = asyncio.Event()
         entered = [asyncio.Event() for _ in tickets]
