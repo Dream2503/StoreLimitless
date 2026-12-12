@@ -15,7 +15,7 @@ import struct
 import zipfile
 
 from core.resources.manager import resource_manager
-from core.runtime.media_process import media_operation, run_ffprobe_json, run_blocking_drained
+from core.media_process import media_operation, run_ffprobe_json, run_blocking_drained
 from weakref import WeakKeyDictionary
 from collections import OrderedDict
 from pathlib import Path

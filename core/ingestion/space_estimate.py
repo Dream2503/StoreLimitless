@@ -17,7 +17,7 @@ from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
-from core.runtime.media_process import media_operation, run_blocking_drained
+from core.media_process import media_operation, run_blocking_drained
 
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}

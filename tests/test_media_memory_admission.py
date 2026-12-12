@@ -29,7 +29,7 @@ from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
 from importlib.util import module_from_spec, spec_from_file_location
 _media_spec = spec_from_file_location(
     "_storelimitless_media_process_tests",
-    Path(__file__).resolve().parents[1] / "core" / "runtime" / "media_process.py",
+    Path(__file__).resolve().parents[1] / "core" / "media_process.py",
 )
 media_process = module_from_spec(_media_spec)
 sys.modules[_media_spec.name] = media_process

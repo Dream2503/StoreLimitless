@@ -39,7 +39,7 @@ from core.ingestion.queue import (
     drain_task, require_staging_size, guard_reserved_space, _active_leases,
 )
 from core.ingestion.task_models import FileTaskStatus, TERMINAL_TASK_STATUSES
-from core.runtime.media_process import media_operation, run_blocking_drained
+from core.media_process import media_operation, run_blocking_drained
 
 
 async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False, queue_slot_held: bool = False, staging_directory: Path | None = None) -> AsyncGenerator[Progress]:

@@ -9,7 +9,7 @@ import re
 import shutil
 import uuid
 
-from core.runtime.media_process import media_operation, run_ffprobe_json, terminate_process
+from core.media_process import media_operation, run_ffprobe_json, terminate_process
 from pathlib import Path
 
 

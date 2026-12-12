@@ -20,7 +20,7 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
 from core.config import TRANSFER_PATH
 from core.ingestion.queue import staging_root
-from core.runtime.media_process import media_operation, run_blocking_drained
+from core.media_process import media_operation, run_blocking_drained
 from core.ingestion.groups import (
     new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
     sync_group_file_task, start_group_member, group_file_slot,
