@@ -45,7 +45,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             ResourceManagerConfig(critical_available_bytes=512 * 1024 * 1024)
         with self.assertRaisesRegex(ValueError, "ELEVATED < HIGH < CRITICAL"):
             ResourceManagerConfig(elevated_process_rss_bytes=512 * 1024 * 1024)
-        async def test_reservations_are_global_and_do_not_oversubscribe(self):
+    async def test_reservations_are_global_and_do_not_oversubscribe(self):
         first = await self.manager.reserve(80 * 1024**2, category="test")
         with self.assertRaises(asyncio.TimeoutError):
             await self.manager.reserve(64 * 1024**2, category="test", timeout=0.01)
