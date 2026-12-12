@@ -400,6 +400,7 @@ class ProgressiveTorrentUploader:
         self.submitted: set[int] = set()
         self.references: dict[int, str] = {}
         self.uploaded_bytes = 0
+        self._retryable_failures: set[int] = set()
         # Bound producer-side task objects. Discord's shared scheduler remains
         # the authoritative process-wide 48-payload limit; this is only a
         # per-uploader dispatch batch bound, not another upload semaphore.
@@ -473,9 +474,10 @@ class ProgressiveTorrentUploader:
                         f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
                     )
                 return reference
-            except OSError:
-                # Match the ordinary growing-file retry contract: the failed
-                # scheduler attempt has released its slot before this part retries.
+            except (OSError, RuntimeError, TimeoutError):
+                # A native read or transport failure is isolated to this part.
+                # Its scheduler attempt has released the global slot and payload
+                # reservation before the same original part index retries.
                 await asyncio.sleep(self.retry_delay)
 
     async def collect_completed(self) -> int:
@@ -489,9 +491,9 @@ class ProgressiveTorrentUploader:
             try:
                 reference = task.result()
             except BaseException as error:
-                # Drain all other completed tasks in this pass before propagating
-                # the first failure. Successful sibling references remain keyed
-                # by their original part indexes, never completion order.
+                # A part task is normally retrying OSError/native read failures
+                # internally. Other failures remain terminal and must not retain
+                # stale task objects or payload references.
                 if failure is None:
                     failure = error
                 continue
