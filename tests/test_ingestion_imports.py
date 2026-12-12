@@ -10,11 +10,11 @@ from types import ModuleType
 from unittest.mock import patch
 
 
-class IngestionImportRegressionTests(unittest.TestCase):
+class _IngestionEnvSetup:
+    """Provide the local-only env module placeholders required by ingestion imports."""
+
     @classmethod
     def setUpClass(cls):
-        # env.py is intentionally local-only; these imports need placeholders,
-        # not production credentials or a configured database.
         env = ModuleType("core.utils.env")
         env.DISCORD_TOKEN = ""
         env.DISCORD_FILE_DUMP_IDS = ()
@@ -36,6 +36,9 @@ class IngestionImportRegressionTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._env_patch.stop()
+
+
+class IngestionImportRegressionTests(_IngestionEnvSetup, unittest.TestCase):
 
     def test_directory_ingestion_modules_import(self):
         for module_name in (
@@ -105,7 +108,7 @@ class IngestionImportRegressionTests(unittest.TestCase):
         self.assertTrue(callable(ensure_torrent_directory))
 
 
-class BoundedListingReadTests(unittest.TestCase):
+class BoundedListingReadTests(_IngestionEnvSetup, unittest.TestCase):
     def test_streaming_decoder_handles_multibyte_characters_across_chunks(self):
         from core.ingestion.http_directory_listing import _read_html
 
@@ -150,7 +153,7 @@ class BoundedListingReadTests(unittest.TestCase):
         }])
 
 
-class YouTubeAndroidFileScanTests(unittest.TestCase):
+class YouTubeAndroidFileScanTests(_IngestionEnvSetup, unittest.TestCase):
     def test_android_scan_selects_exact_video_and_audio_pair(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
