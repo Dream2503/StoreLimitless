@@ -99,6 +99,7 @@ class MemoryProfilerTests(unittest.TestCase):
                     await manager.release(reservation)
 
         counts = asyncio.run(exercise())
+        self.assertGreater(counts["python_gc_tracked_objects"], 0)
         self.assertEqual(counts["torrent_sessions"], 1)
         self.assertEqual(counts["torrent_session_reserved_bytes"], 8 * MIB)
         self.assertEqual(counts["download_active_buffers"], 1)
