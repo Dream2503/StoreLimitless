@@ -305,6 +305,36 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         await reader.read_part(layout.parts[1])
         self.assertLessEqual(len(reader._piece_cache), 1)
 
+    async def test_reader_close_releases_piece_cache_and_rejects_new_reads(self):
+        session = _Session()
+        data = bytes(range(32))
+        handle = _Handle(session, data, 4, ready=set(range(8)))
+        layout = TorrentPieceLayout(0, 16, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.read_part(layout.parts[0])
+        self.assertLessEqual(len(reader._piece_cache), 1)
+        await reader.close()
+        self.assertEqual(len(reader._piece_cache), 0)
+        self.assertEqual(reader._pending_reads, {})
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            await reader.read_part(layout.parts[0])
+
+    async def test_reader_close_fails_pending_read_future(self):
+        session = _Session()
+        data = bytes(range(16))
+        handle = _Handle(session, data, 4, ready=set(range(4)))
+        layout = TorrentPieceLayout(0, 8, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.parts[0].pieces))
+        loop = asyncio.get_running_loop()
+        pending = loop.create_future()
+        reader._pending_reads[0] = pending
+        await reader.close()
+        self.assertTrue(pending.done())
+        with self.assertRaisesRegex(RuntimeError, "closed before native storage detached"):
+            pending.result()
+
     async def test_incomplete_piece_is_never_read_even_if_progress_was_reported(self):
         session = _Session()
         handle = _Handle(session, b"abcdefgh", 4, ready={0})
