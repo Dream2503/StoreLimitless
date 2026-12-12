@@ -5,6 +5,7 @@ authority for completed file records; this module intentionally performs no I/O.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -158,8 +159,8 @@ class FileTask:
         if message:
             self.message = message[:300]
 
-    def to_dict(self) -> dict[str, Any]:
-        """Build the public snapshot without recursive dataclass/asdict copies."""
+    def to_dict(self, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Build the public snapshot; callers may provide a separately cached metadata copy."""
         return {
             "task_id": self.task_id,
             "parent_source_job_id": self.parent_source_job_id,
@@ -179,8 +180,8 @@ class FileTask:
             "cancellation_requested": self.cancellation_requested,
             "error": self.error,
             "error_type": self.error_type,
-            # Detach metadata once at the API boundary without recursive copies.
-            "metadata": dict(self.metadata),
+            # A caller caching snapshots can pass one detached metadata copy per task.
+            "metadata": deepcopy(self.metadata) if metadata is None else metadata,
             "progress_bytes": self.progress_bytes,
             "progress_total": self.progress_total,
             "progress_percent": self.progress_percent,
@@ -215,8 +216,8 @@ class ParentSourceJob:
     _active_tasks: int = field(default=0, repr=False)
     _pending_tasks: int = field(default=0, repr=False)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize public fields without recursively copying internal counters."""
+    def to_dict(self, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Serialize public fields without copying internal counters or task records."""
         return {
             "job_id": self.job_id,
             "user_id": self.user_id,
@@ -237,5 +238,5 @@ class ParentSourceJob:
             "progress_bytes": self.progress_bytes,
             "progress_total": self.progress_total,
             "progress_percent": self.progress_percent,
-            "metadata": dict(self.metadata),
+            "metadata": deepcopy(self.metadata) if metadata is None else metadata,
         }
