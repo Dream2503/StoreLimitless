@@ -24,7 +24,8 @@ class MemoryProfilerTests(unittest.TestCase):
         sample = profiler.snapshot()
         for key in (
             "rss_bytes", "pss_bytes", "anonymous_bytes", "active_threads",
-            "active_asyncio_tasks", "metrics", "tracemalloc", "python_gc_generation_counts",
+            "active_asyncio_tasks", "metrics", "tracemalloc",
+            "python_gc_generation_counts", "python_gc_tracked_objects",
         ):
             self.assertIn(key, sample)
         self.assertIn("file_tasks", sample["metrics"])
