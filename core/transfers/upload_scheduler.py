@@ -41,12 +41,14 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         payload_reservation_bytes: int = 0,
         resource_category: str = "upload_payload",
         resource_priority: int = 50,
+        resource_continuation: bool = False,
     ) -> None:
         self.limit = max(1, int(limit))
         self._memory_manager = memory_manager
         self._payload_reservation_bytes = max(0, int(payload_reservation_bytes))
         self._resource_category = resource_category
         self._resource_priority = int(resource_priority)
+        self._resource_continuation = bool(resource_continuation)
         self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
         self._rotation: deque[int] = deque()
         self._active = 0
@@ -132,6 +134,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                     self._payload_reservation_bytes,
                     category=self._resource_category,
                     priority=self._resource_priority,
+                    continuation=self._resource_continuation,
                 )
             payload = await job.load_payload()
             payload_size = len(payload) if isinstance(payload, (bytes, bytearray, memoryview)) else 0
