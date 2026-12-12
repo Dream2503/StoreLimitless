@@ -55,12 +55,12 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
         # isolation. Keep its native footprint deliberately small because
         # dozens of these sessions may coexist on modest-memory hosts.
         settings.update({
-            "connections_limit": 12,
-            "connection_speed": 4,
-            "torrent_connect_boost": 4,
-            "request_queue_time": 2,
-            "max_out_request_queue": 32,
-            "file_pool_size": 4,
+            "connections_limit": 24,
+            "connection_speed": 8,
+            "torrent_connect_boost": 8,
+            "request_queue_time": 3,
+            "max_out_request_queue": 64,
+            "file_pool_size": 8,
             # libtorrent otherwise creates a separate disk-I/O pool per
             # isolated file session. Keep each pool minimal; hashing during
             # download uses the regular I/O workers in libtorrent 2.x.
@@ -73,12 +73,12 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
 class TorrentPerformanceSettingsTests(unittest.TestCase):
     def test_parallel_file_profile_uses_low_native_resource_limits(self):
         settings = torrent_performance_settings(profile="parallel_file")
-        self.assertEqual(settings["connections_limit"], 12)
-        self.assertEqual(settings["connection_speed"], 4)
-        self.assertEqual(settings["torrent_connect_boost"], 4)
-        self.assertEqual(settings["request_queue_time"], 2)
-        self.assertEqual(settings["max_out_request_queue"], 32)
-        self.assertEqual(settings["file_pool_size"], 4)
+        self.assertEqual(settings["connections_limit"], 24)
+        self.assertEqual(settings["connection_speed"], 8)
+        self.assertEqual(settings["torrent_connect_boost"], 8)
+        self.assertEqual(settings["request_queue_time"], 3)
+        self.assertEqual(settings["max_out_request_queue"], 64)
+        self.assertEqual(settings["file_pool_size"], 8)
         self.assertEqual(settings["aio_threads"], 1)
         self.assertEqual(settings["hashing_threads"], 1)
         self.assertNotIn("max_queued_disk_bytes", settings)
