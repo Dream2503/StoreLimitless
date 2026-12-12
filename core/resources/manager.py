@@ -51,6 +51,7 @@ class ResourceManagerConfig:
     critical_process_rss_bytes: int = 512 * MIB
     sample_interval_seconds: float = 2.0
     max_waiters: int = 4096
+    continuation_min_available_bytes: int = 64 * MIB
 
     @classmethod
     def from_environment(cls) -> ResourceManagerConfig:
@@ -75,6 +76,7 @@ class ResourceManagerConfig:
             critical_process_rss_bytes=integer("STORELIMITLESS_MEMORY_CRITICAL_RSS_MIB", 512) * MIB,
             sample_interval_seconds=max(1.0, float(os.environ.get("STORELIMITLESS_MEMORY_SAMPLE_SECONDS", "2"))),
             max_waiters=integer("STORELIMITLESS_MEMORY_MAX_WAITERS", 4096),
+            continuation_min_available_bytes=integer("STORELIMITLESS_MEMORY_CONTINUATION_MIN_MIB", 64) * MIB,
         )
 
 
@@ -91,6 +93,7 @@ class MemoryReservation:
     released: bool = False
     cancelled: bool = False
     granted_at: float | None = None
+    continuation: bool = False
 
 
 class MemoryPressureError(RuntimeError):
@@ -216,11 +219,11 @@ class MemoryResourceManager:
             pressure = MemoryPressure.NORMAL
         self._pressure = pressure
 
-    def _can_admit(self, amount: int, priority: int = 50) -> bool:
+    def _can_admit(self, amount: int, priority: int = 50, *, continuation: bool = False) -> bool:
         if self._closed or amount <= 0 or amount > self.config.budget_bytes:
             return False
         self._refresh_pressure(force=True)
-        if self._pressure is MemoryPressure.CRITICAL:
+        if self._pressure is MemoryPressure.CRITICAL and not (continuation and priority >= 80):
             return False
         if self._pressure is MemoryPressure.HIGH and priority < 80:
             return False
@@ -241,7 +244,10 @@ class MemoryResourceManager:
             for item in self._reservations.values()
             if item.state is ReservationState.RESERVED
         )
-        safe_headroom = max(self.config.minimum_available_bytes, self.config.emergency_headroom_bytes)
+        safe_headroom = (
+            max(self.config.minimum_available_bytes, self.config.continuation_min_available_bytes)
+            if continuation else max(self.config.minimum_available_bytes, self.config.emergency_headroom_bytes)
+        )
         process_ceiling = min(
             self.config.critical_process_rss_bytes,
             self.config.budget_bytes + self.config.emergency_headroom_bytes,
@@ -268,6 +274,7 @@ class MemoryResourceManager:
         operation_id: str | None = None,
         priority: int = 50,
         timeout: float | None = None,
+        continuation: bool = False,
     ) -> MemoryReservation:
         if not category or len(category) > 80:
             raise ValueError("A non-empty resource category (max 80 chars) is required")
@@ -278,6 +285,7 @@ class MemoryResourceManager:
             category=category,
             estimated_bytes=amount,
             priority=int(priority),
+            continuation=bool(continuation),
         )
 
         async def wait_for_admission() -> MemoryReservation:
@@ -285,7 +293,9 @@ class MemoryResourceManager:
                 while True:
                     if self._closed:
                         raise MemoryPressureError("Resource Manager is shutting down")
-                    if self._next_waiter() is reservation and self._can_admit(amount, reservation.priority):
+                    if self._next_waiter() is reservation and self._can_admit(
+                        amount, reservation.priority, continuation=reservation.continuation,
+                    ):
                         self._remove_waiter(reservation)
                         self._reserved_bytes += amount
                         reservation.reserved_bytes = amount
@@ -305,6 +315,7 @@ class MemoryResourceManager:
                     raise MemoryPressureError("Resource Manager wait queue is full")
                 self._reservations[reservation.operation_id] = reservation
                 self._waiters.setdefault(reservation.priority, []).append(reservation)
+                self._condition.notify_all()
 
             if timeout is None:
                 return await wait_for_admission()
@@ -312,6 +323,10 @@ class MemoryResourceManager:
         except BaseException:
             async with self._condition:
                 reservation.cancelled = True
+                if reservation.state is ReservationState.RESERVED:
+                    self._reserved_bytes = max(0, self._reserved_bytes - reservation.reserved_bytes)
+                    reservation.reserved_bytes = 0
+                    reservation.released = True
                 reservation.state = ReservationState.CANCELLED
                 self._remove_waiter(reservation)
                 if self._reservations.get(reservation.operation_id) is reservation:
@@ -345,6 +360,7 @@ class MemoryResourceManager:
                 raise MemoryPressureError("Resource Manager wait queue is full")
             self._reservations[waiter_id] = waiter
             self._waiters.setdefault(waiter.priority, []).append(waiter)
+            self._condition.notify_all()
         try:
             while True:
                 async with self._condition:
@@ -430,6 +446,7 @@ class MemoryResourceManager:
                 "pressure": self._pressure.value,
                 "budget_bytes": self.config.budget_bytes,
                 "emergency_headroom_bytes": self.config.emergency_headroom_bytes,
+                "continuation_min_available_bytes": self.config.continuation_min_available_bytes,
                 "reserved_bytes": self._reserved_bytes,
                 "reservation_count": len(self._reservations),
                 "waiting_count": sum(len(items) for items in self._waiters.values()),
@@ -444,6 +461,7 @@ class MemoryResourceManager:
                         "priority": item.priority,
                         "age_seconds": max(0.0, monotonic() - item.created_at),
                         "cancelled": item.cancelled,
+                        "continuation": item.continuation,
                     }
                     for item in self._reservations.values()
                 ],
