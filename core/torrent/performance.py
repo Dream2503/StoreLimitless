@@ -173,12 +173,18 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
         # outstanding-operation, or expiry values without target-host
         # throughput/disk measurements.
         if profile == "parallel_file":
-            for key, value in (
-                ("alert_queue_size", 1000),
-                ("alert_maximum_queue_size", 1000),
-            ):
+            try:
+                alert_queue_limit = int(os.environ.get("STORELIMITLESS_TORRENT_ALERT_QUEUE_SIZE", "1000"))
+            except (TypeError, ValueError):
+                alert_queue_limit = 1000
+            alert_queue_limit = max(64, min(alert_queue_limit, 10_000))
+            for key in ("alert_queue_size", "alert_maximum_queue_size"):
                 if key in current:
-                    changes[key] = min(int(current[key]), value) if int(current[key]) > 0 else value
+                    current_limit = int(current[key] or 0)
+                    changes[key] = (
+                        min(current_limit, alert_queue_limit)
+                        if current_limit > 0 else alert_queue_limit
+                    )
 
         if changes:
             session.apply_settings(changes)
