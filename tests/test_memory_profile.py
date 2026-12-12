@@ -94,14 +94,14 @@ class MemoryProfilerTests(unittest.TestCase):
                 reservations.append(await manager.reserve(2 * MIB, category="source_download_buffer"))
                 from unittest.mock import patch
                 with patch("core.resources.manager.resource_manager", manager):
-                    from core.resources.manager import resource_manager as active_manager
-                    with patch("core.memory_profile.resource_manager", active_manager, create=True):
-                        return _application_counts()
+                    counts = _application_counts()
+                    profile = MemoryProfiler().snapshot()
+                return counts, profile
             finally:
                 for reservation in reservations:
                     await manager.release(reservation)
 
-        counts = asyncio.run(exercise())
+        counts, profile = asyncio.run(exercise())
         self.assertGreater(counts["python_gc_tracked_objects"], 0)
         self.assertEqual(counts["torrent_sessions"], 1)
         self.assertEqual(counts["torrent_session_reserved_bytes"], 8 * MIB)
@@ -109,11 +109,6 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(counts["download_buffer_reserved_bytes"], 4 * MIB)
         self.assertEqual(counts["source_download_active_buffers"], 1)
         self.assertEqual(counts["source_download_reserved_bytes"], 2 * MIB)
-        from core.memory_profile import MemoryProfiler
-        with patch("core.resources.manager.resource_manager", manager):
-            from core.resources.manager import resource_manager as active_manager
-            with patch("core.memory_profile.resource_manager", active_manager, create=True):
-                profile = MemoryProfiler().snapshot()
         self.assertEqual(profile["metrics"]["torrent_sessions"], 1)
         self.assertEqual(profile["metrics"]["download_active_buffers"], 1)
         self.assertEqual(profile["metrics"]["source_download_active_buffers"], 1)
