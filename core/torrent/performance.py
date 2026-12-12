@@ -61,6 +61,11 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
             "request_queue_time": 2,
             "max_out_request_queue": 32,
             "file_pool_size": 4,
+            # libtorrent otherwise creates a separate disk-I/O pool per
+            # isolated file session. Keep each pool minimal; hashing during
+            # download uses the regular I/O workers in libtorrent 2.x.
+            "aio_threads": 1,
+            "hashing_threads": 1,
         })
     return settings
 
