@@ -88,7 +88,7 @@ class _StateLock:
         self._owner._release_lock_handle_nowait(self._key, self._lock)
 
 
-class ProcessMemory:class ProcessMemory:
+class ProcessMemory:
     """Typed, TTL-aware process memory for application records and collections."""
 
     def __init__(self) -> None:
