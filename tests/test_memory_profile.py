@@ -93,7 +93,7 @@ class MemoryProfilerTests(unittest.TestCase):
                 reservations.append(await manager.reserve(4 * MIB, category="discord_attachment_download"))
                 reservations.append(await manager.reserve(2 * MIB, category="source_download_buffer"))
                 from unittest.mock import patch
-                with patch("core.memory_profile.resource_manager", manager):
+                with patch("core.resources.manager.resource_manager", manager):
                     return _application_counts()
             finally:
                 for reservation in reservations:
