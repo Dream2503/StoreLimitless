@@ -84,6 +84,69 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scheduler.limit, 8)
         self.assertIs(scheduler._memory_manager, resource_manager)
         self.assertEqual(scheduler._payload_reservation_bytes, Discord.MAX_SIZE)
+    def test_immutable_bytes_reader_is_seekable_without_bytesio_copy(self):
+        from io import BytesIO
+        from core.discord_storage import _ImmutableBytesReader
+        payload = b"payload-data" * 1024
+        reader = _ImmutableBytesReader(payload)
+        self.assertTrue(reader.seekable())
+        self.assertTrue(reader.readable())
+        self.assertFalse(reader.writable())
+        self.assertEqual(reader.tell(), 0)
+        self.assertEqual(reader.read(7), payload[:7])
+        self.assertEqual(reader.tell(), 7)
+        reader.seek(0)
+        self.assertEqual(reader.read(), payload)
+        reader.seek(-4, 2)
+        self.assertEqual(reader.read(), payload[-4:])
+        self.assertIs(reader._data, payload)
+        self.assertFalse(isinstance(reader, BytesIO))
+        reader.close()
+        self.assertTrue(reader.closed)
+        with self.assertRaises(ValueError):
+            reader.read(1)
+
+    async def test_outer_discord_retry_recreates_closed_file_wrapper(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from core.discord_storage import _ImmutableBytesReader
+
+        payload = b"upload-payload" * 100
+        wrappers = []
+        sent_payloads = []
+
+        class FakeDiscordFile:
+            def __init__(self, fp, filename):
+                self.fp = fp
+                self.filename = filename
+                self.closed = False
+                wrappers.append(self)
+            def close(self):
+                self.closed = True
+                self.fp.close()
+
+        async def send(*, file):
+            sent_payloads.append(file.fp.read())
+            if len(sent_payloads) == 1:
+                raise TimeoutError("simulated transient failure")
+            return SimpleNamespace(id=123, attachments=[object()])
+
+        fake_channel = SimpleNamespace(send=send)
+        with patch("core.discord_storage.discord.File", FakeDiscordFile), \
+             patch("core.discord_storage.run_coroutine_threadsafe", side_effect=lambda coro, loop: asyncio.get_running_loop().create_task(coro)), \
+             patch("core.discord_storage.wrap_future", side_effect=lambda future: asyncio.wrap_future(future)), \
+             patch("core.discord_storage.sleep", new=AsyncMock()), \
+             patch("core.discord_storage.Discord.LOOP", asyncio.get_running_loop()):
+            reference = await Discord._upload_to_channel(fake_channel, payload, "opaque.bin", Progress("x", "upload", len(payload)))
+
+        self.assertEqual(reference, "None/123")
+        self.assertEqual(sent_payloads, [payload, payload])
+        self.assertEqual(len(wrappers), 2)
+        self.assertTrue(all(item.closed for item in wrappers))
+        self.assertIsInstance(wrappers[0].fp, _ImmutableBytesReader)
+        self.assertIsInstance(wrappers[1].fp, _ImmutableBytesReader)
+        self.assertIs(wrappers[0].fp._data, payload)
+        self.assertIs(wrappers[1].fp._data, payload)
     def test_production_upload_limit_is_eight(self):
         self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
 
