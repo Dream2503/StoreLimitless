@@ -199,6 +199,13 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.release(reservation)
         self.assertEqual(self.manager.reserved_bytes, 0)
 
+    async def test_reservation_snapshot_includes_creation_timestamp(self):
+        reservation = await self.manager.reserve(1024, category="created-at")
+        snapshot = await self.manager.snapshot()
+        entry = next(item for item in snapshot["reservations"] if item["operation_id"] == reservation.operation_id)
+        self.assertTrue(entry["created_at"].endswith("+00:00"))
+        self.assertGreaterEqual(entry["age_seconds"], 0)
+        await self.manager.release(reservation)
     async def test_snapshot_after_manager_close_is_safe(self):
         await self.manager.close()
         with self.assertRaises(MemoryPressureError):
