@@ -293,7 +293,8 @@ class Discord(Storage, metaclass=ConfigMeta):
                 memory_manager=resource_manager,
                 payload_reservation_bytes=int(cls.MAX_SIZE),
                 resource_category="discord_upload_payload",
-                resource_priority=60,
+                resource_priority=90,
+                resource_continuation=True,
             )
             cls._upload_scheduler_loop = loop
         return cls._upload_scheduler
