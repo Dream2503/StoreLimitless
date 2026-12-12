@@ -2335,6 +2335,7 @@ Current operation reservations:
 |---|---:|---|
 | Streaming upload | Derived from the streaming chunk/block window | Acquired before source reads; the existing `MemoryByteBudget` remains in place. |
 | Discord part upload | `Discord.MAX_SIZE` (10 MiB currently) | Reserved after one of the 8 process-wide send slots is assigned and before the lazy payload factory runs; held through retries and send completion. |
+| Discord upload buffer | Original immutable `bytes` payload | A seekable IOBase adapter exposes the existing payload to `discord.File`; it avoids the extra full-size `BytesIO` copy. Each outer retry receives a fresh file wrapper over the same payload. |
 | Full Discord attachment download | `2 × expected size + 256 KiB` | Covers chunk collection plus the joined result. |
 | Ranged Discord stream read | 512 KiB | Small continuation reservation for an already-admitted streaming response. |
 | Direct HTTP / Google Drive source stream | 2 MiB | Bounded I/O-buffer estimate; held until the staging download worker has stopped. It does not scale with file size. |
