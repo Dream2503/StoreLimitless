@@ -143,7 +143,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
              patch("core.discord_storage.run_coroutine_threadsafe", side_effect=lambda coro, loop: asyncio.get_running_loop().create_task(coro)), \
              patch("core.discord_storage.wrap_future", side_effect=lambda future: asyncio.wrap_future(future)), \
              patch("core.discord_storage.sleep", new=AsyncMock()), \
-             patch("core.discord_storage.Discord.LOOP", asyncio.get_running_loop()):
+             patch("core.discord_storage.Discord.LOOP", asyncio.get_running_loop(), create=True):
             reference = await Discord._upload_to_channel(fake_channel, payload, "opaque.bin", Progress("x", "upload", len(payload)))
 
         self.assertEqual(reference, "456/123")
