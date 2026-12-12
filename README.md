@@ -2325,6 +2325,10 @@ Linux admission uses the more conservative of `/proc/meminfo` available memory a
 
 The default reservation budget is 512 MiB, with 256 MiB emergency headroom. These are configurable starting points for the 1 GiB deployment profile, not a promise that all third-party native allocations equal their estimates. Each operation reserves before its large allocation and releases only after the associated payload, worker, or native session is no longer live.
 
+These defaults reserve at most 512 MiB for estimated application operations and hold a separate 256 MiB emergency headroom floor. They are not a statement that total process RSS is capped at 512 MiB: the manager also checks actual process RSS and current system/cgroup availability, and native child processes may contribute to host/cgroup pressure without appearing in backend RSS. Keep PostgreSQL, cloudflared, the OS, filesystem cache, and other services outside the application reservation budget.
+
+For a 1 GiB VM, start with the defaults rather than raising the budget. The configured emergency headroom is validated to be at least 200 MiB; available-memory thresholds must be ordered CRITICAL below HIGH below ELEVATED, and process-RSS thresholds must be ordered ELEVATED below HIGH below CRITICAL. A more conservative deployment can set `STORELIMITLESS_MEMORY_BUDGET_MIB=450` and `STORELIMITLESS_MEMORY_EMERGENCY_MIB=256`; measure the throughput and wait queue before changing per-operation estimates or the 8-send Discord limit.
+
 Current operation reservations:
 
 | Operation | Estimate / policy | Lifetime and notes |
