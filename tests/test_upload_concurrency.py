@@ -254,6 +254,65 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(peak, 3)
         self.assertEqual(scheduler.active_count, 0)
 
+    async def test_payload_bytes_are_counted_only_after_admission_and_released(self):
+        scheduler = FairUploadScheduler(1)
+        release = asyncio.Event()
+        loaded = asyncio.Event()
+
+        async def submit(payload):
+            async def load():
+                loaded.set()
+                return bytearray(payload)
+
+            async def send(data):
+                await release.wait()
+                return len(data)
+
+            return await scheduler.submit("single", load, send)
+
+        first = asyncio.create_task(submit(1024))
+        await asyncio.wait_for(loaded.wait(), 2)
+        second = asyncio.create_task(submit(2048))
+        await asyncio.sleep(0)
+        self.assertEqual(scheduler.active_payload_bytes, 1024)
+        self.assertEqual(scheduler.pending_count, 1)
+        release.set()
+        self.assertEqual(await first, 1024)
+        self.assertEqual(await second, 2048)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+        self.assertEqual(scheduler.peak_payload_bytes, 2048)
+
+    async def test_payload_bytes_are_released_after_send_exception_and_cancellation(self):
+        scheduler = FairUploadScheduler(1)
+
+        async def failed():
+            async def load():
+                return bytearray(4096)
+            async def send(payload):
+                raise OSError("send failed")
+            return await scheduler.submit("failure", load, send)
+
+        with self.assertRaisesRegex(OSError, "send failed"):
+            await failed()
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+
+        entered = asyncio.Event()
+        async def cancelled():
+            async def load():
+                return bytearray(2048)
+            async def send(payload):
+                entered.set()
+                await asyncio.Event().wait()
+            return await scheduler.submit("cancel", load, send)
+
+        task = asyncio.create_task(cancelled())
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+
     async def test_waiting_jobs_do_not_load_or_retain_payloads(self):
         scheduler = FairUploadScheduler(48)
         release = asyncio.Event()
