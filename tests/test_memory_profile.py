@@ -1,0 +1,75 @@
+"""Tests for bounded, opt-in process memory diagnostics."""
+from __future__ import annotations
+
+import asyncio
+import tracemalloc
+import unittest
+from unittest.mock import patch
+
+from core.memory_profile import MemoryProfiler
+
+
+class MemoryProfilerTests(unittest.TestCase):
+    def tearDown(self):
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
+
+    def test_sampling_does_not_enable_tracemalloc(self):
+        profiler = MemoryProfiler()
+        profiler.snapshot()
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_snapshot_contains_process_and_subsystem_metrics(self):
+        profiler = MemoryProfiler()
+        sample = profiler.snapshot()
+        for key in (
+            "rss_bytes", "pss_bytes", "anonymous_bytes", "active_threads",
+            "active_asyncio_tasks", "metrics", "tracemalloc",
+        ):
+            self.assertIn(key, sample)
+        self.assertIn("file_tasks", sample["metrics"])
+        self.assertIn("cache_index_entries", sample["metrics"])
+        self.assertIn("discord_upload_active_payloads", sample["metrics"])
+
+    def test_history_is_bounded(self):
+        profiler = MemoryProfiler(history_limit=3)
+        for _ in range(10):
+            profiler.sample()
+        self.assertEqual(profiler.history_count, 3)
+        self.assertEqual(len(profiler.history()), 3)
+
+    def test_tracemalloc_is_explicit_and_comparison_is_by_location(self):
+        profiler = MemoryProfiler()
+        self.assertTrue(profiler.enable_tracemalloc(frames=5))
+        before = profiler.allocation_snapshot()
+        retained = [bytearray(1024) for _ in range(4)]
+        result = profiler.compare_tracemalloc(before, limit=10)
+        self.assertTrue(result)
+        self.assertTrue(all("location" in item and "size_diff_bytes" in item for item in result))
+        self.assertEqual(len(retained), 4)
+        self.assertGreater(profiler.snapshot(include_tracemalloc=True)["tracemalloc"]["current_bytes"], 0)
+
+    def test_native_estimate_is_not_reported_without_tracemalloc(self):
+        sample = MemoryProfiler().snapshot()
+        self.assertIsNone(sample["native_memory_bytes_estimate"])
+
+    def test_snapshot_survives_subsystem_errors(self):
+        profiler = MemoryProfiler()
+        with patch("core.memory_profile._application_counts", side_effect=RuntimeError("unavailable")):
+            sample = profiler.snapshot()
+        self.assertIn("rss_bytes", sample)
+        self.assertIn("metrics", sample)
+
+    def test_periodic_sampler_cancels_cleanly(self):
+        async def run():
+            profiler = MemoryProfiler(interval_seconds=5, history_limit=2)
+            await profiler.start()
+            await asyncio.sleep(0)
+            await profiler.stop()
+            self.assertIsNone(profiler._task)
+            self.assertLessEqual(profiler.history_count, 2)
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()
