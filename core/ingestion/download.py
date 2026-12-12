@@ -203,6 +203,8 @@ async def download_unprocessed_link(
     )
     temp_dir.mkdir(parents=True, exist_ok=True)
     download_task: Task[None] | None = None
+    download_memory_reservation = None
+    download_cancelled = False
     response: Response | None = initial_response
     task_id: str | None = None
     response_type: str | None = None
@@ -285,6 +287,11 @@ async def download_unprocessed_link(
                     raise RuntimeError("Google Drive download path was not initialized")
                 if verify_reserved_size:
                     await require_staging_size(total_size)
+                download_memory_reservation = await resource_manager.reserve(
+                    2 * 1024 * 1024,
+                    category="source_download_buffer",
+                    priority=45,
+                )
                 output.touch()
                 download_task = create_task(run_staging_thread(download_google_drive_file, link, output))
             else:
@@ -349,6 +356,11 @@ async def download_unprocessed_link(
                 output = temp_dir / file.name
                 output.touch()
                 download_response = cast("Response", response)
+                download_memory_reservation = await resource_manager.reserve(
+                    2 * 1024 * 1024,
+                    category="source_download_buffer",
+                    priority=45,
+                )
                 download_task = create_task(
                     run_staging_thread(stream_response, download_response, output, link, extra_headers=request_headers)
                 )
@@ -404,6 +416,7 @@ async def download_unprocessed_link(
         )
 
     except (CancelledError, GeneratorExit):
+        download_cancelled = True
         stop_staging()
         raise
     except Exception as error:
@@ -433,4 +446,10 @@ async def download_unprocessed_link(
                 except Exception:
                     pass
         finally:
-            rmtree(temp_dir, ignore_errors=True)
+            try:
+                if download_memory_reservation is not None:
+                    await shield(resource_manager.release(
+                        download_memory_reservation, cancelled=download_cancelled,
+                    ))
+            finally:
+                rmtree(temp_dir, ignore_errors=True)
