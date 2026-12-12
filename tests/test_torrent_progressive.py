@@ -243,6 +243,19 @@ class TorrentPieceEligibilityTests(unittest.TestCase):
 
 
 class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_piece_cache_retains_only_one_full_piece(self):
+        session = _Session()
+        data = bytes(range(64))
+        handle = _Handle(session, data, 4, ready=set(range(16)))
+        layout = TorrentPieceLayout(0, 64, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.file_pieces))
+        await reader.read_part(layout.parts[0])
+        self.assertLessEqual(len(reader._piece_cache), 1)
+        await reader.read_part(layout.parts[1])
+        self.assertLessEqual(len(reader._piece_cache), 1)
+
+
     async def test_chunk_waits_for_every_piece_before_reading(self):
         session = _Session()
         data = b"abcdefghijkl"
