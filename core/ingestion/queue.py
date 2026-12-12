@@ -712,6 +712,12 @@ class UploadManager:
         # The owning coroutine is cancelled directly; the lease still remains
         # reserved until its context drains writers and removes staging files.
         self._task_owners: dict[str, Task] = {}
+        # Cache stable serialized state by mutation version. Live queue rank and
+        # lease bytes are refreshed separately for every response.
+        self._task_versions: dict[str, int] = {}
+        self._task_serialized_cache: dict[str, tuple[int, dict[str, object]]] = {}
+        self._parent_versions: dict[str, int] = {}
+        self._parent_serialized_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._parent_refresh_probe: dict[str, float | int] | None = None
         # Context-local batch sets defer only aggregate recomputation; they do
         # not lock task mutation or serialize progress updates from other workers.
@@ -720,6 +726,30 @@ class UploadManager:
         )
         # Opt-in Phase-1 diagnostics. No logging, allocations, or timers on the
         # normal path while disabled. Tests/benchmarks may enable explicitly.
+
+    def _invalidate_task_snapshot(self, task_id: str) -> None:
+        self._task_versions[task_id] = self._task_versions.get(task_id, 0) + 1
+
+    def _invalidate_parent_snapshot(self, parent_id: str) -> None:
+        self._parent_versions[parent_id] = self._parent_versions.get(parent_id, 0) + 1
+
+    def _serialize_task(self, task: FileTask) -> dict[str, object]:
+        version = self._task_versions.get(task.task_id, 0)
+        cached = self._task_serialized_cache.get(task.task_id)
+        if cached is None or cached[0] != version:
+            value = task.to_dict()
+            self._task_serialized_cache[task.task_id] = (version, value)
+            return value
+        return cached[1]
+
+    def _serialize_parent(self, parent: ParentSourceJob) -> dict[str, object]:
+        version = self._parent_versions.get(parent.job_id, 0)
+        cached = self._parent_serialized_cache.get(parent.job_id)
+        if cached is None or cached[0] != version:
+            value = parent.to_dict()
+            self._parent_serialized_cache[parent.job_id] = (version, value)
+            return value
+        return cached[1]
 
     def enable_parent_refresh_probe(self) -> dict[str, float | int]:
         """Enable lightweight counters for a bounded audit/benchmark window."""
@@ -804,6 +834,7 @@ class UploadManager:
         if task.started_at is not None and parent.started_at is None:
             parent.started_at = task.started_at
         self._mark_parent_dirty(parent.job_id)
+        self._invalidate_parent_snapshot(parent.job_id)
 
     def _mark_parent_dirty(self, parent_id: str) -> None:
         if not parent_id:
@@ -870,6 +901,7 @@ class UploadManager:
         before = self._capture_parent_task_state(task)
         task.transition(status, error=error, error_type=error_type, message=message)
         self._apply_task_state_change(task, before)
+        self._invalidate_task_snapshot(task.task_id)
 
     def _seed_parent_task(self, parent: ParentSourceJob, task: FileTask) -> None:
         self._apply_parent_task_delta(parent, task)
@@ -887,6 +919,7 @@ class UploadManager:
             metadata=dict(metadata or {}),
         )
         self._parent_jobs[job_id] = parent
+        self._parent_versions[job_id] = 0
         return parent
 
     def held_file_task_id(self) -> str | None:
@@ -972,6 +1005,7 @@ class UploadManager:
             message="Registered", metadata=dict(source_metadata or {}),
         )
         self._file_tasks[identifier] = task
+        self._task_versions[identifier] = 0
         if parent is not None:
             parent.task_ids.append(identifier)
             self._seed_parent_task(parent, task)
@@ -1123,6 +1157,7 @@ class UploadManager:
         before = self._capture_parent_task_state(task)
         task.update_progress(transferred, total, message)
         self._apply_task_state_change(task, before)
+        self._invalidate_task_snapshot(task.task_id)
         if probe is not None:
             self._record_progress_update_duration(started)
         return task
@@ -1291,7 +1326,7 @@ class UploadManager:
 
     async def snapshot(self, *, username: str | None = None,
                        user_id: str | None = None) -> dict[str, object]:
-        """Return a point-in-time task/parent snapshot with freshly calculated ranks."""
+        """Return detached API records with live queue ranks and reservation values."""
         positions = await _queue_positions()
         active: list[dict[str, object]] = []
         waiting: list[dict[str, object]] = []
@@ -1300,10 +1335,19 @@ class UploadManager:
             if ((username is not None and task.username != username)
                     or (user_id is not None and task.user_id != user_id)):
                 continue
-            task.queue_position = positions.get(task.task_id, 0)
+            position = positions.get(task.task_id, 0)
             lease = _active_leases.get(task.task_id)
-            task.current_reserved_bytes = lease.budget if lease is not None else 0
-            value = task.to_dict()
+            reserved = lease.budget if lease is not None else 0
+            if task.queue_position != position:
+                task.queue_position = position
+                self._invalidate_task_snapshot(task.task_id)
+            if task.current_reserved_bytes != reserved:
+                task.current_reserved_bytes = reserved
+                self._invalidate_task_snapshot(task.task_id)
+            # Cached dictionaries are private to the manager. Each response gets
+            # a detached top-level record while nested metadata was copied once
+            # during serialization, preserving the public API's detached semantics.
+            value = dict(self._serialize_task(task))
             tasks.append(value)
             if lease is not None or task.status in {
                 FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
@@ -1312,11 +1356,14 @@ class UploadManager:
                 active.append(value)
             elif task.status not in TERMINAL_TASK_STATUSES:
                 waiting.append(value)
-        parents = [
-            parent.to_dict() for parent in self._parent_jobs.values()
-            if ((username is None or parent.username == username)
-                and (user_id is None or parent.user_id == user_id))
-        ]
+
+        parents: list[dict[str, object]] = []
+        for parent in self._parent_jobs.values():
+            if ((username is not None and parent.username != username)
+                    or (user_id is not None and parent.user_id != user_id)):
+                continue
+            parents.append(dict(self._serialize_parent(parent)))
+
         return {
             "active_tasks": active,
             "waiting_tasks": waiting,
