@@ -137,11 +137,12 @@ def upload_activity_key(job_id: str) -> str:
 
 
 async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> None:
-    """Record body activity without changing the lifetime of an active upload."""
+    """Record short-lived diagnostic activity without changing upload lifetime."""
 
     await MemoryManager.set_value(
         upload_activity_key(job_id),
         str(time() if timestamp is None else timestamp),
+        ttl_seconds=60 * 60,
     )
 
 

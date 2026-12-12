@@ -87,5 +87,35 @@ class CacheMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cache.CACHE_SIZE, 0)
 
 
+    async def test_restore_keeps_newest_entries_within_disk_limit_without_reading(self):
+        oldest = self.cache_dir / "old" / "part_00000001"
+        newest = self.cache_dir / "new" / "part_00000002"
+        oldest.parent.mkdir()
+        newest.parent.mkdir()
+        oldest.write_bytes(b"old!")
+        newest.write_bytes(b"new!")
+        import os
+        os.utime(oldest, (100, 100))
+        os.utime(newest, (200, 200))
+
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("cache restore read payload")):
+            await cache.restore_cache_index(self.cache_dir, 4)
+
+        self.assertEqual(list(cache.CACHE), [str(newest)])
+        self.assertEqual(cache.CACHE_SIZE, 4)
+        self.assertTrue(oldest.exists())
+        self.assertTrue(newest.exists())
+
+    async def test_clear_directory_counts_incrementally(self):
+        first = self.cache_dir / "a" / "part"
+        second = self.cache_dir / "b" / "part"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        first.write_bytes(b"123")
+        second.write_bytes(b"4567")
+        self.assertEqual(await cache.clear_cache_directory(self.cache_dir), (2, 7))
+        self.assertEqual(list(self.cache_dir.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

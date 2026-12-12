@@ -2328,6 +2328,12 @@ RSS/PSS includes Python and native allocations, mapped pages, and runtime memory
 
 The opt-in profiler reports live torrent-session reservations, full/ranged Discord attachment-buffer reservations, source-download-buffer reservations, and Python GC tracked-object counts from existing process-local counters. Reservation counts and byte totals are admission/lifecycle estimates where the underlying subsystem does not expose allocator-level accounting; they do not claim to measure libtorrent or child-process native allocations.
 
+### Process-local memory and cache bounds
+
+`core/cache.py` indexes disposable disk-backed Discord chunks with an LRU `OrderedDict`. The disk cache byte limit is not a RAM limit: startup restoration retains only the newest entries whose aggregate file sizes fit the configured disk limit, uses filesystem metadata only, and never reads cached payloads. Cache clearing counts files incrementally before removing the disposable cache directory.
+
+`backend/database/memory_state.py` stores volatile process coordination only. Its cleanup loop removes expired keys in bounded batches and never expires account metadata, upload job/session state, ownership indexes, or other records without an explicit TTL. Upload body-activity diagnostics expire after one hour; partial chunk progress keeps its existing one-hour TTL and terminal upload outcomes retain their existing 24-hour TTL. Keyed locks use explicit handle references for holders and waiters rather than inspecting asyncio private waiter internals. Cleanup shutdown remains cancellation-safe and singleton per process-memory instance. PostgreSQL remains authoritative for durable metadata.
+
 ### Centralized memory Resource Manager
 
 Clipboard JSON reads remain complete-document operations because the parser consumes one JSON object, but storage parts are fetched sequentially into one Resource-Manager-admitted accumulator rather than retained in a chunk list and joined.
