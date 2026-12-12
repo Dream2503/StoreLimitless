@@ -184,6 +184,46 @@ class MemoryProfilerTests(unittest.TestCase):
             for item in result
         ))
 
+    def test_memory_stress_comparison_requires_matching_workload(self):
+        from scripts.benchmarks.memory_stress import compare_reports
+
+        baseline = {
+            "environment": {"python":"3.12", "implementation":"CPython", "platform":"linux"},
+            "workload": {
+                "batches":3, "tasks_per_batch":100,
+                "scheduler_producers":24, "scheduler_parts_per_producer":3,
+                "scheduler_upload_limit":8, "python_tracing_enabled":False,
+            },
+            "final": {"rss_bytes":100, "pss_bytes":80, "anonymous_bytes":40},
+        }
+        candidate = {
+            **baseline,
+            "final": {"rss_bytes":120, "pss_bytes":92, "anonymous_bytes":50},
+        }
+        comparison = compare_reports(baseline, candidate)
+        self.assertTrue(comparison["comparable"])
+        self.assertEqual(comparison["measured_process_memory"]["rss_bytes"]["delta_bytes"], 20)
+        self.assertEqual(comparison["measured_process_memory"]["rss_bytes"]["delta_percent"], 20.0)
+        self.assertTrue(comparison["reservation_accounting_is_not_process_memory"])
+
+        candidate["workload"] = {**candidate["workload"], "tasks_per_batch":101}
+        comparison = compare_reports(baseline, candidate)
+        self.assertFalse(comparison["comparable"])
+        self.assertFalse(comparison["comparison_valid"])
+
+    def test_reservation_accounting_is_explicitly_not_rss_measurement(self):
+        from scripts.benchmarks.memory_stress import _reservation_accounting
+
+        report = _reservation_accounting({
+            "resource_manager": {
+                "reserved_bytes":4096,
+                "categories":{"upload_payload":4096},
+            },
+        })
+        self.assertEqual(report["reserved_estimated_bytes"], 4096)
+        self.assertIsNone(report["observed_bytes"])
+        self.assertIn("not a complete process/native allocation measurement", report["observed_bytes_note"])
+
     def test_native_memory_is_reported_as_unattributed_without_native_profiler(self):
         sample = MemoryProfiler().snapshot()
         self.assertEqual(sample["native_memory_attribution"], "not_available_from_python_tracing")

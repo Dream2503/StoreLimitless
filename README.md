@@ -440,7 +440,9 @@ CI runs a small smoke profile (1k and 10k children, two repeats) to verify the h
 Run a bounded synthetic soak on the target Linux VM (or another representative host):
 
 ```bash
-python -m scripts.benchmarks.memory_stress --batches 25 --tasks-per-batch 250 --sample-interval 1 --output data/memory-stress.json
+python -m scripts.benchmarks.memory_stress --batches 25 --tasks-per-batch 250 --sample-interval 1 --trace-python --output data/memory-before.json
+# After one isolated, documented change, repeat the exact workload on the same host:
+python -m scripts.benchmarks.memory_stress --batches 25 --tasks-per-batch 250 --sample-interval 1 --trace-python --compare-to data/memory-before.json --output data/memory-after.json
 ```
 
 The JSON report records the workload parameters, process RSS/PSS/anonymous memory, optional Python traced allocations, available system memory, OS/Python thread counts, asyncio task counts, retained/terminal file-task counts, cache index size, Discord shared-scheduler active/pending slots and payload bytes, Resource Manager reservation totals/categories, Upload Manager queue capacity, and phase timings. When a live event loop exists it also samples API-loop task counts; this synthetic harness does not contact Discord, PostgreSQL, public torrent peers, YouTube or remote HTTP sources. Its throughput/latency values are local scheduler and in-memory operation timings, not network transfer measurements.
@@ -448,6 +450,14 @@ The JSON report records the workload parameters, process RSS/PSS/anonymous memor
 The harness repeatedly registers, transitions, snapshots and completes bounded batches of file tasks, then checks task/worker/reservation counters return to baseline. It reports RSS growth and traced-allocation deltas rather than asserting a fixed MB ceiling; allocator arenas and native libraries may retain memory after Python objects are released. `tracemalloc` is opt-in and cannot attribute libtorrent/other native allocations. Native memory must be assessed from process RSS/PSS and, where available, OS/cgroup metrics.
 
 Run the live scenarios against a disposable account and isolated test sources before treating a target VM as validated. Real Discord upload/download, YouTube playlist imports, HTTP directory traversal, simultaneous media+torrent workloads, cancellation under network failure, range streaming, account isolation and long-running native memory pressure need real service endpoints/credentials and a monitored host. CI runs only deterministic scheduler/soak smoke profiles plus the existing backend/frontend/native regressions. The desirable 450–550 MB working range is observational only; there is no declared 512 MB hard ceiling.
+
+
+The harness drops each batch's task-ID list with the manager so the benchmark does not retain all synthetic IDs during a long run. Resource Manager reservation bytes are labelled **estimated admission accounting**, not measured memory. RSS, PSS and anonymous resident memory are measured process metrics; tracemalloc covers Python allocations only. Native child allocations remain unattributed unless measured separately with OS/process tooling.
+
+`--compare-to` emits a before/after comparison only when the Python version/implementation, platform, task counts, scheduler producers/parts/limit and tracing mode match. The comparison is diagnostic and non-gating. Repeat runs on the same target host under comparable idle/service load are needed to distinguish an optimization effect from allocator and host noise.
+
+Before accepting a significant optimization, record the target workload/host/runtime and baseline; measured bottleneck; smallest proposed change; regression tests; comparable before/after memory plus latency/throughput; and explicit trade-offs and evidence limitations. A reservation counter is never proof that RSS is within budget.
+
 
 ### Central file-task model and queue snapshots
 

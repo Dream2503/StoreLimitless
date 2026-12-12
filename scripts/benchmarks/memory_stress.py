@@ -26,7 +26,6 @@ from typing import Any
 from core.memory_profile import MemoryProfiler
 from core.ingestion.queue import UploadManager
 from core.ingestion.task_models import FileTaskStatus
-from core.resources.manager import MemoryResourceManager, ResourceManagerConfig, MIB
 from core.transfers.upload_scheduler import FairUploadScheduler
 
 
@@ -90,6 +89,70 @@ def _minimal_resource_manager() -> MemoryResourceManager:
             "system_total_bytes": 8 * 1024 * MIB,
         },
     )
+
+
+def _reservation_accounting(sample: dict[str, Any]) -> dict[str, Any]:
+    """Keep estimated admission counters separate from process measurements."""
+    manager = sample.get("resource_manager") or {}
+    return {
+        "reserved_estimated_bytes": manager.get("reserved_bytes"),
+        "estimated_reserved_categories": manager.get("categories"),
+        "observed_bytes": None,
+        "observed_bytes_note": (
+            "Reservation observed_bytes are internal per-operation observations, "
+            "not a complete process/native allocation measurement. Process RSS/PSS/"
+            "anonymous memory are measured separately."
+        ),
+    }
+
+
+def _comparison_config(report: dict[str, Any]) -> dict[str, Any]:
+    workload = report.get("workload") or {}
+    environment = report.get("environment") or {}
+    return {
+        "python": environment.get("python"),
+        "implementation": environment.get("implementation"),
+        "platform": environment.get("platform"),
+        "batches": workload.get("batches"),
+        "tasks_per_batch": workload.get("tasks_per_batch"),
+        "scheduler_producers": workload.get("scheduler_producers"),
+        "scheduler_parts_per_producer": workload.get("scheduler_parts_per_producer"),
+        "scheduler_upload_limit": workload.get("scheduler_upload_limit"),
+        "python_tracing_enabled": workload.get("python_tracing_enabled"),
+    }
+
+
+def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Compare reports only when runtime and workload settings match."""
+    baseline_config = _comparison_config(baseline)
+    candidate_config = _comparison_config(candidate)
+    comparable = baseline_config == candidate_config
+    measured: dict[str, dict[str, int | float | None]] = {}
+    for metric in ("rss_bytes", "pss_bytes", "anonymous_bytes"):
+        before = (baseline.get("final") or {}).get(metric)
+        after = (candidate.get("final") or {}).get(metric)
+        delta = after - before if isinstance(before, (int, float)) and isinstance(after, (int, float)) else None
+        measured[metric] = {
+            "baseline_bytes": before if isinstance(before, (int, float)) else None,
+            "candidate_bytes": after if isinstance(after, (int, float)) else None,
+            "delta_bytes": delta,
+            "delta_percent": round(delta / before * 100, 3)
+                if delta is not None and before else None,
+        }
+    return {
+        "comparable": comparable,
+        "comparison_valid": comparable,
+        "configuration_matches": comparable,
+        "baseline_configuration": baseline_config,
+        "candidate_configuration": candidate_config,
+        "measured_process_memory": measured,
+        "reservation_accounting_is_not_process_memory": True,
+        "interpretation": (
+            "Same-workload diagnostic comparison only. Repeat on the same target host "
+            "under equivalent idle/service conditions; this does not isolate causality "
+            "or prove a memory ceiling."
+        ),
+    }
 
 
 async def _scheduler_probe(limit: int, producers: int, parts: int) -> dict[str, int]:
@@ -170,7 +233,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     per_batch: list[dict[str, Any]] = []
     operation_latencies: list[float] = []
     batch_latencies: list[float] = []
-    task_ids: set[str] = set()
     try:
         for batch_index in range(args.batches):
             manager = UploadManager()
@@ -183,7 +245,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             batch_ids: list[str] = []
             for task_index in range(args.tasks_per_batch):
                 task_id = f"memory-stress-{batch_index}-{task_index}"
-                task_ids.add(task_id)
                 batch_ids.append(task_id)
                 await manager.register_file_task(
                     task_id=task_id,
@@ -270,6 +331,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             },
             "baseline": baseline,
             "final": final,
+            "reservation_accounting": {
+                "baseline": _reservation_accounting(baseline),
+                "final": _reservation_accounting(final),
+            },
             "deltas": {
                 "rss_bytes": (
                     final["rss_bytes"] - baseline["rss_bytes"]
@@ -342,12 +407,22 @@ def main() -> None:
                         help="Enable tracemalloc for this run. Adds overhead and only traces Python allocations.")
     parser.add_argument("--output", type=Path,
                         help="Optional JSON output path. Parent directory must already exist.")
+    parser.add_argument("--compare-to", type=Path,
+                        help="Optional prior JSON report; adds a same-configuration diagnostic comparison.")
     args = parser.parse_args()
     if args.batches < 1 or args.tasks_per_batch < 1:
         parser.error("--batches and --tasks-per-batch must be positive")
     if args.scheduler_producers < 8 or args.scheduler_parts < 1:
         parser.error("--scheduler-producers must be at least 8 and --scheduler-parts positive")
     report = asyncio.run(run(args))
+    if args.compare_to:
+        try:
+            previous = json.loads(args.compare_to.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            parser.error(f"Could not read --compare-to report: {error}")
+        if not isinstance(previous, dict):
+            parser.error("--compare-to must contain a JSON object report")
+        report["comparison"] = compare_reports(previous, report)
     rendered = json.dumps(report, indent=2)
     if args.output:
         args.output.write_text(rendered + "\n", encoding="utf-8")

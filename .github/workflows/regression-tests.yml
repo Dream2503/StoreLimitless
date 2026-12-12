@@ -24,7 +24,7 @@ jobs:
         run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
-      - name: Run memory profiler regression tests
+      - name: Run memory profiler and benchmark evidence-contract tests
         run: python -m unittest -v tests.test_memory_profile
       - name: Run Resource Manager configuration tests
         run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_emergency_headroom_below_low_memory_floor tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_misordered_pressure_thresholds
