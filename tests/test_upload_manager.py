@@ -361,7 +361,12 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         first = await queue.upload_manager.snapshot(username="alice")
         self.assertEqual(first["tasks"][0]["queue_position"], 1)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.FAILED, error="retry")
+        # A queued admission ticket must drain before retry is allowed.
+        with self.assertRaises(RuntimeError):
+            await queue.upload_manager.retry_file_task(
+                task.task_id, estimated_size=64 * queue._MIB,
+            )
+        await queue.upload_manager.cancel_file_task(task.task_id)
         await queue.upload_manager.retry_file_task(
             task.task_id, estimated_size=64 * queue._MIB,
         )
@@ -882,6 +887,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             root=root, shared_unknown=True, unknown_size=True,
         )
         async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             lease = queue._active_leases[task.task_id]
             lease.budget = queue._MIB
