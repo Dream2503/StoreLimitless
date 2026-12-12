@@ -449,7 +449,37 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         await uploader.close()
 
     async def test_native_piece_read_failure_retries_same_original_part(self):
-        storage = _Storage()
+        from core.transfers.upload_scheduler import FairUploadScheduler
+
+        class ScheduledStorage(_Storage):
+            NAME = "scheduled-test-storage"
+            MAX_PARALLEL_UPLOADS = 8
+
+            def __init__(self):
+                super().__init__()
+                self.scheduler = FairUploadScheduler(limit=8)
+
+            async def upload_part(self, payload_factory, filename, progress, *, producer=None):
+                async def send(payload):
+                    part_number = int(filename.rsplit(".part", 1)[1])
+                    index = part_number - 1
+                    self.payloads[index] = payload
+                    self.attempts[index] = self.attempts.get(index, 0) + 1
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                    try:
+                        await asyncio.sleep(0)
+                        return f"channel/message-{part_number}"
+                    finally:
+                        self.active -= 1
+
+                return await self.scheduler.submit(
+                    producer if producer is not None else progress,
+                    payload_factory,
+                    send,
+                )
+
+        storage = ScheduledStorage()
         uploader, handle, _ = self.make_uploader(
             size=8, chunk=4, ready={0, 1}, storage=storage,
         )
@@ -472,6 +502,8 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(uploader.ordered_references(), [
             "channel/message-1", "channel/message-2",
         ])
+        self.assertEqual(storage.scheduler.active_count, 0)
+        self.assertEqual(storage.scheduler.pending_count, 0)
         await uploader.close()
 
     async def test_transient_failure_does_not_change_reference_part_order(self):
