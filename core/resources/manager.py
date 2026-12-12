@@ -324,23 +324,44 @@ class MemoryResourceManager:
     async def grow(self, reservation: MemoryReservation, amount: int) -> None:
         if amount <= 0:
             raise ValueError("Reservation growth must be positive")
+        waiter_id = f"{reservation.operation_id}:grow:{uuid.uuid4().hex}"
+        waiter = MemoryReservation(
+            operation_id=waiter_id, category=reservation.category,
+            estimated_bytes=amount, priority=reservation.priority,
+        )
         async with self._condition:
             self._assert_active(reservation)
-            old = reservation.reserved_bytes
-            target = old + amount
+            target = reservation.reserved_bytes + amount
             if target > self.config.budget_bytes:
                 raise MemoryPressureError("Grown memory reservation exceeds the configured budget")
-            while not self._closed and not self._can_admit(amount):
-                try:
-                    await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
-                except asyncio.TimeoutError:
-                    self._sampled_at = 0.0
-            if self._closed:
-                raise MemoryPressureError("Resource Manager is shutting down")
-            self._reserved_bytes += amount
-            reservation.estimated_bytes += amount
-            reservation.reserved_bytes = target
-            self._condition.notify_all()
+            if sum(len(items) for items in self._waiters.values()) >= self.config.max_waiters:
+                raise MemoryPressureError("Resource Manager wait queue is full")
+            self._reservations[waiter_id] = waiter
+            self._waiters.setdefault(waiter.priority, []).append(waiter)
+            try:
+                while True:
+                    self._assert_active(reservation)
+                    if self._closed:
+                        raise MemoryPressureError("Resource Manager is shutting down")
+                    if self._next_waiter() is waiter and self._can_admit(amount):
+                        self._remove_waiter(waiter)
+                        self._reservations.pop(waiter_id, None)
+                        self._reserved_bytes += amount
+                        reservation.estimated_bytes += amount
+                        reservation.reserved_bytes = target
+                        self._condition.notify_all()
+                        return
+                    try:
+                        await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
+                    except asyncio.TimeoutError:
+                        self._sampled_at = 0.0
+            except BaseException:
+                waiter.cancelled = True
+                waiter.state = ReservationState.CANCELLED
+                self._remove_waiter(waiter)
+                self._reservations.pop(waiter_id, None)
+                self._condition.notify_all()
+                raise
 
     async def observe(self, reservation: MemoryReservation, amount: int) -> None:
         if amount < 0:
