@@ -88,6 +88,43 @@ class TorrentPerformanceSettingsTests(unittest.TestCase):
         self.assertEqual(settings["connections_limit"], 320)
         self.assertEqual(settings["max_out_request_queue"], 1024)
 
+    def test_parallel_session_caps_only_exposed_alert_queue_setting(self):
+        from unittest.mock import patch
+
+        class FakeSession:
+            def __init__(self):
+                self.values = {
+                    "alert_mask": 0,
+                    "alert_queue_size": 4096,
+                    "max_queued_disk_bytes": 1024,
+                }
+
+            def get_settings(self):
+                return dict(self.values)
+
+            def apply_settings(self, values):
+                self.values.update(values)
+
+        class FakeEngine:
+            alert = type("Alert", (), {
+                "category_t": type("Category", (), {"performance_warning": 16}),
+            })()
+
+            def __init__(self):
+                self.created = FakeSession()
+
+            def session(self, settings):
+                self.initial_settings = settings
+                return self.created
+
+        engine = FakeEngine()
+        with patch.dict(os.environ, {"STORELIMITLESS_TORRENT_ALERT_QUEUE_SIZE": "512"}):
+            session = create_torrent_session(engine, profile="parallel_file")
+        self.assertEqual(session.get_settings()["alert_queue_size"], 512)
+        self.assertEqual(session.get_settings()["max_queued_disk_bytes"], 1024)
+        self.assertTrue(session.get_settings()["alert_mask"] & 16)
+        self.assertEqual(engine.initial_settings["max_out_request_queue"], 32)
+
 
 
 
