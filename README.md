@@ -2190,6 +2190,19 @@ This project should be treated as a self-hosted application that requires securi
 
 ## Developer guide
 
+### Automated test runner
+
+Run the complete automated test suite from the repository root:
+
+```bash
+./test.sh
+```
+
+The script runs Python's `unittest` discovery across `tests/`, then discovers and runs every Node.js `*.test.mjs` and `*.spec.mjs` file under `tests/` with Node's built-in test runner. It stops immediately when a suite fails and returns a non-zero exit code. Python 3 and Node.js must be installed; an existing virtual environment is not activated automatically. To use a specific interpreter, set `PYTHON=/path/to/python NODE=/path/to/node ./test.sh`.
+
+The frontend currently declares lint and build scripts, not an `npm test` script. Run those separately from `frontend/` when needed.
+
+
 ### Video dimension metadata
 
 New video uploads store the encoded video dimensions and duration in the existing `public.files.description` field. The video skeleton and player use those dimensions to match the source aspect ratio before the first frame is rendered.
