@@ -81,7 +81,8 @@ def _upload_metrics() -> dict[str, int | None]:
             "discord_upload_limit": int(Discord.MAX_PARALLEL_UPLOADS),
             "discord_upload_active_payloads": int(scheduler.active_count) if scheduler else 0,
             "discord_upload_pending_parts": int(scheduler.pending_count) if scheduler else 0,
-            "discord_upload_active_payload_bytes": None,
+            "discord_upload_active_payload_bytes": int(scheduler.active_payload_bytes) if scheduler else 0,
+            "discord_upload_peak_payload_bytes": int(scheduler.peak_payload_bytes) if scheduler else 0,
         }
     except Exception:
         return {
@@ -89,6 +90,7 @@ def _upload_metrics() -> dict[str, int | None]:
             "discord_upload_active_payloads": None,
             "discord_upload_pending_parts": None,
             "discord_upload_active_payload_bytes": None,
+            "discord_upload_peak_payload_bytes": None,
         }
 
 
@@ -101,6 +103,7 @@ def _application_counts() -> dict[str, int | None]:
         "cache_index_bytes": None,
         "torrent_sessions": None,
         "download_active_buffers": None,
+        "download_buffer_bytes": None,
     }
     try:
         from core.ingestion.queue import upload_manager
@@ -191,10 +194,7 @@ class MemoryProfiler:
             "python_gc_tracked_objects": len(gc.get_objects()),
             "active_threads": threading.active_count(),
             "active_asyncio_tasks": task_count,
-            "native_memory_bytes_estimate": (
-                max(0, rss - tracemalloc.get_traced_memory()[0])
-                if rss is not None and tracemalloc.is_tracing() else None
-            ),
+            "native_memory_attribution": "not_available_from_python_tracing",
             "metrics": counts,
             "tracemalloc": _tracemalloc_summary() if include_tracemalloc else None,
         }
