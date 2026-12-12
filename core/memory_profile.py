@@ -21,6 +21,11 @@ from typing import Any
 _DEFAULT_HISTORY = 120
 _MAX_HISTORY = 600
 _MAX_SNAPSHOT_FRAMES = 25
+_TRACEMALLOC_EXCLUSIONS = (
+    tracemalloc.Filter(False, "*/core/memory_profile.py", all_frames=True),
+    tracemalloc.Filter(False, "*/scripts/benchmarks/memory_profile.py", all_frames=True),
+    tracemalloc.Filter(False, "*/tracemalloc.py", all_frames=True),
+)
 
 
 def _read_proc_status() -> dict[str, int]:
@@ -138,7 +143,8 @@ def _tracemalloc_summary(limit: int = _MAX_SNAPSHOT_FRAMES) -> dict[str, Any] | 
         return None
     try:
         current, peak = tracemalloc.get_traced_memory()
-        top = tracemalloc.take_snapshot().statistics("lineno")[:max(1, min(limit, 100))]
+        snapshot = tracemalloc.take_snapshot().filter_traces(_TRACEMALLOC_EXCLUSIONS)
+        top = snapshot.statistics("lineno")[:max(1, min(limit, 100))]
         return {
             "current_bytes": current,
             "peak_bytes": peak,
@@ -276,8 +282,9 @@ class MemoryProfiler:
         """Compare a caller-owned snapshot to current allocations by source line."""
         if not tracemalloc.is_tracing():
             raise RuntimeError("tracemalloc must be enabled before taking allocation snapshots")
-        after = tracemalloc.take_snapshot()
-        differences = after.compare_to(before, "lineno")
+        after = tracemalloc.take_snapshot().filter_traces(_TRACEMALLOC_EXCLUSIONS)
+        baseline = before.filter_traces(_TRACEMALLOC_EXCLUSIONS)
+        differences = after.compare_to(baseline, "lineno")
         return [
             {
                 "location": str(stat.traceback[0]),
