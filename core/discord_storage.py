@@ -487,7 +487,8 @@ class Discord(Storage, metaclass=ConfigMeta):
         async with resource_manager.reservation(
             512 * 1024,
             category="discord_attachment_stream",
-            priority=55,
+            priority=90,
+            continuation=True,
         ):
             async for chunk in Discord._stream_download_impl(
                 message_reference, expected_size, range_start, range_end,
