@@ -26,7 +26,14 @@ _env_patch = patch.dict(sys.modules, {
 })
 _env_patch.start()
 from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
-from core.runtime import media_process
+from importlib.util import module_from_spec, spec_from_file_location
+_media_spec = spec_from_file_location(
+    "_storelimitless_media_process_tests",
+    Path(__file__).resolve().parents[1] / "core" / "runtime" / "media_process.py",
+)
+media_process = module_from_spec(_media_spec)
+_media_spec.loader.exec_module(media_process)
+
 
 MIB = 1024 * 1024
 

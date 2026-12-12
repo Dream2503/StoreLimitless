@@ -7,7 +7,15 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from core.runtime import media_process
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+_media_spec = spec_from_file_location(
+    "_storelimitless_media_process_suite",
+    Path(__file__).resolve().parents[1] / "core" / "runtime" / "media_process.py",
+)
+media_process = module_from_spec(_media_spec)
+_media_spec.loader.exec_module(media_process)
 
 
 class MediaProcessSupervisorTests(unittest.IsolatedAsyncioTestCase):
