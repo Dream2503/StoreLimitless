@@ -150,6 +150,33 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         urgent = await self.manager.reserve(1024, category="urgent", priority=90, timeout=0.1)
         await self.manager.release(urgent)
 
+    async def test_critical_pressure_allows_only_safe_continuations(self):
+        self.config.minimum_available_bytes = 4 * 1024**2
+        self.config.continuation_min_available_bytes = 4 * 1024**2
+        self.environment["effective_available_bytes"] = 8 * 1024**2
+        self.manager._sampled_at = 0
+        self.assertEqual(self.manager.pressure, MemoryPressure.CRITICAL)
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(1024, category="new-work", timeout=0.01)
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(1024, category="low-priority-continuation", priority=90, continuation=False, timeout=0.01)
+        active = await self.manager.reserve(
+            1024, category="active-send", priority=90, continuation=True, timeout=0.1,
+        )
+        self.assertTrue(active.continuation)
+        await self.manager.release(active)
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
+    async def test_continuation_still_preserves_emergency_floor(self):
+        self.config.minimum_available_bytes = 4 * 1024**2
+        self.config.continuation_min_available_bytes = 4 * 1024**2
+        self.environment["effective_available_bytes"] = 4 * 1024**2 + 512
+        self.manager._sampled_at = 0
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(
+                1024, category="continuation-floor", priority=90, continuation=True, timeout=0.01,
+            )
+        self.assertEqual(self.manager.reserved_bytes, 0)
     async def test_unavailable_system_and_process_metrics_fail_closed(self):
         manager = MemoryResourceManager(self.config, memory_reader=lambda: {
             "system_available_bytes": None, "cgroup_available_bytes": None,
