@@ -128,11 +128,11 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 object(), "video.mp4", "video/mp4"
             )
         self.assertEqual(result, (12.5, 1920, 1080, "mocked ffprobe"))
-        # The public wrapper hands off to the implementation, whose FFprobe
-        # launch is admitted by the shared supervisor. This mock replaces that
-        # inner implementation, so it asserts only that the wrapper delegates.
+        # The mocked inner implementation bypasses process admission. The
+        # dedicated media_operation tests cover the reservation boundary.
         self.assertEqual(manager.reserved_bytes, 0)
-        self.assertEqual(observed, {})
+        self.assertEqual(observed["media_active"], 0)
+        self.assertEqual(observed["reservation_bytes"], 0)
 
     async def test_local_metadata_parser_reserves_ram_before_worker_thread(self):
         manager = make_manager()
