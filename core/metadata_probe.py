@@ -9,7 +9,7 @@ import re
 import shutil
 import uuid
 
-from core.resources.manager import resource_manager
+from core.runtime.media_process import media_operation, run_ffprobe_json, terminate_process
 from pathlib import Path
 
 
@@ -220,17 +220,25 @@ async def _probe_remote_metadata_impl(reader, name, mime, timeout=90):
         port = runner.addresses[0][1]
         env = {k:v for k,v in os.environ.items() if k.lower() not in {"http_proxy","https_proxy","all_proxy"}}
         env["NO_PROXY"] = "127.0.0.1"
-        process = await asyncio.create_subprocess_exec(
-            executable, "-v", "error", "-protocol_whitelist", "http,tcp",
-            "-f", demuxer, "-probesize", "2097152", "-analyzeduration", "3000000",
-            "-show_entries", "format=duration:stream=duration,codec_type,width,height:stream_tags=DURATION", "-of", "json",
-            f"http://127.0.0.1:{port}/{token}",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
-        if process.returncode != 0:
-            return None, None, None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
-        data = json.loads(stdout)
+        async with media_operation(
+            category="ffprobe_remote_metadata",
+            reservation_bytes=64 * 1024 * 1024,
+            priority=35,
+            timeout=timeout,
+        ):
+            result = await run_ffprobe_json(
+                executable, "-v", "error", "-protocol_whitelist", "http,tcp",
+                "-f", demuxer, "-probesize", "2097152", "-analyzeduration", "3000000",
+                "-show_entries", "format=duration:stream=duration,codec_type,width,height:stream_tags=DURATION", "-of", "json",
+                f"http://127.0.0.1:{port}/{token}",
+                timeout=timeout,
+                env=env,
+            )
+        if result.returncode != 0:
+            return None, None, None, "FFprobe: " + safe_probe_error(result.stderr) + (f" ({failed})" if failed else "")
+        if result.stdout_truncated:
+            return None, None, None, "FFprobe metadata exceeded its output limit"
+        data = json.loads(result.stdout)
         duration = parse_duration(data)
         width, height = parse_video_dimensions(data)
         reason = "FFprobe" if width and height else ("FFprobe found no video dimensions")
@@ -241,22 +249,13 @@ async def _probe_remote_metadata_impl(reader, name, mime, timeout=90):
         return None, None, None, "FFprobe: " + type(exc).__name__
     finally:
         if process is not None and process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            await process.communicate()
+            await terminate_process(process)
         await runner.cleanup()
 
 
 async def probe_remote_metadata(reader, name, mime, timeout=90):
-    """Run FFprobe under an explicit process/native-memory reservation."""
-    async with resource_manager.reservation(
-        64 * 1024 * 1024,
-        category="ffprobe_remote_metadata",
-        priority=35,
-    ):
-        return await _probe_remote_metadata_impl(reader, name, mime, timeout)
+    """Run FFprobe through the globally admitted media-process supervisor."""
+    return await _probe_remote_metadata_impl(reader, name, mime, timeout)
 
 async def probe_remote_duration(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""

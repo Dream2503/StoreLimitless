@@ -12,10 +12,10 @@ import math
 import os
 import shutil
 import struct
-import subprocess
 import zipfile
 
 from core.resources.manager import resource_manager
+from core.runtime.media_process import media_operation, run_ffprobe_json, run_blocking_drained
 from weakref import WeakKeyDictionary
 from collections import OrderedDict
 from pathlib import Path
@@ -446,24 +446,32 @@ def describe(stream, name, mime, size):
     return None
 
 
-def probe_local_video_metadata(path, fallback_duration=None):
-    """Read video dimensions and duration using FFprobe without copying the file."""
+async def probe_local_video_metadata(path, fallback_duration=None):
+    """Read local video metadata through bounded FFprobe without copying the file."""
     from core.metadata_probe import ffprobe_executable, parse_duration, parse_video_dimensions
     executable = ffprobe_executable()
     if executable is None:
         return None
     try:
-        output = subprocess.run(
-            [executable, "-v", "error", "-show_entries",
-             "format=duration:stream=codec_type,width,height,disposition", "-of", "json", str(path.resolve())],
-            capture_output=True, text=True, timeout=20, check=True,
-        )
+        async with media_operation(
+            category="ffprobe_local_metadata",
+            reservation_bytes=32 * 1024 * 1024,
+            priority=35,
+            timeout=20,
+        ):
+            output = await run_ffprobe_json(
+                executable, "-v", "error", "-show_entries",
+                "format=duration:stream=codec_type,width,height,disposition", "-of", "json",
+                str(path.resolve()), timeout=20,
+            )
+        if output.returncode != 0 or output.stdout_truncated:
+            return None
         data = json.loads(output.stdout)
         width, height = parse_video_dimensions(data)
         if width and height:
             return video_description(width, height, duration_label(parse_duration(data)) or fallback_duration)
     except Exception:
-        pass
+        return None
     return None
 
 
@@ -479,22 +487,8 @@ async def describe_local(path, name, mime, size):
                 result = describe(stream,name,mime,size)
         except Exception:
             pass
-        if is_video_media(name, mime):
-            video = probe_local_video_metadata(path, result)
-            if video is not None:
-                return video
         if result is not None:
             return result
-        if kind(name,mime) == "media" and shutil.which("ffprobe"):
-            try:
-                output = subprocess.run(
-                    ["ffprobe","-v","error","-protocol_whitelist","file,pipe","-show_entries","format=duration",
-                     "-of","default=noprint_wrappers=1:nokey=1",str(path.resolve())],
-                    capture_output=True,text=True,timeout=12,check=True,
-                )
-                return duration_label(float(output.stdout.strip()))
-            except Exception:
-                pass
         return None
     async with inspection_slots(_LOCAL_SLOTS, 4):
         async with resource_manager.reservation(
@@ -502,7 +496,12 @@ async def describe_local(path, name, mime, size):
             category="local_metadata_parse",
             priority=35,
         ):
-            return await asyncio.to_thread(run)
+            result = await run_blocking_drained(run)
+        if is_video_media(name, mime):
+            video = await probe_local_video_metadata(path, result)
+            if video is not None:
+                return video
+        return result
 
 
 class RemoteMetadataReader(io.RawIOBase):

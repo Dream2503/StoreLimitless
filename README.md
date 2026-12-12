@@ -1398,6 +1398,22 @@ Finite synchronous filesystem, PostgreSQL and metadata operations can use the sh
 
 Long-lived synchronous HTTP response iterator reads deliberately remain on asyncio's default executor: a blocked remote read must not occupy every slot needed by short disk/database operations. Discord retains its dedicated event-loop thread, libtorrent retains its configured native disk/AIO threads, and FFmpeg remains a managed subprocess. This is an executor lifecycle and observability boundary, not a blanket reduction of transfer or native concurrency. Use the opt-in memory profiler and target-host workload benchmarks before changing worker counts.
 
+
+### Media processing and subprocess memory bounds
+
+Media work uses one process-wide `core.runtime.media_process.media_operation()` admission context. The default simultaneous media-operation limit is **2**, configurable from 1 to 4 with `STORELIMITLESS_MEDIA_CONCURRENCY`. The same limit is shared by YouTube downloads and merges (desktop yt-dlp/FFmpeg and Android's yt-dlp/native mux fallback), YouTube size probes, playlist preview inspection, and local/remote FFprobe metadata. The existing two-worker YouTube playlist member limit remains unchanged; members wait for the shared media slot without changing selection or ordering.
+
+Media operations acquire the Upload Manager staging-disk lease first, then their Resource Manager RAM reservation and media slot. Existing estimates remain operation-specific: YouTube processing 128 MiB, YouTube size metadata 48 MiB, playlist preview 64 MiB, and FFprobe/local metadata 32–64 MiB. These are conservative admission estimates, not native allocator measurements. Actual system/cgroup pressure remains part of the Resource Manager decision.
+
+`core/runtime/media_process.py` supervises direct media child processes. It continuously drains stdout/stderr to prevent pipe deadlocks, keeps stderr as a bounded 64 KiB tail, and retains stdout only when requested. FFprobe JSON is capped at a 1 MiB prefix. Child processes start in an isolated session/process group; timeout and cancellation terminate the process group, escalate after a short grace period, and reap the child. New media subprocesses must not use `capture_output=True` or accumulate unbounded logs.
+
+Cancelling `asyncio.to_thread()` does not stop its worker thread. Synchronous yt-dlp and metadata paths therefore use `run_blocking_drained()`: the caller keeps its media slot and RAM reservation until the worker actually exits. Media intermediates remain file-backed. Desktop yt-dlp format selection and FFmpeg merge output, Android progressive MP4 selection and native AVC/AAC sample muxing remain unchanged; there is no re-encoding or media-quality reduction.
+
+The supervisor bounds retained subprocess output but does not claim exact native-memory attribution for yt-dlp, FFmpeg, or Android platform media APIs. Validate RSS/PSS and throughput on the target 1 GiB VM with single imports, playlists, simultaneous transfers, cancellation, and post-cleanup idle samples before raising the media concurrency limit.
+
+Configuration: `STORELIMITLESS_MEDIA_CONCURRENCY` (default `2`, range `1–4`). Keep the default on 1 GiB deployments unless target-host measurements support a higher value.
+
+
 ## Development setup
 
 ### Prerequisites

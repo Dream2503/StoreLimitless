@@ -301,6 +301,7 @@ class MemoryProfiler:
             source = [item for item in reservations if item.category == "source_download_buffer"]
             media = [item for item in reservations if item.category in {
                 "youtube_media_processing", "youtube_playlist_metadata", "youtube_size_metadata",
+            "ffprobe_remote_metadata", "ffprobe_local_metadata",
             }]
             return {
                 **env,

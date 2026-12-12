@@ -39,7 +39,7 @@ from core.ingestion.queue import (
     drain_task, require_staging_size, guard_reserved_space, _active_leases,
 )
 from core.ingestion.task_models import FileTaskStatus, TERMINAL_TASK_STATUSES
-from core.resources.manager import resource_manager
+from core.runtime.media_process import media_operation, run_blocking_drained
 
 
 async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False, queue_slot_held: bool = False, staging_directory: Path | None = None) -> AsyncGenerator[Progress]:
@@ -129,9 +129,9 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         # The Upload Manager disk lease is already held by this task. Acquire
         # process RAM second, immediately before yt-dlp/FFmpeg allocates native
         # and Python media-processing buffers. Release it before Discord upload.
-        async with resource_manager.reservation(
-            128 * 1024 * 1024,
+        async with media_operation(
             category="youtube_media_processing",
+            reservation_bytes=128 * 1024 * 1024,
             priority=50,
         ):
             download_task = create_task(run_staging_thread(download_youtube_file, link, temp_dir, ffmpeg_path, file, progress_state))

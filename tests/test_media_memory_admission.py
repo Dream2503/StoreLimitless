@@ -26,6 +26,7 @@ _env_patch = patch.dict(sys.modules, {
 })
 _env_patch.start()
 from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
+from core.runtime import media_process
 
 MIB = 1024 * 1024
 
@@ -65,8 +66,8 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             return 123456
 
         with (
-            patch.object(space_estimate, "resource_manager", manager),
-            patch.object(space_estimate, "to_thread", side_effect=fake_to_thread),
+            patch.object(media_process, "resource_manager", manager),
+            patch.object(space_estimate, "run_blocking_drained", side_effect=fake_to_thread),
         ):
             value = await space_estimate.estimate_link_space(
                 "https://www.youtube.com/watch?v=abcdefghijk", "user", None, None
@@ -83,8 +84,8 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             return {"name": "playlist", "files": [{"index": 0}]}
 
         with (
-            patch.object(youtube_playlist, "resource_manager", manager),
-            patch.object(youtube_playlist, "to_thread", side_effect=fake_to_thread),
+            patch.object(media_process, "resource_manager", manager),
+            patch.object(youtube_playlist, "run_blocking_drained", side_effect=fake_to_thread),
         ):
             value = await youtube_playlist.preview_youtube_playlist(
                 "https://www.youtube.com/playlist?list=abcdefghijk", "user"
@@ -101,7 +102,7 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             return 12.5, 1920, 1080, "mocked ffprobe"
 
         with (
-            patch.object(metadata_probe, "resource_manager", manager),
+            patch.object(media_process, "resource_manager", manager),
             patch.object(metadata_probe, "_probe_remote_metadata_impl", side_effect=fake_probe),
         ):
             result = await metadata_probe.probe_remote_metadata(
@@ -120,7 +121,8 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(file_metadata, "resource_manager", manager),
-            patch.object(file_metadata.asyncio, "to_thread", side_effect=fake_to_thread),
+            patch.object(media_process, "resource_manager", manager),
+            patch.object(file_metadata, "run_blocking_drained", side_effect=fake_to_thread),
         ):
             value = await file_metadata.describe_local(
                 Path("/nonexistent/test.txt"), "test.txt", "text/plain", 12
@@ -144,6 +146,62 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 object(), budget=32 * MIB
             )
         self.assertEqual(value, "remote description")
+        self.assertEqual(manager.reserved_bytes, 0)
+ 
+    async def test_media_admission_waits_for_shared_slot_and_ram(self):
+        manager = make_manager()
+        active = 0
+        peak = 0
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def operation(name):
+            nonlocal active, peak
+            async with media_process.media_operation(category=name, reservation_bytes=MIB):
+                active += 1
+                peak = max(peak, active)
+                entered.set()
+                await release.wait()
+                active -= 1
+
+        with (
+            patch.dict("os.environ", {"STORELIMITLESS_MEDIA_CONCURRENCY": "1"}),
+            patch.object(media_process, "resource_manager", manager),
+        ):
+            first = asyncio.create_task(operation("media_one"))
+            await entered.wait()
+            second = asyncio.create_task(operation("media_two"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(peak, 1)
+            self.assertEqual(manager.reserved_bytes, MIB)
+            release.set()
+            await asyncio.gather(first, second)
+        self.assertEqual(peak, 1)
+        self.assertEqual(manager.reserved_bytes, 0)
+
+    async def test_blocking_media_thread_is_drained_before_reservation_release(self):
+        manager = make_manager()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        finished = asyncio.Event()
+
+        def worker():
+            import time
+            loop.call_soon_threadsafe(started.set)
+            time.sleep(0.15)
+            loop.call_soon_threadsafe(finished.set)
+
+        async def run():
+            async with media_process.media_operation(category="media_worker", reservation_bytes=MIB):
+                await media_process.run_blocking_drained(worker)
+
+        with patch.object(media_process, "resource_manager", manager):
+            task = asyncio.create_task(run())
+            await started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(finished.is_set())
         self.assertEqual(manager.reserved_bytes, 0)
 
 

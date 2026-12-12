@@ -40,6 +40,8 @@ jobs:
         run: python -m unittest -v tests.test_streaming_memory_admission
       - name: Run media and metadata memory admission tests
         run: python -m unittest -v tests.test_media_memory_admission
+      - name: Run bounded media subprocess lifecycle tests
+        run: python -m unittest -v tests.test_media_process
       - name: Run cache-index memory admission tests
         run: python -m unittest -v tests.test_cache_memory_admission
       - name: Run Discord upload payload memory lifecycle tests
