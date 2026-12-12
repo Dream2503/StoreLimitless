@@ -132,6 +132,24 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.grow(item, 0)
         await self.manager.release(item)
 
+    async def test_elevated_pressure_defers_low_priority_work(self):
+        self.environment["effective_available_bytes"] = 48 * 1024**2
+        self.manager._sampled_at = 0
+        self.assertEqual(self.manager.pressure, MemoryPressure.ELEVATED)
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(1024, category="speculative", priority=30, timeout=0.01)
+        normal = await self.manager.reserve(1024, category="normal", priority=50, timeout=0.1)
+        await self.manager.release(normal)
+
+    async def test_high_pressure_only_admits_high_priority_new_work(self):
+        self.environment["effective_available_bytes"] = 24 * 1024**2
+        self.manager._sampled_at = 0
+        self.assertEqual(self.manager.pressure, MemoryPressure.HIGH)
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(1024, category="ordinary", priority=60, timeout=0.01)
+        urgent = await self.manager.reserve(1024, category="urgent", priority=90, timeout=0.1)
+        await self.manager.release(urgent)
+
     async def test_unavailable_system_and_process_metrics_fail_closed(self):
         manager = MemoryResourceManager(self.config, memory_reader=lambda: {
             "system_available_bytes": None, "cgroup_available_bytes": None,
