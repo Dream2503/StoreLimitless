@@ -9,6 +9,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 from core.transfers.upload_scheduler import FairUploadScheduler
+from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
 
 # env.py is intentionally local-only. These tests use harmless import-time
 # placeholders, never the developer's credentials or local configuration.
@@ -336,6 +337,93 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertEqual(scheduler.active_payload_count, 0)
         self.assertEqual(scheduler.active_payload_bytes, 0)
+    def _resource_manager(self):
+        config = ResourceManagerConfig(
+            budget_bytes=8 * 1024 * 1024,
+            emergency_headroom_bytes=1024 * 1024,
+            minimum_available_bytes=1024 * 1024,
+            elevated_available_bytes=128 * 1024 * 1024,
+            high_available_bytes=64 * 1024 * 1024,
+            critical_available_bytes=32 * 1024 * 1024,
+            elevated_process_rss_bytes=16 * 1024 * 1024,
+            high_process_rss_bytes=24 * 1024 * 1024,
+            critical_process_rss_bytes=32 * 1024 * 1024,
+        )
+        environment = {
+            "system_available_bytes": 1024 * 1024 * 1024,
+            "cgroup_available_bytes": None,
+            "effective_available_bytes": 1024 * 1024 * 1024,
+            "process_rss_bytes": 1024 * 1024,
+            "system_total_bytes": 2 * 1024 * 1024 * 1024,
+        }
+        return MemoryResourceManager(config, memory_reader=lambda: environment.copy())
+
+    async def test_memory_is_reserved_before_lazy_payload_factory_runs(self):
+        manager = self._resource_manager()
+        scheduler = FairUploadScheduler(
+            1, memory_manager=manager, payload_reservation_bytes=2048,
+            resource_category="test_upload_payload",
+        )
+        sending = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def load():
+            self.assertEqual(manager.reserved_bytes, 2048)
+            return bytearray(1024)
+
+        async def send(payload):
+            self.assertEqual(manager.reserved_bytes, 2048)
+            sending.set()
+            await finish.wait()
+            return len(payload)
+
+        task = asyncio.create_task(scheduler.submit(object(), load, send))
+        await asyncio.wait_for(sending.wait(), 2)
+        snapshot = await manager.snapshot()
+        self.assertEqual(snapshot["reserved_bytes"], 2048)
+        self.assertEqual(snapshot["reservations"][0]["category"], "test_upload_payload")
+        self.assertEqual(scheduler.active_payload_count, 1)
+        self.assertEqual(scheduler.active_payload_bytes, 1024)
+        finish.set()
+        self.assertEqual(await asyncio.wait_for(task, 2), 1024)
+        self.assertEqual(manager.reserved_bytes, 0)
+        self.assertEqual(scheduler.active_payload_count, 0)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+
+    async def test_memory_reservation_released_after_factory_error_and_cancellation(self):
+        manager = self._resource_manager()
+        scheduler = FairUploadScheduler(
+            1, memory_manager=manager, payload_reservation_bytes=2048,
+        )
+
+        async def fail_load():
+            async def load():
+                raise OSError("load failed")
+            async def send(payload):
+                return "unused"
+            return await scheduler.submit("failure", load, send)
+
+        with self.assertRaisesRegex(OSError, "load failed"):
+            await fail_load()
+        self.assertEqual(manager.reserved_bytes, 0)
+
+        entered = asyncio.Event()
+        async def load():
+            return bytearray(512)
+        async def send(payload):
+            entered.set()
+            await asyncio.Event().wait()
+        task = asyncio.create_task(scheduler.submit("cancel", load, send))
+        await asyncio.wait_for(entered.wait(), 2)
+        self.assertEqual(manager.reserved_bytes, 2048)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        for _ in range(20):
+            if manager.reserved_bytes == 0:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(manager.reserved_bytes, 0)
     async def test_waiting_jobs_do_not_load_or_retain_payloads(self):
         scheduler = FairUploadScheduler(48)
         release = asyncio.Event()
