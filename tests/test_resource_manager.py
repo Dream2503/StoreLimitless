@@ -68,8 +68,8 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.release(lower)
 
     async def test_growth_waits_behind_higher_priority_reservation(self):
-        first = await self.manager.reserve(64 * 1024**2, category="active", priority=10)
-        grow = asyncio.create_task(self.manager.grow(first, 32 * 1024**2))
+        first = await self.manager.reserve(96 * 1024**2, category="active", priority=10)
+        grow = asyncio.create_task(self.manager.grow(first, 48 * 1024**2))
         await asyncio.sleep(0)
         higher = asyncio.create_task(self.manager.reserve(64 * 1024**2, category="high", priority=90))
         await asyncio.sleep(0)
