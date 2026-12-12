@@ -1344,9 +1344,6 @@ class UploadManager:
             if task.current_reserved_bytes != reserved:
                 task.current_reserved_bytes = reserved
                 self._invalidate_task_snapshot(task.task_id)
-            # Cached dictionaries are private to the manager. Each response gets
-            # a detached top-level record while nested metadata was copied once
-            # during serialization, preserving the public API's detached semantics.
             value = dict(self._serialize_task(task))
             tasks.append(value)
             if lease is not None or task.status in {
