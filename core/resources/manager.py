@@ -188,9 +188,9 @@ class MemoryResourceManager:
     def reserved_bytes(self) -> int:
         return self._reserved_bytes
 
-    def _environment(self) -> dict[str, int | None]:
+    def _environment(self, *, force: bool = False) -> dict[str, int | None]:
         now = monotonic()
-        if now - self._sampled_at >= self.config.sample_interval_seconds or not self._sample_cache:
+        if force or now - self._sampled_at >= self.config.sample_interval_seconds or not self._sample_cache:
             try:
                 self._sample_cache = self._memory_reader()
             except Exception:
@@ -198,8 +198,8 @@ class MemoryResourceManager:
             self._sampled_at = now
         return self._sample_cache
 
-    def _refresh_pressure(self) -> None:
-        env = self._environment()
+    def _refresh_pressure(self, *, force: bool = False) -> None:
+        env = self._environment(force=force)
         available = env.get("effective_available_bytes")
         rss = env.get("process_rss_bytes")
         if available is not None and available <= self.config.critical_available_bytes:
@@ -221,7 +221,7 @@ class MemoryResourceManager:
     def _can_admit(self, amount: int, priority: int = 50) -> bool:
         if self._closed or amount <= 0 or amount > self.config.budget_bytes:
             return False
-        self._refresh_pressure()
+        self._refresh_pressure(force=True)
         if self._pressure is MemoryPressure.CRITICAL:
             return False
         if self._pressure is MemoryPressure.HIGH and priority < 80:
@@ -234,8 +234,15 @@ class MemoryResourceManager:
         env = self._environment()
         available = env.get("effective_available_bytes")
         rss = env.get("process_rss_bytes")
-        # Do not count reservations as a reduction in RSS. They are a separate
-        # future-allocation obligation and are checked independently above.
+        # Reservations remain counted against the app budget above. For host
+        # headroom/RSS, subtract only the not-yet-observed portion: observed
+        # bytes are already represented by current process/system memory and
+        # must not be counted a second time.
+        future_reserved = sum(
+            max(0, item.reserved_bytes - item.observed_bytes)
+            for item in self._reservations.values()
+            if item.state is ReservationState.RESERVED
+        )
         safe_headroom = max(
             self.config.minimum_available_bytes,
             self.config.emergency_headroom_bytes,
@@ -244,13 +251,9 @@ class MemoryResourceManager:
         # system/cgroup headroom or process RSS must be measurable.
         if available is None and rss is None:
             return False
-        if available is not None and available - amount < safe_headroom:
+        if available is not None and available - future_reserved - amount < safe_headroom:
             return False
-        # The reservation budget applies to declared incremental allocations.
-        # Existing RSS is a separate headroom signal and must not be added to
-        # the reservation total (otherwise a warm Python process can consume
-        # the whole budget before any work is admitted).
-        if rss is not None and rss + amount > self.config.critical_process_rss_bytes:
+        if rss is not None and rss + future_reserved + amount > self.config.critical_process_rss_bytes:
             return False
         return True
 
