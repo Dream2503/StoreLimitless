@@ -173,7 +173,10 @@ class _ImmutableBytesReader(IOBase):
         if isinstance(data, bytes):
             self._data = data
         elif isinstance(data, memoryview) and data.readonly:
-            self._data = data
+            # Own an independent view: discord.py closes this reader between
+            # send attempts, while the scheduler retains the original view
+            # until the whole upload worker has finished.
+            self._data = memoryview(data)
         else:
             raise TypeError("Discord upload payload must be immutable bytes or a read-only memoryview")
         self._position = 0
@@ -373,7 +376,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     @classmethod
     async def upload_part(
         cls,
-        payload_factory: Callable[[], Awaitable[bytes] | bytes],
+        payload_factory: Callable[[], Awaitable[bytes | memoryview] | bytes | memoryview],
         filename: str,
         progress: Progress,
         *,
@@ -381,7 +384,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     ) -> str:
         """Schedule a ready part fairly; load its bytes only after a global slot is assigned."""
 
-        async def load_payload() -> bytes:
+        async def load_payload() -> bytes | memoryview:
             payload = payload_factory()
             if hasattr(payload, "__await__"):
                 payload = await payload
@@ -392,7 +395,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                 raise TypeError("Discord part payload factory must return immutable bytes or a read-only memoryview")
             return payload
 
-        async def send_payload(chunk: bytes) -> str:
+        async def send_payload(chunk: bytes | memoryview) -> str:
             channel = cls._select_upload_channel()
             try:
                 return await cls._upload_to_channel(channel, chunk, filename, progress)
