@@ -133,10 +133,37 @@ def _application_counts() -> dict[str, int | None]:
         result["cache_index_bytes"] = int(cache.CACHE_SIZE)
     except Exception:
         pass
-    # Torrent sessions are intentionally worker-local references. Do not add a
-    # global registry that would keep native sessions alive just for telemetry.
-    return result
+    # Resource reservations expose safe subsystem counts for the lifetime of
+    # each worker/session/buffer. Reading these counters does not retain native
+    # objects or change admission behavior.
+    try:
+        from core.resources.manager import ReservationState, resource_manager
 
+        counts: dict[str, int] = {
+            "torrent_sessions": 0,
+            "torrent_session_reserved_bytes": 0,
+            "download_active_buffers": 0,
+            "download_buffer_reserved_bytes": 0,
+            "source_download_active_buffers": 0,
+            "source_download_reserved_bytes": 0,
+        }
+        for item in resource_manager._reservations.values():
+            if item.state is not ReservationState.RESERVED:
+                continue
+            if item.category == "libtorrent_session":
+                counts["torrent_sessions"] += 1
+                counts["torrent_session_reserved_bytes"] += item.reserved_bytes
+            elif item.category in {"discord_attachment_download", "discord_attachment_stream"}:
+                counts["download_active_buffers"] += 1
+                counts["download_buffer_reserved_bytes"] += item.reserved_bytes
+            elif item.category == "source_download_buffer":
+                counts["source_download_active_buffers"] += 1
+                counts["source_download_reserved_bytes"] += item.reserved_bytes
+        result.update(counts)
+    except Exception:
+        # Keep the fields unavailable during early startup/platform failures.
+        pass
+    return result
 
 def _tracemalloc_summary(limit: int = _MAX_SNAPSHOT_FRAMES) -> dict[str, Any] | None:
     if not tracemalloc.is_tracing():
