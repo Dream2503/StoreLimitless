@@ -32,9 +32,9 @@ MIB = 1024 * 1024
 
 def make_manager() -> MemoryResourceManager:
     config = ResourceManagerConfig(
-        budget_bytes=256 * MIB,
-        emergency_headroom_bytes=16 * MIB,
-        minimum_available_bytes=16 * MIB,
+        budget_bytes=512 * MIB,
+        emergency_headroom_bytes=256 * MIB,
+        minimum_available_bytes=64 * MIB,
         elevated_available_bytes=512 * MIB,
         high_available_bytes=320 * MIB,
         critical_available_bytes=192 * MIB,
