@@ -485,7 +485,7 @@ class ProgressiveTorrentUploader:
                 await asyncio.sleep(self.retry_delay)
 
     async def collect_completed(self) -> int:
-        """Collect every completed task and retain references by original part index."""
+        """Collect finished part tasks without retaining failed task/payload state."""
         completed = 0
         failure: BaseException | None = None
         for index, task in tuple(self._tasks.items()):
@@ -495,9 +495,10 @@ class ProgressiveTorrentUploader:
             try:
                 reference = task.result()
             except BaseException as error:
-                # A part task is normally retrying OSError/native read failures
-                # internally. Other failures remain terminal and must not retain
-                # stale task objects or payload references.
+                # A terminal task failure must not leave the part marked as
+                # submitted forever. The caller fails this file worker, while
+                # cleanup can now drain siblings and clear all producer state.
+                self.submitted.discard(index)
                 if failure is None:
                     failure = error
                 continue
