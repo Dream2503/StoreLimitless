@@ -17,6 +17,7 @@ from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
+from core.resources.manager import resource_manager
 
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
@@ -172,7 +173,12 @@ async def estimate_link_space(link: str, username: str,
         return None
     await to_thread(validate_public_url, link)
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
-        return await to_thread(_youtube_size, link, username, selected_videos)
+        async with resource_manager.reservation(
+            48 * 1024 * 1024,
+            category="youtube_size_metadata",
+            priority=30,
+        ):
+            return await to_thread(_youtube_size, link, username, selected_videos)
     if is_google_drive_folder_url(link):
         return await to_thread(_drive_folder_size, link)
     if host == "drive.google.com":
