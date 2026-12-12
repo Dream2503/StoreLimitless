@@ -468,7 +468,6 @@ class MemoryResourceManager:
                         self._sampled_at = 0.0
                         self._refresh_pressure()
                         self._condition.notify_all()
-                        self._wake_event.set()
                     await asyncio.sleep(self.config.sample_interval_seconds)
             except asyncio.CancelledError:
                 raise
