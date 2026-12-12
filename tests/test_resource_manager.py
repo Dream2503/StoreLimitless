@@ -23,9 +23,9 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             "system_total_bytes": 8 * 1024**3,
         }
         self.config = ResourceManagerConfig(
-            budget_bytes=128 * 1024**2,
-            emergency_headroom_bytes=16 * 1024**2,
-            minimum_available_bytes=16 * 1024**2,
+            budget_bytes=512 * 1024**2,
+            emergency_headroom_bytes=256 * 1024**2,
+            minimum_available_bytes=64 * 1024**2,
             elevated_available_bytes=64 * 1024**2,
             high_available_bytes=32 * 1024**2,
             critical_available_bytes=16 * 1024**2,
