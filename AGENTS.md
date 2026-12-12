@@ -333,6 +333,8 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+- **2026-12-13:** Resource Manager admission reuses OS memory samples within the configured interval and maintains the not-yet-observed reservation total incrementally across grant, observe, growth, cancellation and release. Regression coverage includes growth after observed bytes exceed the original estimate.
+
 - **2026-12-13:** Upload tray polling remains single-flight, uses a 1-second active cadence and 10-second idle cadence, and allows up to 45 seconds for status responses over slow Quick Tunnel connection setup. Failed polls use bounded exponential backoff with jitter and preserve the last valid snapshot; this mitigates client-created cancellations and reconnect bursts but does not fix underlying tunnel/VM transport latency.
 
 - **2026-12-13:** `_ImmutableBytesReader` initializes its close-state and backing buffer before payload validation, so `IOBase` cleanup of rejected mutable payloads cannot emit an ignored destructor exception.
