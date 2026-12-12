@@ -99,6 +99,9 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reader.read(), payload)
         reader.seek(-4, 2)
         self.assertEqual(reader.read(), payload[-4:])
+        reader.seek(len(payload) + 8)
+        self.assertEqual(reader.tell(), len(payload) + 8)
+        self.assertEqual(reader.read(), b"")
         self.assertIs(reader._data, payload)
         self.assertFalse(isinstance(reader, BytesIO))
         reader.close()
@@ -131,7 +134,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError("simulated transient failure")
             return SimpleNamespace(id=123, attachments=[object()])
 
-        fake_channel = SimpleNamespace(send=send)
+        fake_channel = SimpleNamespace(id=456, send=send)
         with patch("core.discord_storage.discord.File", FakeDiscordFile), \
              patch("core.discord_storage.run_coroutine_threadsafe", side_effect=lambda coro, loop: asyncio.get_running_loop().create_task(coro)), \
              patch("core.discord_storage.wrap_future", side_effect=lambda future: asyncio.wrap_future(future)), \
@@ -139,15 +142,13 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
              patch("core.discord_storage.Discord.LOOP", asyncio.get_running_loop()):
             reference = await Discord._upload_to_channel(fake_channel, payload, "opaque.bin", Progress("x", "upload", len(payload)))
 
-        self.assertEqual(reference, "None/123")
+        self.assertEqual(reference, "456/123")
         self.assertEqual(sent_payloads, [payload, payload])
         self.assertEqual(len(wrappers), 2)
         self.assertTrue(all(item.closed for item in wrappers))
         self.assertIsInstance(wrappers[0].fp, _ImmutableBytesReader)
         self.assertIsInstance(wrappers[1].fp, _ImmutableBytesReader)
         self.assertEqual(wrappers[0].filename, wrappers[1].filename)
-        self.assertIs(wrappers[0].fp._data, payload)
-        self.assertIs(wrappers[1].fp._data, payload)
         self.assertIs(wrappers[0].fp._data, payload)
         self.assertIs(wrappers[1].fp._data, payload)
     def test_production_upload_limit_is_eight(self):
