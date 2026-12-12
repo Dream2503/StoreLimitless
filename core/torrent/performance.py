@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import unittest
 from time import monotonic
 
 
@@ -62,6 +63,25 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
             "file_pool_size": 4,
         })
     return settings
+
+
+class TorrentPerformanceSettingsTests(unittest.TestCase):
+    def test_parallel_file_profile_uses_low_native_resource_limits(self):
+        settings = torrent_performance_settings(profile="parallel_file")
+        self.assertEqual(settings["connections_limit"], 12)
+        self.assertEqual(settings["connection_speed"], 4)
+        self.assertEqual(settings["torrent_connect_boost"], 4)
+        self.assertEqual(settings["request_queue_time"], 2)
+        self.assertEqual(settings["max_out_request_queue"], 32)
+        self.assertEqual(settings["file_pool_size"], 4)
+        self.assertNotIn("max_queued_disk_bytes", settings)
+
+    def test_fast_profile_retains_high_throughput_request_budget(self):
+        settings = torrent_performance_settings(profile="fast")
+        self.assertEqual(settings["connections_limit"], 320)
+        self.assertEqual(settings["max_out_request_queue"], 1024)
+
+
 
 
 
