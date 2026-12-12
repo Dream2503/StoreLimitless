@@ -42,6 +42,8 @@ jobs:
         run: python -m unittest -v tests.test_media_memory_admission
       - name: Run cache-index memory admission tests
         run: python -m unittest -v tests.test_cache_memory_admission
+      - name: Run Discord upload payload memory lifecycle tests
+        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_payload_factory_is_not_called_while_waiting_for_slot tests.test_upload_concurrency.FairUploadSchedulerTests.test_immutable_bytes_reader_is_seekable_without_bytesio_copy tests.test_upload_concurrency.FairUploadSchedulerTests.test_outer_discord_retry_recreates_closed_file_wrapper tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_is_reserved_before_lazy_payload_factory_runs tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_reservation_released_after_factory_error_and_cancellation tests.test_upload_concurrency.FairUploadSchedulerTests.test_already_admitted_upload_can_continue_under_critical_pressure
       - name: Run Upload Manager benchmark smoke test
         run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
       - name: Run upload manager and Quick Tunnel Cloudflare tests
