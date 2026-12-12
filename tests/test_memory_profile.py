@@ -30,6 +30,12 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertIn("file_tasks", sample["metrics"])
         self.assertIn("cache_index_entries", sample["metrics"])
         self.assertIn("discord_upload_active_payloads", sample["metrics"])
+        self.assertIsNotNone(sample["resource_manager"])
+        for key in (
+            "active_torrent_sessions", "torrent_session_reserved_bytes",
+            "active_source_download_buffers", "source_download_reserved_bytes",
+        ):
+            self.assertIn(key, sample["resource_manager"])
         # Test subsystem counters independently: the unit-test environment
         # deliberately does not initialize MemoryManager or Discord.
         from core.memory_profile import _memory_manager_counts, _upload_metrics
@@ -64,7 +70,16 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertTrue(all("location" in item and "size_diff_bytes" in item for item in result))
         self.assertEqual(len(retained), 4)
-        self.assertGreater(profiler.snapshot(include_tracemalloc=True)["tracemalloc"]["current_bytes"], 0)
+        summary = profiler.snapshot(include_tracemalloc=True)["tracemalloc"]
+        self.assertGreater(summary["current_bytes"], 0)
+        self.assertFalse(any(
+            "memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
+            for item in summary["top_locations"]
+        ))
+        self.assertFalse(any(
+            "memory_profile.py" in item["location"] or "tracemalloc.py" in item["location"]
+            for item in result
+        ))
 
     def test_native_memory_is_reported_as_unattributed_without_native_profiler(self):
         sample = MemoryProfiler().snapshot()
