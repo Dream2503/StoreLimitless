@@ -345,6 +345,7 @@ async def download_torrent_tasks(
             },
         ):
             native_session = None
+            handle = None
             memory_reservation = None
             try:
                 task_root.mkdir(parents=True, exist_ok=True)
@@ -577,9 +578,15 @@ async def download_torrent_tasks(
                 # deleted or the Upload Manager reservation can be released.
                 if native_session is not None:
                     await shield_cleanup(close_native_session(native_session))
-                # Release RAM only after the native session has detached every
-                # handle. The separate Upload Manager disk lease still covers
-                # staging-root cleanup and is never replaced by this reservation.
+                    # Drop the last task-local native session reference before
+                    # exposing its reserved memory to another admitted file.
+                    native_session = None
+                # Do not let a removed handle object linger in this task frame.
+                # Native workers/readers were already drained before this point.
+                handle = None
+                # Release RAM only after the native session reference and all
+                # attached handles have been dropped. The separate Upload
+                # Manager disk lease remains held through complete root removal.
                 if memory_reservation is not None:
                     await shield_cleanup(resource_manager.release(
                         memory_reservation,
