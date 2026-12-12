@@ -403,6 +403,7 @@ class MemoryResourceManager:
             reservation.state = ReservationState.CANCELLED if cancelled else ReservationState.RELEASED
             self._reservations.pop(reservation.operation_id, None)
             self._condition.notify_all()
+            self._wake_event.set()
 
     @asynccontextmanager
     async def reservation(
