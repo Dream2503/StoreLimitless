@@ -1090,6 +1090,7 @@ class UploadManager:
             )
         task.queue_position = 1
         task.message = "Waiting for disk capacity"
+        self._invalidate_task_snapshot(task_id)
         self._task_tickets[task_id] = ticket
         self._refresh_parent(task.parent_source_job_id)
         return task
@@ -1142,6 +1143,7 @@ class UploadManager:
         await _cancel_ingestion_ticket(ticket)
         self._task_tickets.pop(task_id, None)
         task.current_reserved_bytes = 0
+        self._invalidate_task_snapshot(task_id)
         return await self.enqueue_file_task(
             task_id, estimated_size=estimated_size,
             peak_staging_requirement=peak_staging_requirement,
@@ -1219,12 +1221,14 @@ class UploadManager:
             error_type=error_type, message=message,
         )
         task.current_reserved_bytes = lease.budget if lease is not None else 0
+        self._invalidate_task_snapshot(task_id)
         _wakeup.set()
         if owner is not None and owner is not current_task() and not owner.done():
             owner.cancel()
             await drain_task(owner)
         remaining = _active_leases.get(task_id)
         task.current_reserved_bytes = remaining.budget if remaining is not None else 0
+        self._invalidate_task_snapshot(task_id)
 
     async def cancel_file_task(self, task_id: str, *, message: str = "Cancelled") -> None:
         task = self._require_task(task_id)
@@ -1247,6 +1251,7 @@ class UploadManager:
 
         self._apply_transition(task, FileTaskStatus.CANCELLED, message=message)
         task.current_reserved_bytes = lease.budget if lease is not None else 0
+        self._invalidate_task_snapshot(task_id)
         _wakeup.set()
 
         # Interrupt the actual file-task coroutine instead of waiting for the
@@ -1331,6 +1336,7 @@ class UploadManager:
         try:
             async with _ingestion_upload_slot(ticket):
                 task.current_reserved_bytes = disk_lease_budget()
+                self._invalidate_task_snapshot(task_id)
                 if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
                     self._apply_transition(task, FileTaskStatus.ADMITTED, message="Admitted")
                 yield task
@@ -1347,6 +1353,7 @@ class UploadManager:
             raise
         finally:
             task.current_reserved_bytes = 0
+            self._invalidate_task_snapshot(task_id)
             if task.status not in TERMINAL_TASK_STATUSES and task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
                 self._apply_transition(
                     task, FileTaskStatus.FAILED, error="Task exited without a terminal status",
