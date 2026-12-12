@@ -18,7 +18,7 @@ from backend.database.models import Directory, File
 from backend.database.state_store import MemoryManager
 from core.config import TRANSFER_PATH
 from core.discord_storage import Discord
-from core.resources.manager import resource_manager
+from core.resources.manager import read_memory_environment, resource_manager
 from core.ingestion.groups import (
     drain_group_members,
     ensure_group_parent,
@@ -354,8 +354,15 @@ async def download_torrent_tasks(
                     category="libtorrent_session",
                     priority=45,
                 )
+                rss_before = read_memory_environment().get("process_rss_bytes")
                 native_session = create_torrent_session(libtorrent, profile="parallel_file")
                 enable_torrent_alert_categories(native_session, libtorrent)
+                rss_after = read_memory_environment().get("process_rss_bytes")
+                if rss_before is not None and rss_after is not None:
+                    # Attribute the measured process-RSS growth at session creation
+                    # up to the reservation; concurrent native work remains
+                    # conservatively covered by the unobserved estimate.
+                    await resource_manager.observe(memory_reservation, max(0, rss_after - rss_before))
                 handle = None
                 try:
                     priorities = [0] * int(torrent_files.num_files())
