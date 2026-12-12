@@ -15,15 +15,15 @@ MIB = 1024 * 1024
 class CacheMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         config = ResourceManagerConfig(
-            budget_bytes=16 * MIB,
-            emergency_headroom_bytes=2 * MIB,
-            minimum_available_bytes=2 * MIB,
-            elevated_available_bytes=64 * MIB,
-            high_available_bytes=32 * MIB,
-            critical_available_bytes=16 * MIB,
-            elevated_process_rss_bytes=12 * MIB,
-            high_process_rss_bytes=14 * MIB,
-            critical_process_rss_bytes=16 * MIB,
+            budget_bytes=512 * MIB,
+            emergency_headroom_bytes=256 * MIB,
+            minimum_available_bytes=64 * MIB,
+            elevated_available_bytes=512 * MIB,
+            high_available_bytes=320 * MIB,
+            critical_available_bytes=192 * MIB,
+            elevated_process_rss_bytes=384 * MIB,
+            high_process_rss_bytes=448 * MIB,
+            critical_process_rss_bytes=512 * MIB,
         )
         self.environment = {
             "system_available_bytes": 1024 * MIB,
