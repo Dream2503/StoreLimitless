@@ -1,0 +1,124 @@
+"""Regression tests for centralized memory reservation admission."""
+from __future__ import annotations
+
+import asyncio
+import unittest
+
+from core.resources.manager import (
+    MemoryPressure,
+    MemoryPressureError,
+    MemoryResourceManager,
+    ReservationState,
+    ResourceManagerConfig,
+)
+
+
+class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.environment = {
+            "system_available_bytes": 4 * 1024**3,
+            "cgroup_available_bytes": None,
+            "effective_available_bytes": 4 * 1024**3,
+            "process_rss_bytes": 100 * 1024**2,
+            "system_total_bytes": 8 * 1024**3,
+        }
+        self.config = ResourceManagerConfig(
+            budget_bytes=128 * 1024**2,
+            emergency_headroom_bytes=16 * 1024**2,
+            minimum_available_bytes=16 * 1024**2,
+            elevated_available_bytes=64 * 1024**2,
+            high_available_bytes=32 * 1024**2,
+            critical_available_bytes=16 * 1024**2,
+            elevated_process_rss_bytes=96 * 1024**2,
+            high_process_rss_bytes=112 * 1024**2,
+            critical_process_rss_bytes=120 * 1024**2,
+            sample_interval_seconds=1,
+        )
+        self.manager = MemoryResourceManager(self.config, memory_reader=lambda: self.environment.copy())
+
+    async def test_reservations_are_global_and_do_not_oversubscribe(self):
+        first = await self.manager.reserve(80 * 1024**2, category="test")
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(64 * 1024**2, category="test", timeout=0.01)
+        self.assertEqual(self.manager.reserved_bytes, 80 * 1024**2)
+        await self.manager.release(first)
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
+    async def test_waiter_is_woken_when_capacity_is_released(self):
+        first = await self.manager.reserve(80 * 1024**2, category="active")
+        waiter = asyncio.create_task(self.manager.reserve(64 * 1024**2, category="waiting"))
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        await self.manager.release(first)
+        second = await asyncio.wait_for(waiter, 1)
+        self.assertEqual(second.reserved_bytes, 64 * 1024**2)
+        await self.manager.release(second)
+
+    async def test_priority_orders_waiters(self):
+        first = await self.manager.reserve(64 * 1024**2, category="active")
+        low = asyncio.create_task(self.manager.reserve(64 * 1024**2, category="low", priority=10))
+        await asyncio.sleep(0)
+        high = asyncio.create_task(self.manager.reserve(64 * 1024**2, category="high", priority=90))
+        await asyncio.sleep(0)
+        await self.manager.release(first)
+        granted = await asyncio.wait_for(high, 1)
+        self.assertEqual(granted.category, "high")
+        await self.manager.release(granted)
+        lower = await asyncio.wait_for(low, 1)
+        await self.manager.release(lower)
+
+    async def test_growth_and_observed_bytes(self):
+        item = await self.manager.reserve(8 * 1024**2, category="grow")
+        await self.manager.grow(item, 4 * 1024**2)
+        await self.manager.observe(item, 10 * 1024**2)
+        snapshot = await self.manager.snapshot()
+        self.assertEqual(snapshot["reserved_bytes"], 12 * 1024**2)
+        self.assertEqual(snapshot["reservations"][0]["observed_bytes"], 10 * 1024**2)
+        await self.manager.release(item, actual_bytes=11 * 1024**2)
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
+    async def test_cancellation_removes_waiter_or_releases_owned_reservation(self):
+        first = await self.manager.reserve(100 * 1024**2, category="active")
+        waiting = asyncio.create_task(self.manager.reserve(16 * 1024**2, category="waiting"))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        self.assertEqual((await self.manager.snapshot())["waiting_count"], 0)
+        await self.manager.release(first)
+
+        async def cancel_inside():
+            async with self.manager.reservation(8 * 1024**2, category="context"):
+                raise asyncio.CancelledError()
+        task = asyncio.create_task(cancel_inside())
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
+    async def test_critical_pressure_blocks_new_work_but_keeps_active(self):
+        active = await self.manager.reserve(8 * 1024**2, category="active")
+        self.environment["effective_available_bytes"] = 8 * 1024**2
+        self.manager._sampled_at = 0
+        self.assertEqual(self.manager.pressure, MemoryPressure.CRITICAL)
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.manager.reserve(8 * 1024**2, category="new", timeout=0.01)
+        self.assertFalse(active.released)
+        await self.manager.release(active)
+
+    async def test_duplicate_ids_and_invalid_growth_are_rejected(self):
+        item = await self.manager.reserve(8 * 1024**2, category="identity", operation_id="same")
+        with self.assertRaises(ValueError):
+            await self.manager.reserve(1, category="duplicate", operation_id="same")
+        with self.assertRaises(ValueError):
+            await self.manager.grow(item, 0)
+        await self.manager.release(item)
+
+    async def test_snapshot_after_manager_close_is_safe(self):
+        await self.manager.close()
+        with self.assertRaises(MemoryPressureError):
+            await self.manager.reserve(1, category="closed")
+        self.assertEqual((await self.manager.snapshot())["pressure"], MemoryPressure.NORMAL)
+
+
+if __name__ == "__main__":
+    unittest.main()
