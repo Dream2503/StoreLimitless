@@ -20,6 +20,7 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
 from core.config import TRANSFER_PATH
 from core.ingestion.queue import staging_root
+from core.resources.manager import resource_manager
 from core.ingestion.groups import (
     new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
     sync_group_file_task, start_group_member, group_file_slot,
@@ -97,7 +98,12 @@ def _inspect(link: str, username: str) -> dict:
 
 
 async def preview_youtube_playlist(link: str, username: str = "") -> dict:
-    return await to_thread(_inspect, link, username)
+    async with resource_manager.reservation(
+        64 * 1024 * 1024,
+        category="youtube_playlist_metadata",
+        priority=30,
+    ):
+        return await to_thread(_inspect, link, username)
 
 
 def parse_playlist_selection(selected_files: str, selected_videos: str) -> dict[int, str]:
