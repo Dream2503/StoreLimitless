@@ -1385,6 +1385,10 @@ class UploadManager:
                 task.current_reserved_bytes = reserved
                 self._invalidate_task_snapshot(task.task_id)
             value = dict(self._serialize_task(task))
+            # The cached metadata must not be exposed to API callers or other
+            # in-process consumers that may mutate nested response values.
+            from copy import deepcopy
+            value["metadata"] = deepcopy(value["metadata"])
             tasks.append(value)
             if lease is not None or task.status in {
                 FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
@@ -1399,7 +1403,10 @@ class UploadManager:
             if ((username is not None and parent.username != username)
                     or (user_id is not None and parent.user_id != user_id)):
                 continue
-            parents.append(dict(self._serialize_parent(parent)))
+            value = dict(self._serialize_parent(parent))
+            from copy import deepcopy
+            value["metadata"] = deepcopy(value["metadata"])
+            parents.append(value)
 
         return {
             "active_tasks": active,
