@@ -49,9 +49,9 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(len(retained), 4)
         self.assertGreater(profiler.snapshot(include_tracemalloc=True)["tracemalloc"]["current_bytes"], 0)
 
-    def test_native_estimate_is_not_reported_without_tracemalloc(self):
+    def test_native_memory_is_reported_as_unattributed_without_native_profiler(self):
         sample = MemoryProfiler().snapshot()
-        self.assertIsNone(sample["native_memory_bytes_estimate"])
+        self.assertEqual(sample["native_memory_attribution"], "not_available_from_python_tracing")
 
     def test_snapshot_survives_subsystem_errors(self):
         profiler = MemoryProfiler()
