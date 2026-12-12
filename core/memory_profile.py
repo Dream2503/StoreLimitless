@@ -248,6 +248,7 @@ class MemoryProfiler:
             "anonymous_bytes": smaps.get("pss_anon", smaps.get("private_anon", smaps.get("anonymous"))),
             "private_anonymous_bytes": smaps.get("private_anon"),
             "python_gc_generation_counts": list(gc.get_count()),
+            "python_gc_tracked_objects": len(gc.get_objects()),
             "active_threads": threading.active_count(),
             "os_thread_count": proc.get("threads"),
             "active_asyncio_tasks": task_count,
