@@ -39,6 +39,45 @@ def tearDownModule():
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_payload_factory_is_not_called_while_waiting_for_slot(self):
+        scheduler = FairUploadScheduler(1)
+        release = asyncio.Event()
+        first_loaded = asyncio.Event()
+        second_loaded = False
+
+        async def first():
+            async def load():
+                first_loaded.set()
+                return bytearray(1024)
+            async def send(payload):
+                await release.wait()
+                return len(payload)
+            return await scheduler.submit("first", load, send)
+
+        async def second():
+            async def load():
+                nonlocal second_loaded
+                second_loaded = True
+                return bytearray(2048)
+            async def send(payload):
+                return len(payload)
+            return await scheduler.submit("second", load, send)
+
+        first_task = asyncio.create_task(first())
+        await asyncio.wait_for(first_loaded.wait(), 2)
+        second_task = asyncio.create_task(second())
+        for _ in range(20):
+            if scheduler.pending_count == 1:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(scheduler.pending_count, 1)
+        self.assertFalse(second_loaded)
+        self.assertEqual(scheduler.active_payload_bytes, 1024)
+        release.set()
+        self.assertEqual(await first_task, 1024)
+        self.assertEqual(await second_task, 2048)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+
     async def test_production_discord_scheduler_uses_global_resource_manager(self):
         from core.resources.manager import resource_manager
         scheduler = Discord._get_upload_scheduler()
