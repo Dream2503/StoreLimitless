@@ -61,6 +61,7 @@ def _memory_manager_counts() -> dict[str, int] | None:
         if state is None:
             return None
         return {
+            "process_memory_initialized": True,
             "process_memory_entries": len(getattr(state, "_values", ())),
             "process_memory_expiry_entries": len(getattr(state, "_expires_at", ())),
             "process_memory_locks": len(getattr(state, "_locks", ())),
