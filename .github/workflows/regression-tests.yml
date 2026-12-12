@@ -48,6 +48,10 @@ jobs:
         run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_payload_factory_is_not_called_while_waiting_for_slot tests.test_upload_concurrency.FairUploadSchedulerTests.test_immutable_bytes_reader_is_seekable_without_bytesio_copy tests.test_upload_concurrency.FairUploadSchedulerTests.test_outer_discord_retry_recreates_closed_file_wrapper tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_is_reserved_before_lazy_payload_factory_runs tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_reservation_released_after_factory_error_and_cancellation tests.test_upload_concurrency.FairUploadSchedulerTests.test_already_admitted_upload_can_continue_under_critical_pressure
       - name: Run Upload Manager benchmark smoke test
         run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
+      - name: Run bounded multi-source scheduler stress test
+        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_production_scheduler_stress_across_many_sources_never_exceeds_eight
+      - name: Run bounded memory soak harness smoke test
+        run: python -m scripts.benchmarks.memory_stress --batches 3 --tasks-per-batch 100 --sample-interval 0.05
       - name: Run upload manager and Quick Tunnel Cloudflare tests
         run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline tests.test_cloudflare_tunnel_deploy
 

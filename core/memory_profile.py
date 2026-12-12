@@ -108,6 +108,7 @@ def _application_counts() -> dict[str, int | None]:
     """Read cardinalities from existing registries without allocating copies."""
     result: dict[str, int | None] = {
         "file_tasks": None,
+        "retained_file_tasks": None,
         "parent_tasks": None,
         "cache_index_entries": None,
         "cache_index_bytes": None,
@@ -123,6 +124,12 @@ def _application_counts() -> dict[str, int | None]:
     try:
         from core.ingestion.queue import upload_manager
         result["file_tasks"] = len(upload_manager._file_tasks)
+        result["retained_file_tasks"] = sum(
+            1 for task in upload_manager._file_tasks.values()
+            if getattr(getattr(task, "status", None), "value", "") in {
+                "completed", "failed", "cancelled", "skipped",
+            }
+        )
         result["parent_tasks"] = len(upload_manager._parent_jobs)
     except Exception:
         pass

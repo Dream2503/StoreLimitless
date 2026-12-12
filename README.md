@@ -435,6 +435,20 @@ The harness creates fresh in-memory `UploadManager` instances with deferred-admi
 
 CI runs a small smoke profile (1k and 10k children, two repeats) to verify the harness and catch accidental algorithmic regressions; it does not enforce wall-clock thresholds. Run the full 1k/10k/50k profile locally for comparison. These are diagnostic microbenchmarks, not CI timing gates and not end-to-end throughput claims. Progress updates should remain approximately independent of sibling count because parent contributions are delta-based; snapshots necessarily scale with the number of records returned. Compare medians on the same machine, interpreter, and workload. For real-world validation, separately measure RAM high-water marks and torrent/Discord throughput with repeatable fixtures before changing concurrency or admission settings.
 
+#### Phase 12 stress and memory validation
+
+Run a bounded synthetic soak on the target Linux VM (or another representative host):
+
+```bash
+python -m scripts.benchmarks.memory_stress --batches 25 --tasks-per-batch 250 --sample-interval 1 --output data/memory-stress.json
+```
+
+The JSON report records the workload parameters, process RSS/PSS/anonymous memory, optional Python traced allocations, available system memory, OS/Python thread counts, asyncio task counts, retained/terminal file-task counts, cache index size, Discord shared-scheduler active/pending slots and payload bytes, Resource Manager reservation totals/categories, Upload Manager queue capacity, and phase timings. When a live event loop exists it also samples API-loop task counts; this synthetic harness does not contact Discord, PostgreSQL, public torrent peers, YouTube or remote HTTP sources. Its throughput/latency values are local scheduler and in-memory operation timings, not network transfer measurements.
+
+The harness repeatedly registers, transitions, snapshots and completes bounded batches of file tasks, then checks task/worker/reservation counters return to baseline. It reports RSS growth and traced-allocation deltas rather than asserting a fixed MB ceiling; allocator arenas and native libraries may retain memory after Python objects are released. `tracemalloc` is opt-in and cannot attribute libtorrent/other native allocations. Native memory must be assessed from process RSS/PSS and, where available, OS/cgroup metrics.
+
+Run the live scenarios against a disposable account and isolated test sources before treating a target VM as validated. Real Discord upload/download, YouTube playlist imports, HTTP directory traversal, simultaneous media+torrent workloads, cancellation under network failure, range streaming, account isolation and long-running native memory pressure need real service endpoints/credentials and a monitored host. CI runs only deterministic scheduler/soak smoke profiles plus the existing backend/frontend/native regressions. The desirable 450–550 MB working range is observational only; there is no declared 512 MB hard ceiling.
+
 ### Central file-task model and queue snapshots
 
 The process-wide `upload_manager` exposes one canonical `FileTask` representation in

@@ -40,6 +40,66 @@ def tearDownModule():
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_production_scheduler_stress_across_many_sources_never_exceeds_eight(self):
+        scheduler = FairUploadScheduler(Discord.MAX_PARALLEL_UPLOADS)
+        gate = asyncio.Event()
+        first_wave = asyncio.Event()
+        active = 0
+        peak = 0
+        loaded = 0
+        producer_count = 24
+        parts_per_producer = 3
+
+        async def send_one(producer_index, part_index):
+            producer = (producer_index, object())
+
+            async def load():
+                nonlocal loaded
+                loaded += 1
+                return bytes(1024 + part_index)
+
+            async def send(payload):
+                nonlocal active, peak
+                active += 1
+                peak = max(peak, active)
+                if active >= Discord.MAX_PARALLEL_UPLOADS:
+                    first_wave.set()
+                try:
+                    await gate.wait()
+                    return len(payload)
+                finally:
+                    active -= 1
+
+            return await scheduler.submit(producer, load, send)
+
+        async def run_producer(producer_index):
+            return await asyncio.gather(*[
+                send_one(producer_index, part)
+                for part in range(parts_per_producer)
+            ])
+
+        producers = [
+            asyncio.create_task(run_producer(producer))
+            for producer in range(producer_count)
+        ]
+        try:
+            await asyncio.wait_for(first_wave.wait(), 3)
+            self.assertEqual(peak, Discord.MAX_PARALLEL_UPLOADS)
+            self.assertEqual(scheduler.active_count, Discord.MAX_PARALLEL_UPLOADS)
+            self.assertEqual(scheduler.active_payload_count, Discord.MAX_PARALLEL_UPLOADS)
+            self.assertEqual(
+                scheduler.pending_count,
+                producer_count * parts_per_producer - Discord.MAX_PARALLEL_UPLOADS,
+            )
+            self.assertEqual(loaded, Discord.MAX_PARALLEL_UPLOADS)
+            self.assertLessEqual(peak, 8)
+        finally:
+            gate.set()
+            await asyncio.gather(*producers, return_exceptions=True)
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.pending_count, 0)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
+
     async def test_payload_factory_is_not_called_while_waiting_for_slot(self):
         scheduler = FairUploadScheduler(1)
         release = asyncio.Event()
