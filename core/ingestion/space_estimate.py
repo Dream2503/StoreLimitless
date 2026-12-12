@@ -13,7 +13,6 @@ from core.ingestion.public_http import head, get, validate_public_url
 from yt_dlp import YoutubeDL
 
 from core.config import IS_ANDROID
-from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
@@ -67,6 +66,8 @@ def _http_size(link: str, referer: str | None = None) -> int | None:
 
 
 def _drive_size(link: str) -> int | None:
+    from core.utils.env import GOOGLE_API_KEY
+
     parsed = urlparse(link)
     file_id = parsed.path.split("/file/d/", 1)[1].split("/", 1)[0] if "/file/d/" in parsed.path else parse_qs(parsed.query).get("id", [None])[0]
     import re
@@ -82,6 +83,7 @@ def _drive_size(link: str) -> int | None:
 
 def _drive_folder_size(link: str) -> int | None:
     """Use public Drive metadata where available, falling back safely otherwise."""
+    from core.utils.env import GOOGLE_API_KEY
     import re
     from time import monotonic
     match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
