@@ -22,6 +22,7 @@ from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
 from core.storage import ConfigMeta, Storage
+from core.resources.manager import resource_manager
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_IDS, DISCORD_TOKEN
 from core.transfers.progress import Progress
@@ -287,7 +288,13 @@ class Discord(Storage, metaclass=ConfigMeta):
                 current.active_count or current.pending_count
             ) and cls._upload_scheduler_loop is not None and not cls._upload_scheduler_loop.is_closed():
                 raise RuntimeError("Discord upload scheduler is already active on another event loop")
-            cls._upload_scheduler = FairUploadScheduler(max(1, int(cls.MAX_PARALLEL_UPLOADS)))
+            cls._upload_scheduler = FairUploadScheduler(
+                max(1, int(cls.MAX_PARALLEL_UPLOADS)),
+                memory_manager=resource_manager,
+                payload_reservation_bytes=int(cls.MAX_SIZE),
+                resource_category="discord_upload_payload",
+                resource_priority=60,
+            )
             cls._upload_scheduler_loop = loop
         return cls._upload_scheduler
 
