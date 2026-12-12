@@ -116,6 +116,60 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.release(item, actual_bytes=11 * 1024**2)
         self.assertEqual(self.manager.reserved_bytes, 0)
 
+    async def test_future_reserved_bytes_are_incremental_across_observe_growth_and_release(self):
+        first = await self.manager.reserve(12 * 1024**2, category="accounting")
+        second = await self.manager.reserve(8 * 1024**2, category="accounting-second")
+        self.assertEqual(self.manager._future_reserved_bytes, 20 * 1024**2)
+
+        await self.manager.observe(first, 5 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 15 * 1024**2)
+
+        await self.manager.grow(first, 4 * 1024**2)
+        self.assertEqual(first.reserved_bytes, 16 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 19 * 1024**2)
+
+        await self.manager.observe(first, 25 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 8 * 1024**2)
+
+        await self.manager.release(second)
+        self.assertEqual(self.manager._future_reserved_bytes, 0)
+        await self.manager.release(first)
+        self.assertEqual(self.manager._future_reserved_bytes, 0)
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
+    async def test_growth_after_observed_bytes_exceed_estimate_updates_future_accounting(self):
+        item = await self.manager.reserve(8 * 1024**2, category="observed-growth")
+        await self.manager.observe(item, 12 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 0)
+
+        await self.manager.grow(item, 8 * 1024**2)
+        self.assertEqual(item.reserved_bytes, 16 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 4 * 1024**2)
+
+        await self.manager.observe(item, 20 * 1024**2)
+        self.assertEqual(self.manager._future_reserved_bytes, 0)
+        await self.manager.release(item)
+        self.assertEqual(self.manager._future_reserved_bytes, 0)
+
+    async def test_admission_reuses_os_sample_within_configured_interval(self):
+        calls = 0
+
+        def read_environment():
+            nonlocal calls
+            calls += 1
+            return self.environment.copy()
+
+        manager = MemoryResourceManager(self.config, memory_reader=read_environment)
+        manager._sampled_at = 0
+        first = await manager.reserve(1024, category="sample-one")
+        initial_calls = calls
+        self.assertGreater(initial_calls, 0)
+
+        second = await manager.reserve(1024, category="sample-two")
+        self.assertEqual(calls, initial_calls)
+        await manager.release(second)
+        await manager.release(first)
+
     async def test_cancellation_removes_waiter_or_releases_owned_reservation(self):
         first = await self.manager.reserve(100 * 1024**2, category="active")
         waiting = asyncio.create_task(self.manager.reserve(40 * 1024**2, category="waiting"))
