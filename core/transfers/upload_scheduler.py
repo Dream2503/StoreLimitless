@@ -140,8 +140,6 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if self._memory_manager is not None and job.memory_reservation is not None:
                 await self._memory_manager.observe(job.memory_reservation, payload_size)
             value = await job.upload_payload(payload)
-            if not job.result.done():
-                job.result.set_result(value)
         except CancelledError:
             if not job.result.done():
                 job.result.cancel()
@@ -165,6 +163,8 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                 job.payload_bytes = 0
             self._active -= 1
             self._pump()
+        if not job.result.done():
+            job.result.set_result(value)
 
     def _cancel(self, job: _UploadJob[PayloadT, ResultT], key: int) -> None:
         if job.worker is not None:
