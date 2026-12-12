@@ -36,6 +36,8 @@ jobs:
         run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_memory_pressure_monitor_starts_and_stops tests.test_resource_manager.MemoryResourceManagerTests.test_snapshot_after_manager_close_is_safe
       - name: Run streaming memory admission tests
         run: python -m unittest -v tests.test_streaming_memory_admission
+      - name: Run media and metadata memory admission tests
+        run: python -m unittest -v tests.test_media_memory_admission
       - name: Run Upload Manager benchmark smoke test
         run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
       - name: Run upload manager and Quick Tunnel Cloudflare tests
