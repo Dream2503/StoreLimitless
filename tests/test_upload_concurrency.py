@@ -121,6 +121,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
         payload = b"upload-payload" * 100
         wrappers = []
+        reader_backings = []
         sent_payloads = []
 
         class FakeDiscordFile:
@@ -129,6 +130,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 self.filename = filename
                 self.closed = False
                 wrappers.append(self)
+                reader_backings.append(fp._data)
             def close(self):
                 self.closed = True
                 self.fp.close()
@@ -154,8 +156,10 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(wrappers[0].fp, _ImmutableBytesReader)
         self.assertIsInstance(wrappers[1].fp, _ImmutableBytesReader)
         self.assertEqual(wrappers[0].filename, wrappers[1].filename)
-        self.assertIs(wrappers[0].fp._data, payload)
-        self.assertIs(wrappers[1].fp._data, payload)
+        self.assertIs(reader_backings[0], payload)
+        self.assertIs(reader_backings[1], payload)
+        self.assertEqual(wrappers[0].fp._data, b"")
+        self.assertEqual(wrappers[1].fp._data, b"")
     def test_production_upload_limit_is_eight(self):
         self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
 
