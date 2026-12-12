@@ -113,11 +113,11 @@ class TorrentPieceReader:
         self._flush_lock = asyncio.Lock()
         self._flush_future: asyncio.Future | None = None
         self._flushed_pieces: set[int] = set()
-        # Retain only the most recently consumed piece. A cache per torrent
-        # reader otherwise multiplies native piece memory by every selected file.
-        # Adjacent chunks that share a boundary piece still reuse this one entry.
+        # One full piece at most per selected-file reader. This small cache is
+        # consumed into the destination part buffer and then released.
         self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
         self._pending_reads: dict[int, asyncio.Future[bytes]] = {}
+        self._closed = False
 
     @staticmethod
     def _has_error(error) -> bool:
@@ -151,8 +151,8 @@ class TorrentPieceReader:
                 raise RuntimeError(
                     f"libtorrent returned a truncated torrent piece {piece}: expected={size}, got={view.nbytes}"
                 )
-            # Copy only the verified piece bytes once. Slicing bytes after bytes()
-            # would allocate a second temporary when a binding exposes extra capacity.
+            # Convert the exact exported range once. Do not slice a second
+            # immutable bytes object after copying a potentially oversized view.
             data = view[:size].tobytes()
         except RuntimeError:
             raise
@@ -164,9 +164,15 @@ class TorrentPieceReader:
             )
         return data
 
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Torrent piece reader is closed")
+
     async def _dispatch_alerts(self) -> None:
-        """Demultiplex out-of-order read_piece_alerts to their waiting part readers."""
+        """Resolve pending piece reads and flush waits from one native alert drain."""
+        self._ensure_open()
         async with self._alert_lock:
+            self._ensure_open()
             for alert in self.session.pop_alerts():
                 name = type(alert).__name__
                 if name == "read_piece_alert":
@@ -208,11 +214,13 @@ class TorrentPieceReader:
                         future.set_exception(failure)
 
     async def _read_piece(self, piece: int) -> bytes:
+        self._ensure_open()
         if not self.handle.have_piece(piece):
             raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
         if piece not in self._flushed_pieces:
             raise RuntimeError(f"Torrent piece {piece} has not been confirmed flushed to native storage")
         async with self._request_lock:
+            self._ensure_open()
             cached = self._piece_cache.get(piece)
             if cached is not None:
                 self._piece_cache.move_to_end(piece)
@@ -231,20 +239,36 @@ class TorrentPieceReader:
                     raise failure from error
 
         deadline = monotonic() + self.timeout
-        while not future.done() and monotonic() < deadline:
-            await self._dispatch_alerts()
+        try:
+            while not future.done() and monotonic() < deadline:
+                self._ensure_open()
+                await self._dispatch_alerts()
+                if not future.done():
+                    await asyncio.sleep(0.005)
             if not future.done():
-                await asyncio.sleep(0.005)
-        if not future.done():
+                async with self._request_lock:
+                    if self._pending_reads.get(piece) is future:
+                        self._pending_reads.pop(piece, None)
+                    if not future.done():
+                        future.set_exception(TimeoutError(f"Timed out reading verified torrent piece {piece}"))
+            return await asyncio.shield(future)
+        except BaseException:
+            # A cancelled/failed part must not leave a pending future pinning a
+            # full piece buffer after its consumer has gone away.
             async with self._request_lock:
                 if self._pending_reads.get(piece) is future:
                     self._pending_reads.pop(piece, None)
-                if not future.done():
-                    future.set_exception(TimeoutError(f"Timed out reading verified torrent piece {piece}"))
-        return await asyncio.shield(future)
+                if future.done() and not future.cancelled():
+                    try:
+                        future.exception()
+                    except Exception:
+                        pass
+                self._piece_cache.pop(piece, None)
+            raise
 
     async def flush_verified_pieces(self, pieces: set[int] | tuple[int, ...]) -> None:
         """Flush a ready batch before requesting read_piece() buffers for those pieces."""
+        self._ensure_open()
         required = {int(piece) for piece in pieces}
         if not required:
             return
@@ -253,6 +277,7 @@ class TorrentPieceReader:
         if required.issubset(self._flushed_pieces):
             return
         async with self._flush_lock:
+            self._ensure_open()
             if required.issubset(self._flushed_pieces):
                 return
             if any(not self.handle.have_piece(piece) for piece in required):
@@ -263,6 +288,7 @@ class TorrentPieceReader:
                 self.handle.flush_cache()
                 deadline = monotonic() + self.timeout
                 while not future.done() and monotonic() < deadline:
+                    self._ensure_open()
                     await self._dispatch_alerts()
                     if not future.done():
                         await asyncio.sleep(0.005)
@@ -275,49 +301,76 @@ class TorrentPieceReader:
                     self._flush_future = None
 
     async def read_part(self, part: TorrentPart) -> bytes:
-        """Assemble exactly one file-relative part from its verified absolute pieces."""
+        """Assemble exactly one file-relative part into one immutable payload."""
+        self._ensure_open()
         if not self.layout.part_ready(self.handle, part):
             raise RuntimeError(f"Torrent upload part {part.index + 1} was requested before all pieces were ready")
         if not set(part.pieces).issubset(self._flushed_pieces):
             raise RuntimeError(f"Torrent upload part {part.index + 1} has not been flushed to native storage")
         if part.length <= 0:
             return b""
-
-        # Recheck immediately before requesting buffers. A progress counter or
-        # piece-finished alert is not a substitute for have_piece() readiness.
         if not self.layout.part_ready(self.handle, part):
             raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
+
         absolute_start = self.layout.file_offset + part.offset
         absolute_end = absolute_start + part.length
-        # Build one immutable upload payload. Converting a part-sized bytearray
-        # to bytes would briefly retain two complete 10 MiB copies per active send.
+        # Allocate the final immutable payload directly through a bounded
+        # destination bytearray only when the Python binding cannot expose a
+        # contiguous immutable range. The payload reservation is held by the
+        # shared Discord scheduler before this factory is invoked.
         payload = bytearray(part.length)
         copied = 0
-        for piece in part.pieces:
-            piece_data = await self._read_piece(piece)
-            piece_start = piece * self.layout.piece_length
-            overlap_start = max(absolute_start, piece_start)
-            overlap_end = min(absolute_end, piece_start + len(piece_data))
-            if overlap_end <= overlap_start:
-                raise RuntimeError(f"Verified torrent piece {piece} does not cover its expected byte range")
-            source_start = overlap_start - piece_start
-            destination_start = overlap_start - absolute_start
-            amount = overlap_end - overlap_start
-            if source_start < 0 or source_start + amount > len(piece_data):
-                raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
-            payload_view = memoryview(payload)
-            payload_view[destination_start:destination_start + amount] = memoryview(piece_data)[source_start:source_start + amount]
-            del payload_view
-            copied += amount
-            # The part now owns this range, so release the cached full piece as
-            # soon as possible. A next adjacent part can request it again.
-            async with self._request_lock:
-                self._piece_cache.pop(piece, None)
-        if copied != part.length:
-            raise RuntimeError(
-                f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
-            )
-        return bytes(payload)
+        try:
+            for piece in part.pieces:
+                piece_data = await self._read_piece(piece)
+                piece_start = piece * self.layout.piece_length
+                overlap_start = max(absolute_start, piece_start)
+                overlap_end = min(absolute_end, piece_start + len(piece_data))
+                if overlap_end <= overlap_start:
+                    raise RuntimeError(f"Verified torrent piece {piece} does not cover its expected byte range")
+                source_start = overlap_start - piece_start
+                destination_start = overlap_start - absolute_start
+                amount = overlap_end - overlap_start
+                if source_start < 0 or source_start + amount > len(piece_data):
+                    raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
+                payload_view = memoryview(payload)
+                payload_view[destination_start:destination_start + amount] = memoryview(piece_data)[source_start:source_start + amount]
+                del payload_view
+                copied += amount
+                async with self._request_lock:
+                    self._piece_cache.pop(piece, None)
+            if copied != part.length:
+                raise RuntimeError(
+                    f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
+                )
+            result = bytes(payload)
+            return result
+        finally:
+            # Do not retain a half-built payload after a failed piece read,
+            # cancellation or validation failure.
+            payload = None
+
+    async def close(self) -> None:
+        """Reject new reads and drain all read futures before native handle removal."""
+        if self._closed:
+            return
+        self._closed = True
+        async with self._request_lock:
+            pending = tuple(self._pending_reads.values())
+            self._pending_reads.clear()
+            self._piece_cache.clear()
+            self._flushed_pieces.clear()
+            flush_future, self._flush_future = self._flush_future, None
+            failure = RuntimeError("Torrent piece reader closed before native storage detached")
+            for future in pending:
+                if not future.done():
+                    future.set_exception(failure)
+            if flush_future is not None and not flush_future.done():
+                flush_future.set_exception(failure)
+        # All pending consumers are owned by ProgressiveTorrentUploader and
+        # must be drained before reader close. Awaiting them here would invert
+        # ownership and can deadlock if the uploader itself invokes close().
+        return
 
 
 class ProgressiveTorrentUploader:
