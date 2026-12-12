@@ -23,7 +23,7 @@ import {clearSessionDirectoryCounts, writeSessionFavoriteCounts} from "./dashboa
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {openFileWith} from "./dashboard/openWith.js";
-import {localTransferCacheMode, compareFileIds, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
+import {localTransferCacheMode, compareFileIds, createUniqueId, decodePathSegment, endAuthSession, folderPathToRoute, formatFileSize, getFileIcon, getToken, logoutAuthSession, makeSelectionViewKey, zipSelectionName} from "./dashboard/utils.js";
 
 /** @typedef {"files" | "trash"} DashboardTab */
 /** @typedef {{icon: string, color: string}} FileIconStyle */
@@ -883,7 +883,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         const requestIdentity = `${directory}\0${cleanName}`;
         let idempotencyKey = folderCreateRequestKeysRef.current.get(requestIdentity);
         if (!idempotencyKey) {
-            idempotencyKey = crypto.randomUUID();
+            idempotencyKey = createUniqueId();
             folderCreateRequestKeysRef.current.set(requestIdentity, idempotencyKey);
         }
 
