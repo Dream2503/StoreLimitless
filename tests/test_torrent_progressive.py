@@ -335,6 +335,8 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         await reader.close()
         self.assertEqual(len(reader._piece_cache), 0)
         self.assertEqual(reader._pending_reads, {})
+        self.assertIsNone(reader.handle)
+        self.assertIsNone(reader.session)
         with self.assertRaisesRegex(RuntimeError, "closed"):
             await reader.read_part(layout.parts[0])
 
