@@ -740,6 +740,27 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(OSError, "empty attachment"):
                 await Discord._download_attachment("https://example.invalid/file", ClientTimeout(total=None), None)
 
+    async def test_download_attachment_accepts_response_without_content_length(self):
+        from unittest.mock import AsyncMock
+        from aiohttp import ClientTimeout
+        from core.discord_storage import Discord
+
+        payload = b"attachment-without-length"
+        class Content:
+            async def iter_chunked(self, size):
+                yield payload
+        class Context:
+            async def __aenter__(self):
+                return type("Response", (), {"status": 200, "content": Content()})()
+            async def __aexit__(self, *args):
+                return False
+        session = type("Session", (), {"get": lambda self, *args, **kwargs: Context()})()
+        with patch.object(Discord, "_get_download_session", new=AsyncMock(return_value=session)):
+            data = await Discord._download_attachment(
+                "https://example.invalid/file", ClientTimeout(total=None), None,
+            )
+        self.assertEqual(data, payload)
+
 
 if __name__ == "__main__":
     unittest.main()
