@@ -130,12 +130,14 @@ async def lifespan(application: FastAPI):
     from core.ingestion.sources import warm_torrent_metadata_discovery, close_torrent_metadata_discovery
     from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler
     from backend.server.services.upload_state import shutdown_upload_workers
+    from core.resources.manager import resource_manager
 
     # Validate standard hosting worker configuration before initializing transient state.
     validate_single_process_backend()
 
     try:
         await MemoryManager.initialize()
+        await resource_manager.start()
         write_log("INFO", Database, "LIFECYCLE", "server",
                   "Process-local state manager initialized; transient state starts empty")
         await start_disk_scheduler()
@@ -157,7 +159,10 @@ async def lifespan(application: FastAPI):
                 try:
                     await stop_disk_scheduler()
                 finally:
-                    await MemoryManager.close()
+                    try:
+                        await resource_manager.close()
+                    finally:
+                        await MemoryManager.close()
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)
