@@ -481,6 +481,12 @@ class ProgressiveTorrentUploader:
                     # budget rather than retaining an unbounded set of chunks.
                     async with chunk_payload_slot(self.storage):
                         payload = await self.reader.read_part(part)
+                        # Legacy adapters that expose only upload() predate
+                        # the scheduler's bytes-like payload contract. Preserve
+                        # their immutable-bytes API; production Discord uses
+                        # upload_part() above and keeps the single backing view.
+                        if isinstance(payload, memoryview):
+                            payload = payload.tobytes()
                         reference = await self.storage.upload(payload, filename, self.progress)
             except Exception as error:
                 # A piece reader can be imported by more than one legacy module
