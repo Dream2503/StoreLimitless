@@ -248,7 +248,7 @@ async def download_torrent_tasks(
         await remove_handle(session, handle, delete_files=True)
 
     async def close_native_session(session) -> None:
-        """Detach residual handles before deleting this task's root or releasing its lease."""
+        """Detach residual handles and drain retained alerts before releasing RAM."""
         if session is None:
             return
         try:
@@ -263,7 +263,7 @@ async def download_torrent_tasks(
         while True:
             handles = list(session.get_torrents())
             if not handles:
-                return
+                break
             for native_handle in handles:
                 try:
                     native_handle.pause()
@@ -280,6 +280,14 @@ async def download_torrent_tasks(
                     f"Waiting for isolated native session to release {len(handles)} handle(s)",
                 )
             await sleep(.05)
+
+        # Once the session reports no attached handles, no later storage/piece
+        # alert is needed by any file worker. Drop retained native alert objects
+        # before the session reference leaves scope and before RAM is released.
+        try:
+            session.pop_alerts()
+        except (AttributeError, RuntimeError, TypeError):
+            pass
 
     async def remove_task_root(task_root: Path) -> None:
         """Keep the task reservation until every native and local staging byte is gone."""
