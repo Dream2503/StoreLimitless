@@ -201,7 +201,7 @@ class _ImmutableBytesReader(IOBase):
             raise ValueError("Invalid seek whence")
         if position < 0:
             raise ValueError("Negative seek position")
-        self._position = min(position, len(self._data))
+        self._position = position
         return self._position
 
     def read(self, size: int = -1) -> bytes:
