@@ -67,6 +67,21 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         lower = await asyncio.wait_for(low, 1)
         await self.manager.release(lower)
 
+    async def test_growth_waits_behind_higher_priority_reservation(self):
+        first = await self.manager.reserve(64 * 1024**2, category="active", priority=10)
+        grow = asyncio.create_task(self.manager.grow(first, 32 * 1024**2))
+        await asyncio.sleep(0)
+        higher = asyncio.create_task(self.manager.reserve(64 * 1024**2, category="high", priority=90))
+        await asyncio.sleep(0)
+        await self.manager.release(first)
+        granted = await asyncio.wait_for(higher, 1)
+        self.assertEqual(granted.category, "high")
+        await self.manager.release(granted)
+        # The grow request is tied to an already released reservation and
+        # must fail rather than acquiring orphaned bytes.
+        with self.assertRaises(RuntimeError):
+            await asyncio.wait_for(grow, 1)
+        self.assertEqual(self.manager.reserved_bytes, 0)
     async def test_growth_and_observed_bytes(self):
         item = await self.manager.reserve(8 * 1024**2, category="grow")
         await self.manager.grow(item, 4 * 1024**2)
