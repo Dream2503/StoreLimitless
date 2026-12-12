@@ -125,10 +125,11 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         value: ResultT | None = None
         failure: Exception | None = None
         cancelled = False
+        payload: PayloadT | None = None
         try:
-            # The payload is not read/allocated until this job owns one of the
-            # global slots. Reserve process RAM before invoking the payload
-            # factory, then retain the reservation through all send retries.
+            # No payload object is created until a fair global slot is assigned
+            # and RAM admission succeeds. Keep the reservation for the whole
+            # retry/send lifetime.
             if self._memory_manager is not None and self._payload_reservation_bytes:
                 job.memory_reservation = await self._memory_manager.reserve(
                     self._payload_reservation_bytes,
@@ -151,23 +152,27 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         except Exception as error:
             failure = error
         finally:
-            if self._memory_manager is not None and job.memory_reservation is not None:
-                reservation, job.memory_reservation = job.memory_reservation, None
-                try:
-                    await shield(self._memory_manager.release(
-                        reservation,
-                        cancelled=cancelled,
-                        actual_bytes=job.payload_bytes,
-                    ))
-                except Exception as error:
-                    if failure is None:
-                        failure = error
+            # Drop the worker's strong reference before making the reservation
+            # available to another waiter. Any transport-owned view must have
+            # been closed by the upload callback by this point.
+            payload = None
             if job.payload_active:
                 self._active_payload_count = max(0, self._active_payload_count - 1)
                 job.payload_active = False
             if job.payload_bytes:
                 self._active_payload_bytes = max(0, self._active_payload_bytes - job.payload_bytes)
                 job.payload_bytes = 0
+            if self._memory_manager is not None and job.memory_reservation is not None:
+                reservation, job.memory_reservation = job.memory_reservation, None
+                try:
+                    await shield(self._memory_manager.release(
+                        reservation,
+                        cancelled=cancelled,
+                        actual_bytes=payload_size if 'payload_size' in locals() else 0,
+                    ))
+                except Exception as error:
+                    if failure is None:
+                        failure = error
             self._active -= 1
             self._pump()
 
