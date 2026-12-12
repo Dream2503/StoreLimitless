@@ -851,6 +851,9 @@ class UploadManager:
         parent = self._parent_jobs.get(parent_id)
         if parent is None:
             return
+        previous = (
+            parent.total_tasks, parent.progress_percent, parent.status, parent.completed_at,
+        )
         parent.total_tasks = parent._child_count
         parent.progress_percent = (
             min(100.0, parent.progress_bytes * 100.0 / parent.progress_total)
@@ -886,6 +889,12 @@ class UploadManager:
         else:
             parent.status = "pending"
             parent.completed_at = None
+
+        current = (
+            parent.total_tasks, parent.progress_percent, parent.status, parent.completed_at,
+        )
+        if current != previous:
+            self._invalidate_parent_snapshot(parent_id)
 
     def _apply_task_state_change(
         self, task: FileTask, before: tuple[FileTaskStatus, int, int],
@@ -1050,6 +1059,7 @@ class UploadManager:
         )
         task.estimated_size = estimated
         task.peak_staging_requirement = peak
+        self._invalidate_task_snapshot(task_id)
         self._apply_task_state_change(task, before)
         if task.status == FileTaskStatus.PENDING:
             self._apply_transition(
@@ -1078,6 +1088,7 @@ class UploadManager:
                 raise RuntimeError("Cannot retry a task before its previous attempt has drained")
             before = self._capture_parent_task_state(task)
             task.reset_for_retry()
+            self._invalidate_task_snapshot(task_id)
             self._apply_task_state_change(task, before)
         elif task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
             raise RuntimeError("Only a size-corrected waiting, failed, or cancelled task can be retried")
