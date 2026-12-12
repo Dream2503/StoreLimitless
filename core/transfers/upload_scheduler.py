@@ -47,12 +47,12 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
 
     @property
     def active_payload_bytes(self) -> int:
-        \"\"\"Bytes held by payload objects currently inside admitted workers.\"\"\"
+        """Bytes held by payload objects currently inside admitted workers."""
         return self._active_payload_bytes
 
     @property
     def peak_payload_bytes(self) -> int:
-        \"\"\"Peak admitted payload bytes since this scheduler was created.\"\"\"
+        """Peak admitted payload bytes since this scheduler was created."""
         return self._peak_payload_bytes
 
     async def submit(
