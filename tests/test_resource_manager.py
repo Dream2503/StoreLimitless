@@ -113,6 +113,28 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.grow(item, 0)
         await self.manager.release(item)
 
+    async def test_unavailable_system_and_process_metrics_fail_closed(self):
+        manager = MemoryResourceManager(self.config, memory_reader=lambda: {
+            "system_available_bytes": None, "cgroup_available_bytes": None,
+            "effective_available_bytes": None, "process_rss_bytes": None,
+            "system_total_bytes": None,
+        })
+        with self.assertRaises(asyncio.TimeoutError):
+            await manager.reserve(1, category="unknown-memory", timeout=0.01)
+        self.assertEqual(manager.reserved_bytes, 0)
+
+    async def test_memory_pressure_monitor_starts_and_stops(self):
+        await self.manager.start()
+        self.assertIsNotNone(self.manager._monitor_task)
+        await self.manager.stop()
+        self.assertIsNone(self.manager._monitor_task)
+
+    async def test_release_is_idempotent_for_already_released_reservation(self):
+        reservation = await self.manager.reserve(1024, category="idempotent")
+        await self.manager.release(reservation)
+        await self.manager.release(reservation)
+        self.assertEqual(self.manager.reserved_bytes, 0)
+
     async def test_snapshot_after_manager_close_is_safe(self):
         await self.manager.close()
         with self.assertRaises(MemoryPressureError):
