@@ -90,20 +90,23 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TypeError, "immutable bytes"):
             _ImmutableBytesReader(bytearray(b"mutable"))
 
-    def test_immutable_bytes_reader_accepts_readonly_memoryview(self):
+    def test_immutable_bytes_reader_accepts_readonly_memoryview_and_preserves_retry_source(self):
         from core.discord_storage import _ImmutableBytesReader
 
         backing = bytearray(b"torrent-payload")
         payload = memoryview(backing).toreadonly()
-        reader = _ImmutableBytesReader(payload)
-        self.assertTrue(reader.seekable())
-        self.assertTrue(reader.readable())
-        self.assertEqual(reader.read(7), b"torrent")
-        reader.seek(0)
-        self.assertEqual(reader.read(), b"torrent-payload")
-        reader.close()
-        with self.assertRaises(ValueError):
-            payload.tobytes()
+        # Each outer retry creates and closes a fresh wrapper, but the
+        # scheduler-owned source view must remain usable for the next attempt.
+        for _ in range(2):
+            reader = _ImmutableBytesReader(payload)
+            self.assertTrue(reader.seekable())
+            self.assertTrue(reader.readable())
+            self.assertEqual(reader.read(7), b"torrent")
+            reader.seek(0)
+            self.assertEqual(reader.read(), b"torrent-payload")
+            reader.close()
+            self.assertEqual(payload.tobytes(), b"torrent-payload")
+        payload.release()
     def test_immutable_bytes_reader_is_seekable_without_bytesio_copy(self):
         from io import BytesIO
         from core.discord_storage import _ImmutableBytesReader
