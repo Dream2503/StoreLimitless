@@ -353,9 +353,12 @@ class MemoryResourceManager:
             for item in self._reservations.values()
             if item.state is ReservationState.RESERVED
         )
+        # Priority gates apply in ELEVATED/HIGH without waiving the minimum
+        # free-memory floor. CRITICAL rejects new non-continuation work above;
+        # admitted continuations keep their stricter dedicated headroom floor.
         safe_headroom = (
             max(self.config.minimum_available_bytes, self.config.continuation_min_available_bytes)
-            if continuation else max(self.config.minimum_available_bytes, self.config.emergency_headroom_bytes)
+            if continuation else self.config.minimum_available_bytes
         )
         process_ceiling = min(
             self.config.critical_process_rss_bytes,

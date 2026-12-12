@@ -8,6 +8,13 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
+# Test-local placeholders prevent this module from initializing PostgreSQL.
+_test_connection = ModuleType("backend.database.connection")
+_test_connection.POOL = object()
+_test_connection.UserDict = dict
+_test_connection.DirectoryDict = dict
+_test_connection.FileDict = dict
+
 # Production credentials/configuration are intentionally local-only. Keep this
 # test isolated with the same harmless placeholders used by transfer tests.
 _test_env = ModuleType("core.utils.env")
@@ -15,17 +22,22 @@ _test_env.DATABASE_URL = ""
 _test_env.GOOGLE_API_KEY = ""
 _test_env.DISCORD_TOKEN = ""
 _test_env.DISCORD_FILE_DUMP_IDS = ()
-_test_connection = ModuleType("backend.database.connection")
-_test_connection.POOL = object()
-_test_connection.UserDict = dict
-_test_connection.DirectoryDict = dict
-_test_connection.FileDict = dict
-_env_patch = patch.dict(sys.modules, {
-    "core.utils.env": _test_env,
-    "backend.database.connection": _test_connection,
-})
-_env_patch.start()
-from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
+_MISSING = object()
+_previous_modules = {
+    name: sys.modules.get(name, _MISSING)
+    for name in ("core.utils.env", "backend.database.connection")
+}
+sys.modules["core.utils.env"] = _test_env
+sys.modules["backend.database.connection"] = _test_connection
+try:
+    from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
+finally:
+    for _name, _module in _previous_modules.items():
+        if _module is _MISSING:
+            sys.modules.pop(_name, None)
+        else:
+            sys.modules[_name] = _module
+
 import importlib.util
 _media_spec = importlib.util.spec_from_file_location(
     "core.media_process",

@@ -12,8 +12,8 @@ from core.transfers.upload_scheduler import FairUploadScheduler
 from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
 from core.transfers.progress import Progress
 
-# env.py is intentionally local-only. These tests use harmless import-time
-# placeholders, never the developer's credentials or local configuration.
+# env.py is intentionally local-only. Load Discord with harmless placeholders
+# without leaving a process-wide sys.modules patch active for other test files.
 _test_env = ModuleType("core.utils.env")
 _test_env.DISCORD_TOKEN = ""
 _test_env.DISCORD_FILE_DUMP_IDS = ()
@@ -23,20 +23,23 @@ _test_connection.POOL = object()
 _test_connection.UserDict = dict
 _test_connection.DirectoryDict = dict
 _test_connection.FileDict = dict
-_env_patch = patch.dict(
-    sys.modules,
-    {
-        "core.utils.env": _test_env,
-        "backend.database.connection": _test_connection,
-    },
-)
-_env_patch.start()
-
-from core.discord_storage import Discord
-
-
-def tearDownModule():
-    _env_patch.stop()
+_MISSING = object()
+_previous_modules = {
+    name: sys.modules.get(name, _MISSING)
+    for name in ("core.utils.env", "backend.database.connection")
+}
+sys.modules["core.utils.env"] = _test_env
+sys.modules["backend.database.connection"] = _test_connection
+try:
+    import importlib
+    _discord_storage = importlib.import_module("core.discord_storage")
+    Discord = _discord_storage.Discord
+finally:
+    for _name, _module in _previous_modules.items():
+        if _module is _MISSING:
+            sys.modules.pop(_name, None)
+        else:
+            sys.modules[_name] = _module
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
@@ -195,7 +198,7 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
     async def test_outer_discord_retry_recreates_closed_file_wrapper(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
-        from core.discord_storage import _ImmutableBytesReader
+        _ImmutableBytesReader = _discord_storage._ImmutableBytesReader
 
         payload = b"upload-payload" * 100
         wrappers = []
@@ -220,11 +223,15 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(id=123, attachments=[object()])
 
         fake_channel = SimpleNamespace(id=456, send=send)
-        with patch("core.discord_storage.discord.File", FakeDiscordFile), \
-             patch("core.discord_storage.run_coroutine_threadsafe", side_effect=lambda coro, loop: asyncio.get_running_loop().create_task(coro)), \
-             patch("core.discord_storage.wrap_future", side_effect=lambda future: asyncio.wrap_future(future)), \
-             patch("core.discord_storage.sleep", new=AsyncMock()), \
-             patch("core.discord_storage.Discord.LOOP", asyncio.get_running_loop(), create=True):
+        discord_file = patch.object(_discord_storage.discord, "File", FakeDiscordFile)
+        run_threadsafe = patch.object(
+            _discord_storage, "run_coroutine_threadsafe",
+            side_effect=lambda coro, loop: asyncio.get_running_loop().create_task(coro),
+        )
+        wrap = patch.object(_discord_storage, "wrap_future", side_effect=lambda future: future)
+        sleep = patch.object(_discord_storage, "sleep", new=AsyncMock())
+        loop = patch.object(Discord, "LOOP", asyncio.get_running_loop(), create=True)
+        with discord_file, run_threadsafe, wrap, sleep, loop:
             reference = await Discord._upload_to_channel(fake_channel, payload, "opaque.bin", Progress("x", "upload", len(payload)))
 
         self.assertEqual(reference, "456/123")

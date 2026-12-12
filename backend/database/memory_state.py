@@ -134,10 +134,14 @@ class ProcessMemory:
 
     async def _sweep_expired_locked(self, now: float, limit: int = 256) -> int:
         """Remove at most a bounded number of expired records."""
+        if limit <= 0:
+            return 0
         removed = 0
-        for key, expiry in self._expires_at.items():
-            if removed >= limit:
-                break
+        # Iterate over a bounded snapshot so deleting an expired entry cannot
+        # invalidate the dictionary iterator. Only the requested batch is
+        # copied, keeping cleanup work and temporary memory bounded.
+        candidates = list(self._expires_at.items())[:limit]
+        for key, expiry in candidates:
             if expiry > now:
                 continue
             self._values.pop(key, None)

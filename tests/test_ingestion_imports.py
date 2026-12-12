@@ -24,18 +24,26 @@ class _IngestionEnvSetup:
         connection.UserDict = dict
         connection.DirectoryDict = dict
         connection.FileDict = dict
-        cls._env_patch = patch.dict(
-            sys.modules,
-            {
-                "core.utils.env": env,
-                "backend.database.connection": connection,
-            },
-        )
-        cls._env_patch.start()
+        replacements = {
+            "core.utils.env": env,
+            "backend.database.connection": connection,
+        }
+        missing = object()
+        cls._previous_modules = {
+            name: sys.modules.get(name, missing) for name in replacements
+        }
+        sys.modules.update(replacements)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls._env_patch.stop()
+        def restore_test_modules():
+            for name, module in cls._previous_modules.items():
+                if module is missing:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+
+        # Restore only the two patched keys. Restoring the whole sys.modules
+        # dictionary can evict legitimate modules imported by these tests.
+        cls.addClassCleanup(restore_test_modules)
 
 
 class IngestionImportRegressionTests(_IngestionEnvSetup, unittest.TestCase):
