@@ -56,8 +56,40 @@ class ResourceManagerConfig:
     continuation_min_available_bytes: int = 64 * MIB
     torrent_session_reservation_bytes: int = 32 * MIB
 
-    @classmethod
-    def from_environment(cls) -> ResourceManagerConfig:
+    def __post_init__(self) -> None:
+        positive = {
+            "budget_bytes": self.budget_bytes,
+            "emergency_headroom_bytes": self.emergency_headroom_bytes,
+            "minimum_available_bytes": self.minimum_available_bytes,
+            "elevated_available_bytes": self.elevated_available_bytes,
+            "high_available_bytes": self.high_available_bytes,
+            "critical_available_bytes": self.critical_available_bytes,
+            "elevated_process_rss_bytes": self.elevated_process_rss_bytes,
+            "high_process_rss_bytes": self.high_process_rss_bytes,
+            "critical_process_rss_bytes": self.critical_process_rss_bytes,
+            "continuation_min_available_bytes": self.continuation_min_available_bytes,
+            "torrent_session_reservation_bytes": self.torrent_session_reservation_bytes,
+            "max_waiters": self.max_waiters,
+        }
+        invalid = [name for name, value in positive.items() if value <= 0]
+        if invalid:
+            raise ValueError(f"Resource Manager values must be positive: {', '.join(invalid)}")
+        if self.sample_interval_seconds < 1.0:
+            raise ValueError("sample_interval_seconds must be >= 1")
+        if not (self.critical_available_bytes < self.high_available_bytes < self.elevated_available_bytes):
+            raise ValueError("Available-memory pressure thresholds must satisfy CRITICAL < HIGH < ELEVATED")
+        if not (self.elevated_process_rss_bytes < self.high_process_rss_bytes < self.critical_process_rss_bytes):
+            raise ValueError("Process RSS thresholds must satisfy ELEVATED < HIGH < CRITICAL")
+        if self.emergency_headroom_bytes < 200 * MIB:
+            raise ValueError("emergency_headroom_bytes must be at least 200 MiB for the low-memory deployment profile")
+        if self.minimum_available_bytes < 64 * MIB:
+            raise ValueError("minimum_available_bytes must be at least 64 MiB")
+        if self.continuation_min_available_bytes < 32 * MIB:
+            raise ValueError("continuation_min_available_bytes must be at least 32 MiB")
+        if self.budget_bytes + self.emergency_headroom_bytes > self.critical_process_rss_bytes + self.emergency_headroom_bytes:
+            raise ValueError("Invalid process RSS ceiling")
+
+    @classmethod    def from_environment(cls) -> ResourceManagerConfig:
         def integer(name: str, default: int, *, minimum: int = 1) -> int:
             raw = os.environ.get(name)
             if raw is None or not raw.strip():
