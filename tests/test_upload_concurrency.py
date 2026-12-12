@@ -430,6 +430,44 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(0)
         self.assertEqual(manager.reserved_bytes, 0)
+    async def test_already_admitted_upload_can_continue_under_critical_pressure(self):
+        config = ResourceManagerConfig(
+            budget_bytes=8 * 1024 * 1024,
+            emergency_headroom_bytes=4 * 1024 * 1024,
+            minimum_available_bytes=1024 * 1024,
+            continuation_min_available_bytes=1024 * 1024,
+            elevated_available_bytes=64 * 1024 * 1024,
+            high_available_bytes=32 * 1024 * 1024,
+            critical_available_bytes=4 * 1024 * 1024,
+            elevated_process_rss_bytes=5 * 1024 * 1024,
+            high_process_rss_bytes=6 * 1024 * 1024,
+            critical_process_rss_bytes=7 * 1024 * 1024,
+        )
+        environment = {
+            "system_available_bytes": 2 * 1024 * 1024,
+            "cgroup_available_bytes": None,
+            "effective_available_bytes": 2 * 1024 * 1024,
+            "process_rss_bytes": 1024 * 1024,
+            "system_total_bytes": 1024 * 1024 * 1024,
+        }
+        manager = MemoryResourceManager(config, memory_reader=lambda: environment.copy())
+        self.assertEqual(manager.pressure.value, "CRITICAL")
+        with self.assertRaises(asyncio.TimeoutError):
+            await manager.reserve(256 * 1024, category="new-operation", timeout=0.01)
+
+        scheduler = FairUploadScheduler(
+            1, memory_manager=manager, payload_reservation_bytes=512 * 1024,
+            resource_priority=90, resource_continuation=True,
+        )
+        async def load():
+            self.assertEqual(manager.reserved_bytes, 512 * 1024)
+            return b"continuation-payload"
+        async def send(payload):
+            return str(len(payload))
+
+        result = await asyncio.wait_for(scheduler.submit(object(), load, send), 1)
+        self.assertEqual(result, str(len(b"continuation-payload")))
+        self.assertEqual(manager.reserved_bytes, 0)
     async def test_waiting_jobs_do_not_load_or_retain_payloads(self):
         scheduler = FairUploadScheduler(48)
         release = asyncio.Event()
