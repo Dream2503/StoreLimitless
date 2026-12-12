@@ -171,7 +171,7 @@ class TorrentPieceReader:
             raise RuntimeError("Torrent piece reader is closed")
 
     async def _dispatch_alerts(self) -> None:
-        """Resolve pending piece reads and flush waits from one native alert drain."""
+        """Resolve pending piece reads from the native session alert queue."""
         self._ensure_open()
         async with self._alert_lock:
             self._ensure_open()
@@ -265,12 +265,12 @@ class TorrentPieceReader:
         """Allow reads of complete, hash-verified pieces without flushing the cache.
 
         libtorrent's read_piece() is itself an asynchronous storage read and
-        completes through read_piece_alert. The storage thread orders that read
-        against pending writes and can serve data from its disk cache. Calling
-        flush_cache() for every progressive upload batch instead flushes the
-        entire torrent cache and closes file handles, adding expensive disk
-        barriers to the hot path. Reserve flush_cache() for final native handle
-        shutdown, where the importer must verify the staged file on disk.
+        completes through read_piece_alert. Await that operation instead of
+        forcing a torrent-wide cache flush before every progressive upload
+        batch. Repeated flush_cache() calls flush the entire torrent cache and
+        close file handles, adding expensive disk barriers to the hot path.
+        Reserve flush_cache() for final native handle shutdown, where the
+        importer must verify the staged file on disk.
         """
         self._ensure_open()
         required = {int(piece) for piece in pieces}
