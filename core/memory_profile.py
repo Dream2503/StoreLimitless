@@ -112,9 +112,12 @@ def _application_counts() -> dict[str, int | None]:
         result["parent_tasks"] = len(upload_manager._parent_jobs)
     except Exception:
         pass
-    memory_counts = _memory_manager_counts()
-    if memory_counts:
-        result.update(memory_counts)
+    try:
+        memory_counts = _memory_manager_counts()
+        if memory_counts:
+            result.update(memory_counts)
+    except Exception:
+        pass
     try:
         from core import cache
         result["cache_index_entries"] = len(cache.CACHE)
