@@ -271,6 +271,22 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
         self.assertEqual(handle.reads, [0, 1])
 
+    async def test_read_part_returns_read_only_view_without_copying_full_payload(self):
+        session = _Session()
+        data = bytes(range(32))
+        handle = _Handle(session, data, 4, ready=set(range(8)))
+        layout = TorrentPieceLayout(0, 16, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces(set(layout.file_pieces))
+        payload = await reader.read_part(layout.parts[0])
+        self.assertIsInstance(payload, memoryview)
+        self.assertTrue(payload.readonly)
+        self.assertEqual(payload.tobytes(), data[:8])
+        with self.assertRaises(TypeError):
+            payload[0] = 0
+        payload.release()
+        await reader.close()
+
     async def test_chunk_spanning_three_pieces_is_assembled_exactly(self):
         session = _Session()
         data = b"abcdefghijkl"
