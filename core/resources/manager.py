@@ -241,7 +241,11 @@ class MemoryResourceManager:
             return False
         if available is not None and available - amount < safe_headroom:
             return False
-        if rss is not None and rss + self._reserved_bytes + amount > self.config.budget_bytes:
+        # The reservation budget applies to declared incremental allocations.
+        # Existing RSS is a separate headroom signal and must not be added to
+        # the reservation total (otherwise a warm Python process can consume
+        # the whole budget before any work is admitted).
+        if rss is not None and rss + amount > self.config.critical_process_rss_bytes:
             return False
         return True
 
