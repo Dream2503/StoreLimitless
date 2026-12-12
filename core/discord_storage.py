@@ -378,7 +378,7 @@ class Discord(Storage, metaclass=ConfigMeta):
                 log_token = _upload_log_context.set(progress)
                 try:
                     send_future = run_coroutine_threadsafe(
-                        channel.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
+                        channel.send(file=discord.File(BytesIO(memoryview(chunk)), filename=attachment_name)),
                         Discord.LOOP,
                     )
                 finally:
