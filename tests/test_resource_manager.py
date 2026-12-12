@@ -19,7 +19,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             "system_available_bytes": 4 * 1024**3,
             "cgroup_available_bytes": None,
             "effective_available_bytes": 4 * 1024**3,
-            "process_rss_bytes": 100 * 1024**2,
+            "process_rss_bytes": 20 * 1024**2,
             "system_total_bytes": 8 * 1024**3,
         }
         self.config = ResourceManagerConfig(
