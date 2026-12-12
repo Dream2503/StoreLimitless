@@ -45,8 +45,8 @@ class MemoryProfilerTests(unittest.TestCase):
         with patch("core.memory_profile._upload_metrics", return_value={
             "discord_upload_active_payloads": 2,
             "discord_upload_active_payload_bytes": 2048,
-        }):
-            metrics = _upload_metrics()
+        }) as upload_metrics:
+            metrics = upload_metrics()
         self.assertEqual(metrics["discord_upload_active_payload_bytes"], 2048)
     def test_history_is_bounded(self):
         profiler = MemoryProfiler(history_limit=3)
