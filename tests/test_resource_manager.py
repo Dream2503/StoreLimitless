@@ -94,7 +94,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_removes_waiter_or_releases_owned_reservation(self):
         first = await self.manager.reserve(100 * 1024**2, category="active")
-        waiting = asyncio.create_task(self.manager.reserve(16 * 1024**2, category="waiting"))
+        waiting = asyncio.create_task(self.manager.reserve(40 * 1024**2, category="waiting"))
         for _ in range(20):
             if (await self.manager.snapshot())["waiting_count"] == 1:
                 break
