@@ -2317,6 +2317,30 @@ The default command does not enable `tracemalloc`. The `--trace` option enables 
 
 RSS/PSS includes Python and native allocations, while `tracemalloc` reports Python-traced allocations only. Their difference is not a reliable per-library attribution. Discord.py, aiohttp, FFmpeg, yt-dlp, libtorrent and compression/media extensions contribute to aggregate process memory; use native profilers or subsystem-specific measurements to attribute that footprint. Torrent sessions and active download buffers are not counted by a new retaining registry; their values are reported as unavailable until safe lifecycle instrumentation exists. A baseline report must be collected on the target host under representative idle, browser/HTTP upload, download, torrent, YouTube/FFmpeg, and streaming workloads. Do not infer a leak from one rising RSS sample; compare repeated steady-state and post-cleanup measurements.
 
+### Centralized memory Resource Manager
+
+StoreLimitless has a process-wide memory Resource Manager in `core/resources/manager.py`, separate from the Upload Manager's staging-disk reservations and Discord's part-send scheduler. It tracks operation reservations, resource categories, estimates and observed bytes, priority, waiting/reserved/released/cancelled state, and current memory pressure. Linux admission uses the most conservative available measurement between `/proc/meminfo` and cgroup memory headroom when present, and separately accounts for process RSS plus outstanding reservations. Missing host and process measurements fail closed. New work waits in a bounded, priority-aware queue and is woken by releases or periodic headroom rechecks; already admitted operations are not forcibly stopped when pressure rises.
+
+The initial default application memory budget is 512 MiB with 256 MiB emergency headroom. These are configurable starting values, not a claim that all StoreLimitless subsystems have already been integrated. The first production integration is the diskless streaming upload pipeline, which obtains a process reservation before it reads the source and continues to use its existing streaming-specific `MemoryByteBudget`. Disk reservations and Discord upload slots remain separate authorities.
+
+Configuration environment variables (values in MiB unless noted):
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `STORELIMITLESS_MEMORY_BUDGET_MIB` | `512` | Process-wide reservation budget |
+| `STORELIMITLESS_MEMORY_EMERGENCY_MIB` | `256` | Minimum free-memory headroom kept outside new reservations |
+| `STORELIMITLESS_MEMORY_MIN_AVAILABLE_MIB` | `96` | Additional minimum available-memory guard |
+| `STORELIMITLESS_MEMORY_ELEVATED_MIB` | `512` | Available-memory threshold for ELEVATED pressure |
+| `STORELIMITLESS_MEMORY_HIGH_MIB` | `320` | Available-memory threshold for HIGH pressure |
+| `STORELIMITLESS_MEMORY_CRITICAL_MIB` | `192` | Available-memory threshold for CRITICAL pressure |
+| `STORELIMITLESS_MEMORY_ELEVATED_RSS_MIB` | `384` | Process RSS threshold for ELEVATED pressure |
+| `STORELIMITLESS_MEMORY_HIGH_RSS_MIB` | `448` | Process RSS threshold for HIGH pressure |
+| `STORELIMITLESS_MEMORY_CRITICAL_RSS_MIB` | `512` | Process RSS threshold for CRITICAL pressure |
+| `STORELIMITLESS_MEMORY_SAMPLE_SECONDS` | `2` | Pressure-sampling interval |
+| `STORELIMITLESS_MEMORY_MAX_WAITERS` | `4096` | Maximum pending memory reservations |
+
+Pressure states are NORMAL, ELEVATED, HIGH and CRITICAL. They currently inform snapshots and new admission; there is no automatic cancellation of active uploads, torrent sessions, media processing, or cleanup. Native subprocess/thread-pool memory must be measured separately and will require explicit estimates before those operations are admitted through this manager. Do not infer that a null resource metric means zero usage. Continue collecting idle and active workload reports on the target VM before tuning the budget.
+
 ### Disk-space admission notes
 
 The scheduler maintains a safety reserve of 512 MiB to 2 GiB (2% of filesystem capacity, clamped to that range) and a per-job allocation margin of 1% or at least 16 MiB. It subtracts remaining reserved growth from measured free space rather than counting staged bytes twice. Queue positions are global across accounts on the same backend; only the owner's own ranks are returned. Admission is size-aware, allows bounded bypass for fitting work, and ages a blocked queue head. The three-active-lease per-account fairness cap applies only while multiple accounts have waiting work; when only one account is waiting, it may use every lease that fits the global byte budget. Unguarded unknown-size sources use conservative exclusive admission. Guarded unknown-size sources start with a 64 MiB seed lease and grow it before each over-budget write, waiting for capacity without monopolizing the entire staging volume. Media-processing reservations include simultaneous input and output staging. Failed/cancelled tasks release capacity only after writers stop and their private staging roots are removed; cleanup failure retains the lease and fails closed. Browser files must retain their originating browser tab until transfer finishes. Files larger than the total usable capacity are rejected. Native tools, external processes, filesystem behaviour and inaccurate metadata mean this is application-level protection, not an operating-system hard quota. Keep adequate free space and avoid unrelated heavy writes on the same volume. A paused active browser upload retains its reservation until completion or cancellation.
