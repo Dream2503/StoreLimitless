@@ -444,9 +444,9 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
             critical_process_rss_bytes=512 * 1024 * 1024,
         )
         environment = {
-            "system_available_bytes": 2 * 1024 * 1024,
+            "system_available_bytes": 128 * 1024 * 1024,
             "cgroup_available_bytes": None,
-            "effective_available_bytes": 2 * 1024 * 1024,
+            "effective_available_bytes": 128 * 1024 * 1024,
             "process_rss_bytes": 1024 * 1024,
             "system_total_bytes": 1024 * 1024 * 1024,
         }
