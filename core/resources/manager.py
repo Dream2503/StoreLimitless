@@ -175,6 +175,7 @@ class MemoryResourceManager:
         self._sampled_at = 0.0
         self._pressure = MemoryPressure.NORMAL
         self._closed = False
+        self._poll_interval = min(1.0, max(0.1, self.config.sample_interval_seconds))
 
     @property
     def pressure(self) -> MemoryPressure:
@@ -287,7 +288,10 @@ class MemoryResourceManager:
                             reservation.state = ReservationState.RESERVED
                             reservation.granted_at = monotonic()
                             return
-                        await self._condition.wait()
+                        try:
+                            await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
+                        except asyncio.TimeoutError:
+                            self._sampled_at = 0.0
 
                 if timeout is None:
                     await wait_for_admission()
@@ -321,12 +325,17 @@ class MemoryResourceManager:
             target = old + amount
             if target > self.config.budget_bytes:
                 raise MemoryPressureError("Grown memory reservation exceeds the configured budget")
-            await self._condition.wait_for(lambda: self._closed or self._can_admit(amount))
+            while not self._closed and not self._can_admit(amount):
+                try:
+                    await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
+                except asyncio.TimeoutError:
+                    self._sampled_at = 0.0
             if self._closed:
                 raise MemoryPressureError("Resource Manager is shutting down")
             self._reserved_bytes += amount
             reservation.estimated_bytes += amount
             reservation.reserved_bytes = target
+            self._condition.notify_all()
 
     async def observe(self, reservation: MemoryReservation, amount: int) -> None:
         if amount < 0:
@@ -418,6 +427,8 @@ class MemoryResourceManager:
 
     async def close(self) -> None:
         async with self._condition:
+            if self._closed:
+                return
             self._closed = True
             self._condition.notify_all()
 
