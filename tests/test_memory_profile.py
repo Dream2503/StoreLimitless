@@ -108,7 +108,7 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(counts["source_download_active_buffers"], 1)
         self.assertEqual(counts["source_download_reserved_bytes"], 2 * MIB)
         from core.memory_profile import MemoryProfiler
-        with patch("core.memory_profile.resource_manager", manager):
+        with patch("core.resources.manager.resource_manager", manager):
             profile = MemoryProfiler().snapshot()
         self.assertEqual(profile["metrics"]["torrent_sessions"], 1)
         self.assertEqual(profile["metrics"]["download_active_buffers"], 1)
