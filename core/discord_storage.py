@@ -160,19 +160,22 @@ class _RateLimitRetryLog(Filter):
 
 
 class _ImmutableBytesReader(IOBase):
-    """Seekable read-only IOBase view over immutable bytes without copying them.
+    """Seekable read-only IOBase view over immutable bytes or a read-only view.
 
     discord.File requires a readable and seekable IOBase. BytesIO(bytes) copies
-    the complete chunk, so this adapter provides the small interface aiohttp
-    consumes while keeping the immutable payload owned by the scheduler.
+    the complete chunk, so this adapter serves the small interface aiohttp
+    consumes while retaining the scheduler-owned payload/view.
     """
 
     __slots__ = ("_data", "_position", "_closed")
 
-    def __init__(self, data: bytes) -> None:
-        if not isinstance(data, bytes):
-            raise TypeError("Discord upload payload must be immutable bytes")
-        self._data = data
+    def __init__(self, data: bytes | memoryview) -> None:
+        if isinstance(data, bytes):
+            self._data = data
+        elif isinstance(data, memoryview) and data.readonly:
+            self._data = data
+        else:
+            raise TypeError("Discord upload payload must be immutable bytes or a read-only memoryview")
         self._position = 0
         self._closed = False
 
@@ -212,13 +215,13 @@ class _ImmutableBytesReader(IOBase):
             end = min(len(self._data), self._position + size)
         start = self._position
         self._position = end
-        # Slicing returns the bytes required by aiohttp. The original complete
-        # upload payload is never duplicated into a BytesIO backing buffer.
-        return self._data[start:end]
+        return bytes(self._data[start:end])
 
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            if isinstance(self._data, memoryview):
+                self._data.release()
             self._data = b""
             self._position = 0
         super().close()
@@ -382,8 +385,11 @@ class Discord(Storage, metaclass=ConfigMeta):
             payload = payload_factory()
             if hasattr(payload, "__await__"):
                 payload = await payload
-            if not isinstance(payload, bytes):
-                raise TypeError("Discord part payload factory must return bytes")
+            if not (
+                isinstance(payload, bytes)
+                or (isinstance(payload, memoryview) and payload.readonly)
+            ):
+                raise TypeError("Discord part payload factory must return immutable bytes or a read-only memoryview")
             return payload
 
         async def send_payload(chunk: bytes) -> str:
