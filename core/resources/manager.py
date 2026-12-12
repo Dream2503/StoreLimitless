@@ -52,6 +52,7 @@ class ResourceManagerConfig:
     sample_interval_seconds: float = 2.0
     max_waiters: int = 4096
     continuation_min_available_bytes: int = 64 * MIB
+    torrent_session_reservation_bytes: int = 32 * MIB
 
     @classmethod
     def from_environment(cls) -> ResourceManagerConfig:
@@ -77,6 +78,7 @@ class ResourceManagerConfig:
             sample_interval_seconds=max(1.0, float(os.environ.get("STORELIMITLESS_MEMORY_SAMPLE_SECONDS", "2"))),
             max_waiters=integer("STORELIMITLESS_MEMORY_MAX_WAITERS", 4096),
             continuation_min_available_bytes=integer("STORELIMITLESS_MEMORY_CONTINUATION_MIN_MIB", 64) * MIB,
+            torrent_session_reservation_bytes=integer("STORELIMITLESS_TORRENT_SESSION_MEMORY_MIB", 32) * MIB,
         )
 
 
@@ -447,6 +449,7 @@ class MemoryResourceManager:
                 "budget_bytes": self.config.budget_bytes,
                 "emergency_headroom_bytes": self.config.emergency_headroom_bytes,
                 "continuation_min_available_bytes": self.config.continuation_min_available_bytes,
+                "torrent_session_reservation_bytes": self.config.torrent_session_reservation_bytes,
                 "reserved_bytes": self._reserved_bytes,
                 "reservation_count": len(self._reservations),
                 "waiting_count": sum(len(items) for items in self._waiters.values()),
