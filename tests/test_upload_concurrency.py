@@ -142,6 +142,76 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await second_task, 2048)
         self.assertEqual(scheduler.active_payload_bytes, 0)
 
+    async def test_memory_admission_wait_does_not_consume_upload_slot(self):
+        class BlockingMemoryManager:
+            def __init__(self):
+                self.started = asyncio.Event()
+                self.release_admission = asyncio.Event()
+                self.released = 0
+
+            async def reserve(self, *args, **kwargs):
+                self.started.set()
+                await self.release_admission.wait()
+                return object()
+
+            async def observe(self, reservation, payload_size):
+                return None
+
+            async def release(self, reservation, **kwargs):
+                self.released += 1
+
+        memory = BlockingMemoryManager()
+        scheduler = FairUploadScheduler(
+            1, memory_manager=memory, payload_reservation_bytes=1024,
+        )
+        send_started = asyncio.Event()
+
+        async def load():
+            return b"payload"
+
+        async def send(payload):
+            send_started.set()
+            return len(payload)
+
+        task = asyncio.create_task(scheduler.submit("torrent-file", load, send))
+        await asyncio.wait_for(memory.started.wait(), 2)
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.admitting_count, 1)
+        self.assertEqual(scheduler.active_payload_count, 0)
+        self.assertFalse(send_started.is_set())
+
+        memory.release_admission.set()
+        self.assertEqual(await asyncio.wait_for(task, 2), len(b"payload"))
+        self.assertTrue(send_started.is_set())
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.admitting_count, 0)
+        self.assertEqual(memory.released, 1)
+
+    async def test_cancellation_while_waiting_for_memory_does_not_leak_admission(self):
+        class BlockingMemoryManager:
+            def __init__(self):
+                self.started = asyncio.Event()
+
+            async def reserve(self, *args, **kwargs):
+                self.started.set()
+                await asyncio.Event().wait()
+
+        memory = BlockingMemoryManager()
+        scheduler = FairUploadScheduler(
+            1, memory_manager=memory, payload_reservation_bytes=1024,
+        )
+        task = asyncio.create_task(scheduler.submit("torrent-file", lambda: b"x", lambda payload: payload))
+        await asyncio.wait_for(memory.started.wait(), 2)
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.admitting_count, 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+        self.assertEqual(scheduler.active_count, 0)
+        self.assertEqual(scheduler.admitting_count, 0)
+        self.assertEqual(scheduler.pending_count, 0)
+
     async def test_production_discord_scheduler_uses_global_resource_manager(self):
         from core.resources.manager import resource_manager
         scheduler = Discord._get_upload_scheduler()
