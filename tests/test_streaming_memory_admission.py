@@ -11,15 +11,15 @@ from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
 class StreamingMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     def _manager(self, available: int = 1024 * 1024 * 1024):
         config = ResourceManagerConfig(
-            budget_bytes=64 * 1024 * 1024,
-            emergency_headroom_bytes=8 * 1024 * 1024,
-            minimum_available_bytes=8 * 1024 * 1024,
-            elevated_available_bytes=128 * 1024 * 1024,
-            high_available_bytes=64 * 1024 * 1024,
-            critical_available_bytes=32 * 1024 * 1024,
-            elevated_process_rss_bytes=48 * 1024 * 1024,
-            high_process_rss_bytes=56 * 1024 * 1024,
-            critical_process_rss_bytes=60 * 1024 * 1024,
+            budget_bytes=512 * 1024 * 1024,
+            emergency_headroom_bytes=256 * 1024 * 1024,
+            minimum_available_bytes=64 * 1024 * 1024,
+            elevated_available_bytes=512 * 1024 * 1024,
+            high_available_bytes=320 * 1024 * 1024,
+            critical_available_bytes=192 * 1024 * 1024,
+            elevated_process_rss_bytes=384 * 1024 * 1024,
+            high_process_rss_bytes=448 * 1024 * 1024,
+            critical_process_rss_bytes=512 * 1024 * 1024,
         )
         env = {
             "system_available_bytes": available,
