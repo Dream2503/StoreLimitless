@@ -216,7 +216,12 @@ def read_memory_environment() -> dict[str, int | None]:
     cgroup_available = _read_cgroup_available()
     process_rss = _read_process_rss()
     if system_available is None or process_rss is None:
-        fallback = _read_windows_memory() if os.name == "nt" else _read_psutil_memory()
+        fallback = _read_windows_memory() if os.name == "nt" else {}
+        system_available = system_available if system_available is not None else fallback.get("system_available_bytes")
+        system_total = system_total if system_total is not None else fallback.get("system_total_bytes")
+        process_rss = process_rss if process_rss is not None else fallback.get("process_rss_bytes")
+    if system_available is None or process_rss is None:
+        fallback = _read_psutil_memory()
         system_available = system_available if system_available is not None else fallback.get("system_available_bytes")
         system_total = system_total if system_total is not None else fallback.get("system_total_bytes")
         process_rss = process_rss if process_rss is not None else fallback.get("process_rss_bytes")
