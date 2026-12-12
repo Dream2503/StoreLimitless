@@ -42,7 +42,7 @@ _tickets: dict[str, _IngestionUploadTicket] = {}
 MAX_BYPASS_WAIT_SECONDS: float | None = 30.0
 # Soft fairness cap: applied only while multiple accounts are competing.
 # A sole account may use every lease that fits the global byte budget.
-MAX_ACTIVE_PER_USER = 3
+MAX_ACTIVE_PER_USER = max(3, min(32, int(os.environ.get("STORELIMITLESS_MAX_ACTIVE_PER_USER", "16"))))
 INSTANCE_ID = uuid4().hex
 _MIB = 1024 ** 2
 _GIB = 1024 ** 3
