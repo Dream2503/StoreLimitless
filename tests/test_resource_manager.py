@@ -82,6 +82,20 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await asyncio.wait_for(grow, 1)
         self.assertEqual(self.manager.reserved_bytes, 0)
+    async def test_growth_preserves_critical_pressure_continuation(self):
+        self.config.minimum_available_bytes = 4 * 1024**2
+        self.config.continuation_min_available_bytes = 4 * 1024**2
+        self.environment["effective_available_bytes"] = 8 * 1024**2
+        self.manager._sampled_at = 0
+        reservation = await self.manager.reserve(
+            1024, category="active-send", priority=90, continuation=True,
+        )
+        self.assertEqual(self.manager.pressure, MemoryPressure.CRITICAL)
+        await self.manager.grow(reservation, 1024)
+        self.assertEqual(reservation.reserved_bytes, 2048)
+        self.assertTrue(reservation.continuation)
+        await self.manager.release(reservation)
+        self.assertEqual(self.manager.reserved_bytes, 0)
     async def test_growth_and_observed_bytes(self):
         item = await self.manager.reserve(8 * 1024**2, category="grow")
         await self.manager.grow(item, 4 * 1024**2)
