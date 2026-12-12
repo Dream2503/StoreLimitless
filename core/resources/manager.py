@@ -358,8 +358,7 @@ class MemoryResourceManager:
                         self._wake_event.set()
                         return
                     self._wake_event.clear()
-                try:
-                    await self._wake_event.wait()
+                await self._wake_event.wait()
         except BaseException:
             async with self._condition:
                 waiter.cancelled = True
