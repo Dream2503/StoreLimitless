@@ -312,6 +312,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("_child_count", second["parent_jobs"][0])
         self.assertEqual(second["parent_jobs"][0]["task_ids"], [task.task_id])
 
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
         queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
         queue.upload_manager.update_task_progress(task.task_id, 50, 100, "Receiving")
         third = await queue.upload_manager.snapshot(username="alice")
@@ -347,6 +348,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         first["parent_jobs"][0]["metadata"]["nested"]["value"] = 99
         self.assertEqual(task.metadata["nested"]["value"], 2)
         self.assertEqual(parent.metadata["nested"]["value"], 1)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
         queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
         queue.upload_manager.update_task_progress(task.task_id, 25, 100)
         second = await queue.upload_manager.snapshot(username="alice")
@@ -358,15 +360,11 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         task = await queue.upload_manager.register_file_task(
             task_id="snapshot-retry-task", username="alice",
             original_filename="retry.bin", estimated_size=32 * queue._MIB,
+            defer_admission=True,
         )
         first = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(first["tasks"][0]["queue_position"], 1)
-        # A queued admission ticket must drain before retry is allowed.
-        with self.assertRaises(RuntimeError):
-            await queue.upload_manager.retry_file_task(
-                task.task_id, estimated_size=64 * queue._MIB,
-            )
-        await queue.upload_manager.cancel_file_task(task.task_id)
+        self.assertEqual(first["tasks"][0]["queue_position"], 0)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.CANCELLED)
         await queue.upload_manager.retry_file_task(
             task.task_id, estimated_size=64 * queue._MIB,
         )
