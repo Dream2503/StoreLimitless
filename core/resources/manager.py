@@ -86,8 +86,6 @@ class ResourceManagerConfig:
             raise ValueError("minimum_available_bytes must be at least 64 MiB")
         if self.continuation_min_available_bytes < 32 * MIB:
             raise ValueError("continuation_min_available_bytes must be at least 32 MiB")
-        if self.budget_bytes + self.emergency_headroom_bytes > self.critical_process_rss_bytes + self.emergency_headroom_bytes:
-            raise ValueError("Invalid process RSS ceiling")
 
     @classmethod    def from_environment(cls) -> ResourceManagerConfig:
         def integer(name: str, default: int, *, minimum: int = 1) -> int:
