@@ -478,15 +478,21 @@ class ProgressiveTorrentUploader:
                     async with chunk_payload_slot(self.storage):
                         payload = await self.reader.read_part(part)
                         reference = await self.storage.upload(payload, filename, self.progress)
-            except TorrentPieceReadError:
-                # The piece reader is evaluated inside upload_part's lazy
-                # factory. submit() propagates this only after its worker has
-                # dropped the payload and released its scheduler slot/RAM lease.
-                await asyncio.sleep(self.retry_delay)
-                continue
-            except OSError:
-                # Transport failures use the same part index and re-enter the
-                # shared scheduler after the failed attempt has released state.
+            except Exception as error:
+                # A piece reader can be imported by more than one legacy module
+                # path in mixed test/runtime launchers. Match the dedicated
+                # exception by its class hierarchy name as well as identity,
+                # while leaving arbitrary RuntimeError/storage failures terminal.
+                retryable_piece_read = any(
+                    base.__name__ == "TorrentPieceReadError"
+                    for base in type(error).__mro__
+                )
+                if not isinstance(error, OSError) and not retryable_piece_read:
+                    raise
+                # Production upload_part propagates lazy-factory errors only
+                # after its worker drops the payload and releases the global
+                # scheduler slot and RAM reservation. Re-enter with the same
+                # original part index and do not retain this attempt's bytes.
                 await asyncio.sleep(self.retry_delay)
                 continue
 
