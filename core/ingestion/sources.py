@@ -273,6 +273,31 @@ def youtube_postprocessor_hook(data: Mapping[str, object], *, progress_state: Pr
         progress_state.merge.transfer = progress_state.merge.total
 
 
+def _find_android_youtube_streams(temp_dir: Path) -> tuple[Path, Path]:
+    """Find exactly one completed MP4 video and M4A audio file in one directory pass."""
+    video_path: Path | None = None
+    audio_path: Path | None = None
+    video_count = 0
+    audio_count = 0
+    for path in temp_dir.iterdir():
+        if not path.is_file() or path.name.endswith((".part", ".ytdl")):
+            continue
+        suffix = path.suffix.lower()
+        if suffix == ".mp4":
+            video_count += 1
+            video_path = path
+        elif suffix == ".m4a":
+            audio_count += 1
+            audio_path = path
+
+    if video_count != 1 or audio_count != 1 or video_path is None or audio_path is None:
+        raise RuntimeError(
+            "Android downloaded the separate YouTube streams, but could not "
+            "identify exactly one AVC video file and one AAC audio file."
+        )
+    return video_path, audio_path
+
+
 def _download_and_mux_android_youtube_streams(
         link: str,
         temp_dir: Path,
@@ -306,25 +331,8 @@ def _download_and_mux_android_youtube_streams(
             ) from error
         raise
 
-    downloaded_files: list[Path] = [
-        path for path in temp_dir.iterdir()
-        if path.is_file() and not path.name.endswith((".part", ".ytdl"))
-    ]
-    video_files: list[Path] = [
-        path for path in downloaded_files if path.suffix.lower() == ".mp4"
-    ]
-    audio_files: list[Path] = [
-        path for path in downloaded_files if path.suffix.lower() == ".m4a"
-    ]
+    video_path, audio_path = _find_android_youtube_streams(temp_dir)
 
-    if len(video_files) != 1 or len(audio_files) != 1:
-        raise RuntimeError(
-            "Android downloaded the separate YouTube streams, but could not "
-            "identify exactly one AVC video file and one AAC audio file."
-        )
-
-    video_path: Path = video_files[0]
-    audio_path: Path = audio_files[0]
     output_name: str = safe_filename(Path(file.name).stem or "youtube-video")
     output_path: Path = temp_dir / f"{output_name}.mp4"
     merge_size: int = video_path.stat().st_size + audio_path.stat().st_size

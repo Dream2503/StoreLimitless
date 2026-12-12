@@ -105,5 +105,78 @@ class IngestionImportRegressionTests(unittest.TestCase):
         self.assertTrue(callable(ensure_torrent_directory))
 
 
+class BoundedListingReadTests(unittest.TestCase):
+    def test_streaming_decoder_handles_multibyte_characters_across_chunks(self):
+        from core.ingestion.http_directory_listing import _read_html
+
+        class Response:
+            encoding = "utf-8"
+            headers = {}
+
+            def iter_content(self, chunk_size):
+                self.chunk_size = chunk_size
+                yield b"<a>caf" + bytes((0xC3,))
+                yield bytes((0xA9,)) + b"</a>"
+
+        response = Response()
+        self.assertEqual(_read_html(response), "<a>café</a>")
+        self.assertEqual(response.chunk_size, 64 * 1024)
+
+    def test_listing_limit_is_checked_during_streaming(self):
+        from core.ingestion import http_directory_listing as listing
+
+        class Response:
+            encoding = "utf-8"
+            headers = {}
+
+            def iter_content(self, chunk_size):
+                yield b"x" * listing.MAX_LISTING_BYTES
+                yield b"x"
+
+        with self.assertRaisesRegex(OSError, "safety limit"):
+            listing._read_html(Response())
+
+    def test_anchor_parser_discards_unneeded_attributes(self):
+        from core.ingestion.http_directory_listing import _AnchorParser
+
+        parser = _AnchorParser()
+        parser.feed(
+            '<a href="/movie.mkv" class="file" title="Movie" data-type="file" '
+            'download="movie.mkv" style="unused" onclick="unused()">Movie</a>'
+        )
+        self.assertEqual(parser.links, [{
+            "href": "/movie.mkv", "class": "file", "title": "Movie",
+            "data-type": "file", "download": "movie.mkv", "text": "Movie",
+        }])
+
+
+class YouTubeAndroidFileScanTests(unittest.TestCase):
+    def test_android_scan_selects_exact_video_and_audio_pair(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core.ingestion.sources import _find_android_youtube_streams
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            video, audio = root / "video.137.mp4", root / "audio.140.m4a"
+            video.touch()
+            audio.touch()
+            (root / "partial.mp4.part").touch()
+            self.assertEqual(_find_android_youtube_streams(root), (video, audio))
+
+    def test_android_scan_rejects_ambiguous_streams(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core.ingestion.sources import _find_android_youtube_streams
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "one.mp4").touch()
+            (root / "two.mp4").touch()
+            (root / "audio.m4a").touch()
+            with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                _find_android_youtube_streams(root)
+
+
 if __name__ == "__main__":
     unittest.main()

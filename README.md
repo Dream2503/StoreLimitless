@@ -657,6 +657,7 @@ The server chooses the downloader from the URL host or URI scheme:
   `YouTubeMediaMuxer.kt` helper with Android `MediaExtractor` and `MediaMuxer` to copy the encoded samples into one MP4 without decoding or
   re-encoding. This fallback requires compatible AVC/AAC streams and Android 8.0 (API 26) or newer for platform MP4 B-frame muxing; sources without
   those compatible formats must be imported using the desktop version.
+  Listing HTML is decoded incrementally under the existing 4 MiB limit, and the parser retains only anchor attributes needed for safe URL handling and selection. Android's separate-stream fallback identifies its MP4/M4A pair in one directory pass. These are memory-lifetime changes only; listing/page/file limits, selected entries, the two-worker playlist cap, Google Drive GuardedWriter staging, and Upload Manager reservations remain unchanged.
 - **Magnet links** (`magnet:?xt=urn:btih:...` or `magnet:?xt=urn:btmh:...`) use the `libtorrent` engine. A single magnet task can import several
   selected files from the same torrent. Progress reports peer discovery, metadata retrieval, downloading, and file-level upload progress.
 For a direct-download example, submit a single source URL such as:
