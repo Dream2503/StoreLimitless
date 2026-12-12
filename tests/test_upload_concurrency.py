@@ -345,15 +345,15 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scheduler.active_payload_bytes, 0)
     def _resource_manager(self):
         config = ResourceManagerConfig(
-            budget_bytes=8 * 1024 * 1024,
-            emergency_headroom_bytes=1024 * 1024,
-            minimum_available_bytes=1024 * 1024,
-            elevated_available_bytes=128 * 1024 * 1024,
-            high_available_bytes=64 * 1024 * 1024,
-            critical_available_bytes=32 * 1024 * 1024,
-            elevated_process_rss_bytes=16 * 1024 * 1024,
-            high_process_rss_bytes=24 * 1024 * 1024,
-            critical_process_rss_bytes=32 * 1024 * 1024,
+            budget_bytes=512 * 1024 * 1024,
+            emergency_headroom_bytes=256 * 1024 * 1024,
+            minimum_available_bytes=64 * 1024 * 1024,
+            elevated_available_bytes=512 * 1024 * 1024,
+            high_available_bytes=320 * 1024 * 1024,
+            critical_available_bytes=192 * 1024 * 1024,
+            elevated_process_rss_bytes=384 * 1024 * 1024,
+            high_process_rss_bytes=448 * 1024 * 1024,
+            critical_process_rss_bytes=512 * 1024 * 1024,
         )
         environment = {
             "system_available_bytes": 1024 * 1024 * 1024,
@@ -432,16 +432,16 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.reserved_bytes, 0)
     async def test_already_admitted_upload_can_continue_under_critical_pressure(self):
         config = ResourceManagerConfig(
-            budget_bytes=8 * 1024 * 1024,
-            emergency_headroom_bytes=4 * 1024 * 1024,
-            minimum_available_bytes=1024 * 1024,
-            continuation_min_available_bytes=1024 * 1024,
-            elevated_available_bytes=64 * 1024 * 1024,
-            high_available_bytes=32 * 1024 * 1024,
-            critical_available_bytes=4 * 1024 * 1024,
-            elevated_process_rss_bytes=5 * 1024 * 1024,
-            high_process_rss_bytes=6 * 1024 * 1024,
-            critical_process_rss_bytes=7 * 1024 * 1024,
+            budget_bytes=512 * 1024 * 1024,
+            emergency_headroom_bytes=256 * 1024 * 1024,
+            minimum_available_bytes=64 * 1024 * 1024,
+            continuation_min_available_bytes=64 * 1024 * 1024,
+            elevated_available_bytes=512 * 1024 * 1024,
+            high_available_bytes=320 * 1024 * 1024,
+            critical_available_bytes=192 * 1024 * 1024,
+            elevated_process_rss_bytes=384 * 1024 * 1024,
+            high_process_rss_bytes=448 * 1024 * 1024,
+            critical_process_rss_bytes=512 * 1024 * 1024,
         )
         environment = {
             "system_available_bytes": 2 * 1024 * 1024,
