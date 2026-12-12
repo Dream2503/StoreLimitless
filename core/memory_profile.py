@@ -250,6 +250,11 @@ class MemoryProfiler:
                 if item.category in {"discord_attachment_download", "discord_attachment_stream"}
             ]
             upload = [item for item in reservations if item.category == "discord_upload_payload"]
+            torrent = [item for item in reservations if item.category == "libtorrent_session"]
+            source = [item for item in reservations if item.category == "source_download_buffer"]
+            media = [item for item in reservations if item.category in {
+                "youtube_media_processing", "youtube_playlist_metadata", "youtube_size_metadata",
+            }]
             return {
                 **env,
                 "pressure": resource_manager.pressure.value,
@@ -263,6 +268,12 @@ class MemoryProfiler:
                 "download_reserved_bytes": sum(item.reserved_bytes for item in download),
                 "active_upload_payload_reservations": len(upload),
                 "upload_payload_reserved_bytes": sum(item.reserved_bytes for item in upload),
+                "active_torrent_sessions": len(torrent),
+                "torrent_session_reserved_bytes": sum(item.reserved_bytes for item in torrent),
+                "active_source_download_buffers": len(source),
+                "source_download_reserved_bytes": sum(item.reserved_bytes for item in source),
+                "active_media_processing_reservations": len(media),
+                "media_processing_reserved_bytes": sum(item.reserved_bytes for item in media),
                 "reservation_categories": categories,
             }
         except Exception:
