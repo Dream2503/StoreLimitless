@@ -172,6 +172,12 @@ class _ImmutableBytesReader(IOBase):
     __slots__ = ("_data", "_position", "_closed")
 
     def __init__(self, data: bytes | memoryview) -> None:
+        # Initialize every field before validation: IOBase may call close() on
+        # a partially constructed instance when the payload type is rejected.
+        super().__init__()
+        self._data = b""
+        self._position = 0
+        self._closed = False
         if isinstance(data, bytes):
             self._data = data
         elif isinstance(data, memoryview) and data.readonly:
@@ -181,9 +187,6 @@ class _ImmutableBytesReader(IOBase):
             self._data = memoryview(data)
         else:
             raise TypeError("Discord upload payload must be immutable bytes or a read-only memoryview")
-        self._position = 0
-        self._closed = False
-
     def readable(self) -> bool:
         return not self._closed
 

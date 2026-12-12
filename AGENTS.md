@@ -333,13 +333,21 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+- **2026-12-13:** `_ImmutableBytesReader` initializes its close-state and backing buffer before payload validation, so `IOBase` cleanup of rejected mutable payloads cannot emit an ignored destructor exception.
+
 - **2026-12-13:** Upload Manager and Discord scheduler regression tests now derive admission and concurrency expectations from the configured production limits instead of stale hard-coded values; the CI stress-test selector matches the renamed test.
+
+
 
 - **2026-12-13:** The Discord storage module explicitly imports `os` for its configurable upload scheduler. The desktop/server dependency list installs `audioop-lts` on Python 3.13+, and backend CI exercises Python 3.13 so discord.py no longer triggers Python 3.12's stdlib `audioop` deprecation warning. The native libtorrent regression job remains on Python 3.12.
 
 
 
+
+
 - **2026-12-13:** Native torrent metadata now uses `torrent_info.layout()` and fixtures use the `create_file_entry` constructor instead of deprecated libtorrent APIs. Media admission tests scope local-only environment/database stubs to module imports. The custom application log stream is closed at process exit to avoid an unclosed-file warning.
+
+
 
 
 
@@ -353,7 +361,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-13:** Resource Manager regression tests use standard `unittest` fixtures and must remain read-only: test execution must never rewrite source test files. Preserve method-level indentation and blank-line separation when adding cases. The root `./test.sh` runs Python `unittest` discovery and every Node.js `*.test.mjs` / `*.spec.mjs` suite under `tests/`; it fails fast, reports missing runtimes, and does not install dependencies or activate a virtual environment.
+
+
 
 
 
@@ -371,7 +383,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-12:** Torrent tray rows distinguish zero acknowledged bytes from an active submitted upload: when the backend marks `upload_active` and no part acknowledgement has arrived, the upload bar animates and explicitly says confirmation is pending. Confirmed byte counts and measured rates remain unchanged; the UI does not invent in-flight byte or speed estimates.
+
+
 
 
 
@@ -389,16 +405,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-12:** Progressive torrent parts now use libtorrent's asynchronous `read_piece()` / `read_piece_alert` path directly after hash-verified piece readiness; they no longer call `flush_cache()` for every ready batch. A cache flush is a torrent-wide disk barrier that closes file handles, so it remains only at final native-handle shutdown before the staged file is verified. The session factory still enables storage/error/status alerts before handle creation. Regression coverage proves progressive reads complete without a cache-flush alert; native final-flush/storage-safety coverage remains separate.
 
 
-
-
-
-
-
-
-- **2026-12-12:** Resource Manager admission applies ELEVATED/HIGH priority gates without waiving the minimum available-memory floor, global reservation budget, or process RSS ceiling. CRITICAL rejects new work except high-priority continuations that preserve the dedicated continuation headroom. ProcessMemory expiry sweeping snapshots only a bounded batch before deleting entries. Test-only `core.utils.env` and database-connection module patches are scoped or restored so test collection order cannot leak fake configuration into unrelated modules.
 
 
 
