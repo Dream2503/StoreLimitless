@@ -168,7 +168,6 @@ class MemoryResourceManager:
         self.config = config or ResourceManagerConfig.from_environment()
         self._memory_reader = memory_reader
         self._condition = asyncio.Condition()
-        self._wake_event = asyncio.Event()
         self._reservations: dict[str, MemoryReservation] = {}
         self._waiters: dict[int, list[MemoryReservation]] = {}
         self._reserved_bytes = 0
@@ -176,7 +175,6 @@ class MemoryResourceManager:
         self._sampled_at = 0.0
         self._pressure = MemoryPressure.NORMAL
         self._closed = False
-        self._poll_interval = min(1.0, max(0.1, self.config.sample_interval_seconds))
         self._monitor_task: asyncio.Task[None] | None = None
 
     @property
@@ -239,13 +237,14 @@ class MemoryResourceManager:
         # bytes are already represented by current process/system memory and
         # must not be counted a second time.
         future_reserved = sum(
-            max(0, item.reserved_bytes - item.observed_bytes)
+            max(0, item.reserved_bytes - min(item.observed_bytes, item.reserved_bytes))
             for item in self._reservations.values()
             if item.state is ReservationState.RESERVED
         )
-        safe_headroom = max(
-            self.config.minimum_available_bytes,
-            self.config.emergency_headroom_bytes,
+        safe_headroom = max(self.config.minimum_available_bytes, self.config.emergency_headroom_bytes)
+        process_ceiling = min(
+            self.config.critical_process_rss_bytes,
+            self.config.budget_bytes + self.config.emergency_headroom_bytes,
         )
         # Unknown host memory is not treated as unlimited. At least one of
         # system/cgroup headroom or process RSS must be measurable.
@@ -253,7 +252,7 @@ class MemoryResourceManager:
             return False
         if available is not None and available - future_reserved - amount < safe_headroom:
             return False
-        if rss is not None and rss + future_reserved + amount > self.config.critical_process_rss_bytes:
+        if rss is not None and rss + future_reserved + amount > process_ceiling:
             return False
         return True
 
@@ -282,8 +281,8 @@ class MemoryResourceManager:
         )
 
         async def wait_for_admission() -> MemoryReservation:
-            while True:
-                async with self._condition:
+            async with self._condition:
+                while True:
                     if self._closed:
                         raise MemoryPressureError("Resource Manager is shutting down")
                     if self._next_waiter() is reservation and self._can_admit(amount, reservation.priority):
@@ -293,10 +292,8 @@ class MemoryResourceManager:
                         reservation.state = ReservationState.RESERVED
                         reservation.granted_at = monotonic()
                         self._condition.notify_all()
-                        self._wake_event.set()
                         return reservation
-                    self._wake_event.clear()
-                await self._wake_event.wait()
+                    await self._condition.wait()
 
         try:
             async with self._condition:
@@ -320,7 +317,6 @@ class MemoryResourceManager:
                 if self._reservations.get(reservation.operation_id) is reservation:
                     self._reservations.pop(reservation.operation_id, None)
                 self._condition.notify_all()
-                self._wake_event.set()
             raise
     def _remove_waiter(self, reservation: MemoryReservation) -> None:
         group = self._waiters.get(reservation.priority)
@@ -362,10 +358,8 @@ class MemoryResourceManager:
                         reservation.estimated_bytes += amount
                         reservation.reserved_bytes = target
                         self._condition.notify_all()
-                        self._wake_event.set()
                         return
-                    self._wake_event.clear()
-                await self._wake_event.wait()
+                    await self._condition.wait()
         except BaseException:
             async with self._condition:
                 waiter.cancelled = True
@@ -373,7 +367,6 @@ class MemoryResourceManager:
                 self._remove_waiter(waiter)
                 self._reservations.pop(waiter_id, None)
                 self._condition.notify_all()
-                self._wake_event.set()
             raise
     async def observe(self, reservation: MemoryReservation, amount: int) -> None:
         if amount < 0:
@@ -407,7 +400,6 @@ class MemoryResourceManager:
             reservation.state = ReservationState.CANCELLED if cancelled else ReservationState.RELEASED
             self._reservations.pop(reservation.operation_id, None)
             self._condition.notify_all()
-            self._wake_event.set()
 
     @asynccontextmanager
     async def reservation(
@@ -463,7 +455,6 @@ class MemoryResourceManager:
         async with self._condition:
             self._sampled_at = 0.0
             self._condition.notify_all()
-            self._wake_event.set()
 
     async def start(self) -> None:
         """Start lightweight periodic pressure sampling for the API lifecycle."""
@@ -499,7 +490,6 @@ class MemoryResourceManager:
                 return
             self._closed = True
             self._condition.notify_all()
-            self._wake_event.set()
 
 
 resource_manager = MemoryResourceManager()
