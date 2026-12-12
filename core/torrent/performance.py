@@ -2,7 +2,8 @@
 
 The C++ engine still verifies every piece and owns the existing staging files.
 These settings do not replace the storage backend, bypass trackers' rules, or
-change Discord upload concurrency.
+change Discord upload concurrency. The `parallel_file` profile is sized for
+many isolated selected-file sessions sharing a modest-memory host.
 """
 from __future__ import annotations
 
