@@ -6,7 +6,7 @@ waiting parts as lightweight callbacks instead of retaining chunk-sized buffers.
 
 from __future__ import annotations
 
-from asyncio import CancelledError, Future, Task, create_task, get_running_loop
+from asyncio import CancelledError, Future, Task, create_task, get_running_loop, shield
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -151,7 +151,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if self._memory_manager is not None and job.memory_reservation is not None:
                 reservation, job.memory_reservation = job.memory_reservation, None
                 try:
-                    await asyncio.shield(self._memory_manager.release(
+                    await shield(self._memory_manager.release(
                         reservation,
                         cancelled=cancelled,
                         actual_bytes=job.payload_bytes,
