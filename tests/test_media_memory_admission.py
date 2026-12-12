@@ -2,10 +2,29 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import ModuleType
+from unittest.mock import patch
 
+# Production credentials/configuration are intentionally local-only. Keep this
+# test isolated with the same harmless placeholders used by transfer tests.
+_test_env = ModuleType("core.utils.env")
+_test_env.DATABASE_URL = ""
+_test_env.GOOGLE_API_KEY = ""
+_test_env.DISCORD_TOKEN = ""
+_test_env.DISCORD_FILE_DUMP_IDS = ()
+_test_connection = ModuleType("backend.database.connection")
+_test_connection.POOL = object()
+_test_connection.UserDict = dict
+_test_connection.DirectoryDict = dict
+_test_connection.FileDict = dict
+_env_patch = patch.dict(sys.modules, {
+    "core.utils.env": _test_env,
+    "backend.database.connection": _test_connection,
+})
+_env_patch.start()
 from core.resources.manager import MemoryResourceManager, ResourceManagerConfig
 
 MIB = 1024 * 1024
