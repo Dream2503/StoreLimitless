@@ -87,7 +87,8 @@ class ResourceManagerConfig:
         if self.continuation_min_available_bytes < 32 * MIB:
             raise ValueError("continuation_min_available_bytes must be at least 32 MiB")
 
-    @classmethod    def from_environment(cls) -> ResourceManagerConfig:
+    @classmethod
+    def from_environment(cls) -> ResourceManagerConfig:
         def integer(name: str, default: int, *, minimum: int = 1) -> int:
             raw = os.environ.get(name)
             if raw is None or not raw.strip():
