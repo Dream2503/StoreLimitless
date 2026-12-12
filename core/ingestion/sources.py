@@ -573,7 +573,7 @@ def close_torrent_metadata_discovery() -> None:
 async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonObject:
     """Read verified magnet metadata without requesting the torrent payload."""
     info, _ = await torrent_metadata_discovery().resolve(link, timeout_seconds)
-    torrent_files = info.files()
+    torrent_files = info.layout()
     torrent_name = safe_torrent_component(str(info.name()))
     padding_check = getattr(torrent_files, "pad_file_at", None)
     entries: list[JsonObject] = []

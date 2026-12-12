@@ -597,7 +597,7 @@ async def download_torrent_tasks(
     try:
         progress.message = "Inspecting torrent metadata"
         info, peer_hints = await torrent_metadata_discovery().resolve(link)
-        torrent_files = info.files()
+        torrent_files = info.layout()
         torrent_name = safe_torrent_component(str(info.name()))
         progress.name = torrent_name
         file_count = int(torrent_files.num_files())

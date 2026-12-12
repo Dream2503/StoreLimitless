@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import platform
 import sys
@@ -84,6 +85,7 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH: Path = LOG_DIR / "logs.log"
 LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
+atexit.register(LOG_HANDLER.close)
 # Android runs the embedded backend in one application process. A thread lock
 # is sufficient there and avoids POSIX flock(), which Android shared storage
 # does not implement. Desktop keeps the inter-process FileLock.

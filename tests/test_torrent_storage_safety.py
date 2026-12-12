@@ -38,18 +38,19 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
 
-            storage = lt.file_storage()
-            for name, payload in payloads.items():
-                storage.add_file(f"bundle/{name}", len(payload))
+            file_entries = [
+                lt.create_file_entry(f"bundle/{name}", len(payload))
+                for name, payload in payloads.items()
+            ]
             piece_length = 16 * 1024
-            creator = lt.create_torrent(storage, piece_length)
+            creator = lt.create_torrent(file_entries, piece_length)
             all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 data = all_payload[start:start + piece_length]
                 creator.set_hash(piece, hashlib.sha1(data).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.files()
+            files = info.layout()
             index_by_name = {
                 Path(str(files.file_path(index))).name: index
                 for index in range(files.num_files())
@@ -292,17 +293,18 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
 
-            storage = lt.file_storage()
-            for name, payload in payloads.items():
-                storage.add_file(f"bundle/{name}", len(payload))
+            file_entries = [
+                lt.create_file_entry(f"bundle/{name}", len(payload))
+                for name, payload in payloads.items()
+            ]
             piece_length = 16 * 1024
             all_payload = payloads["a.bin"] + payloads["b.bin"]
-            creator = lt.create_torrent(storage, piece_length, lt.create_torrent.v1_only)
+            creator = lt.create_torrent(file_entries, piece_length, lt.create_torrent.v1_only)
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.files()
+            files = info.layout()
             self.assertEqual(files.num_files(), 2, "v1-only fixture must retain shared-piece file boundaries")
             self.assertEqual(int(files.file_offset(0)), 0)
             self.assertEqual(int(files.file_offset(1)), len(payloads["a.bin"]))
@@ -471,17 +473,18 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             }
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
-            storage = lt.file_storage()
-            for name, payload in payloads.items():
-                storage.add_file(f"bundle/{name}", len(payload))
+            file_entries = [
+                lt.create_file_entry(f"bundle/{name}", len(payload))
+                for name, payload in payloads.items()
+            ]
             piece_length = 16 * 1024
-            creator = lt.create_torrent(storage, piece_length)
+            creator = lt.create_torrent(file_entries, piece_length)
             all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.files()
+            files = info.layout()
             selected_index = next(
                 index for index in range(files.num_files())
                 if Path(str(files.file_path(index))).name == "b.bin"

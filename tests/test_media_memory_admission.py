@@ -38,7 +38,18 @@ finally:
         else:
             sys.modules[_name] = _module
 
+import importlib
 import importlib.util
+
+
+def _import_with_test_stubs(module_name: str):
+    with patch.dict(sys.modules, {
+        "core.utils.env": _test_env,
+        "backend.database.connection": _test_connection,
+    }):
+        return importlib.import_module(module_name)
+
+
 _media_spec = importlib.util.spec_from_file_location(
     "core.media_process",
     Path(__file__).resolve().parents[1] / "core" / "media_process.py",
@@ -78,7 +89,7 @@ def make_manager() -> MemoryResourceManager:
 class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_youtube_size_probe_reserves_before_yt_dlp_runs(self):
         manager = make_manager()
-        from core.ingestion import space_estimate
+        space_estimate = _import_with_test_stubs("core.ingestion.space_estimate")
 
         async def fake_to_thread(function, *args, **kwargs):
             if getattr(function, "__name__", "") == "validate_public_url":
@@ -100,7 +111,7 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_playlist_preview_reserves_before_yt_dlp_runs(self):
         manager = make_manager()
-        from core.ingestion import youtube_playlist
+        youtube_playlist = _import_with_test_stubs("core.ingestion.youtube_playlist")
 
         async def fake_to_thread(function, *args, **kwargs):
             active = [item for item in media_process.resource_manager._reservations.values()
