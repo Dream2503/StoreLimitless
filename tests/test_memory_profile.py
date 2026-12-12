@@ -28,6 +28,8 @@ class MemoryProfilerTests(unittest.TestCase):
         ):
             self.assertIn(key, sample)
         self.assertIn("file_tasks", sample["metrics"])
+        self.assertIn("process_memory_entries", sample["metrics"])
+        self.assertIn("process_memory_locks", sample["metrics"])
         self.assertIn("cache_index_entries", sample["metrics"])
         self.assertIn("discord_upload_active_payloads", sample["metrics"])
 
