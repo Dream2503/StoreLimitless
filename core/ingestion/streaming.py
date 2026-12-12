@@ -12,6 +12,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, aclosing
 from dataclasses import dataclass
 
+from core.resources.manager import MemoryResourceManager, resource_manager
+
 MIB = 1024 * 1024
 READ_BLOCK_SIZE = 256 * 1024
 DEFAULT_PAYLOAD_BUDGET = 128 * MIB
@@ -88,6 +90,8 @@ async def upload_binary_stream(
     block_size: int = READ_BLOCK_SIZE,
     pause_check: Callable[[], Awaitable[bool]] | None = None,
     counters: UploadCounters | None = None,
+    resources: MemoryResourceManager | None = None,
+    memory_priority: int = 50,
 ) -> UploadResult:
     """Overlap source reads with one ordered storage send, without payload files.
 
@@ -182,46 +186,51 @@ async def upload_binary_stream(
             counters.acknowledged += part.size
             del payload
 
-    # Reserve before either task reads any payload. A single session has a bounded
-    # producer/consumer pipeline even when the source is much faster than Discord.
-    async with budget.reserve(5 * chunk_size + 2 * block_size):
-        try:
-            task_group = getattr(asyncio, "TaskGroup", None)
-            if task_group is not None:
-                async with task_group() as tasks:
-                    tasks.create_task(produce())
-                    tasks.create_task(consume())
-            else:
-                # Bundled Linux builds may still run Python 3.10. Keep
-                # structured cancellation: a failed producer or consumer
-                # must not leave its sibling blocked on the bounded queue.
-                workers = (asyncio.create_task(produce()), asyncio.create_task(consume()))
-                group = asyncio.gather(*workers)
-                try:
-                    # Do not cascade a parent cancellation through gather
-                    # and then cancel the same worker a second time below.
-                    await asyncio.shield(group)
-                except BaseException:
-                    for worker in workers:
-                        if not worker.done():
-                            worker.cancel()
-                    cleanup = asyncio.gather(*workers, return_exceptions=True)
-                    while not cleanup.done():
-                        try:
-                            await asyncio.shield(cleanup)
-                        except asyncio.CancelledError:
-                            # Keep the memory reservation until cleanup and
-                            # any shielded acknowledgement have settled.
-                            continue
-                    cleanup.result()
-                    # Retrieve the original gather's exception as well if
-                    # the parent was cancelled before it completed.
-                    if group.done() and not group.cancelled():
-                        group.exception()
-                    raise
-        finally:
-            while not queue.empty():
-                queue.get_nowait()
+    # Keep the per-streaming byte budget and the process-wide admission budget
+    # separate. This operation acquires RAM before reading payload bytes.
+    manager = resources or resource_manager
+    reservation_bytes = 5 * chunk_size + 2 * block_size
+    async with manager.reservation(
+        reservation_bytes, category="streaming_upload", priority=memory_priority,
+    ):
+        async with budget.reserve(reservation_bytes):
+            try:
+                task_group = getattr(asyncio, "TaskGroup", None)
+                if task_group is not None:
+                    async with task_group() as tasks:
+                        tasks.create_task(produce())
+                        tasks.create_task(consume())
+                else:
+                    # Bundled Linux builds may still run Python 3.10. Keep
+                    # structured cancellation: a failed producer or consumer
+                    # must not leave its sibling blocked on the bounded queue.
+                    workers = (asyncio.create_task(produce()), asyncio.create_task(consume()))
+                    group = asyncio.gather(*workers)
+                    try:
+                        # Do not cascade a parent cancellation through gather
+                        # and then cancel the same worker a second time below.
+                        await asyncio.shield(group)
+                    except BaseException:
+                        for worker in workers:
+                            if not worker.done():
+                                worker.cancel()
+                        cleanup = asyncio.gather(*workers, return_exceptions=True)
+                        while not cleanup.done():
+                            try:
+                                await asyncio.shield(cleanup)
+                            except asyncio.CancelledError:
+                                # Keep the memory reservation until cleanup and
+                                # any shielded acknowledgement have settled.
+                                continue
+                        cleanup.result()
+                        # Retrieve the original gather's exception as well if
+                        # the parent was cancelled before it completed.
+                        if group.done() and not group.cancelled():
+                            group.exception()
+                        raise
+            finally:
+                while not queue.empty():
+                    queue.get_nowait()
     if counters.received != counters.acknowledged:
         raise RuntimeError("Upload ended without complete durable acknowledgements")
     return UploadResult(counters.received, digest.hexdigest(), tuple(parts))
