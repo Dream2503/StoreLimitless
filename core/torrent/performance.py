@@ -88,6 +88,13 @@ class TorrentPerformanceSettingsTests(unittest.TestCase):
         self.assertEqual(settings["connections_limit"], 320)
         self.assertEqual(settings["max_out_request_queue"], 1024)
 
+    def test_parallel_profile_does_not_assume_alert_queue_settings_exist(self):
+        settings = torrent_performance_settings(profile="parallel_file")
+        self.assertEqual(settings["aio_threads"], 1)
+        self.assertEqual(settings["hashing_threads"], 1)
+        self.assertNotIn("alert_queue_size", settings)
+        self.assertNotIn("alert_maximum_queue_size", settings)
+
 
 
 
