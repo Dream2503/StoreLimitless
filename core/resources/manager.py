@@ -273,17 +273,8 @@ class MemoryResourceManager:
             estimated_bytes=amount,
             priority=int(priority),
         )
-        try:
-            async with self._condition:
-                if self._closed:
-                    raise MemoryPressureError("Resource Manager is shutting down")
-                if reservation.operation_id in self._reservations:
-                    raise ValueError("Memory reservation operation_id already exists")
-                if sum(len(items) for items in self._waiters.values()) >= self.config.max_waiters:
-                    raise MemoryPressureError("Resource Manager wait queue is full")
-                self._reservations[reservation.operation_id] = reservation
-                self._waiters.setdefault(reservation.priority, []).append(reservation)
 
+        async def wait_for_admission() -> MemoryReservation:
             while True:
                 async with self._condition:
                     if self._closed:
@@ -297,12 +288,23 @@ class MemoryResourceManager:
                         self._condition.notify_all()
                         self._wake_event.set()
                         return reservation
-                    # Clear while holding the same lock used by release/grow.
-                    # A capacity change cannot be lost between this check and
-                    # releasing the lock before the await below.
                     self._wake_event.clear()
-                try:
-                    await self._wake_event.wait()
+                await self._wake_event.wait()
+
+        try:
+            async with self._condition:
+                if self._closed:
+                    raise MemoryPressureError("Resource Manager is shutting down")
+                if reservation.operation_id in self._reservations:
+                    raise ValueError("Memory reservation operation_id already exists")
+                if sum(len(items) for items in self._waiters.values()) >= self.config.max_waiters:
+                    raise MemoryPressureError("Resource Manager wait queue is full")
+                self._reservations[reservation.operation_id] = reservation
+                self._waiters.setdefault(reservation.priority, []).append(reservation)
+
+            if timeout is None:
+                return await wait_for_admission()
+            return await asyncio.wait_for(wait_for_admission(), timeout=max(0.0, timeout))
         except BaseException:
             async with self._condition:
                 reservation.cancelled = True
