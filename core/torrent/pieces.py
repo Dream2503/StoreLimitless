@@ -113,8 +113,9 @@ class TorrentPieceReader:
         self._flush_lock = asyncio.Lock()
         self._flush_future: asyncio.Future | None = None
         self._flushed_pieces: set[int] = set()
-        # Adjacent file chunks can share a boundary piece. Keep only two recent
-        # piece buffers so this optimization remains bounded independently of file size.
+        # Retain only the most recently consumed piece. A cache per torrent
+        # reader otherwise multiplies native piece memory by every selected file.
+        # Adjacent chunks that share a boundary piece still reuse this one entry.
         self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
         self._pending_reads: dict[int, asyncio.Future[bytes]] = {}
 
@@ -145,7 +146,16 @@ class TorrentPieceReader:
         if buffer is None or size <= 0:
             raise RuntimeError(f"libtorrent returned an empty buffer for verified torrent piece {piece}")
         try:
-            data = bytes(buffer)[:size]
+            view = memoryview(buffer)
+            if view.nbytes < size:
+                raise RuntimeError(
+                    f"libtorrent returned a truncated torrent piece {piece}: expected={size}, got={view.nbytes}"
+                )
+            # Copy only the verified piece bytes once. Slicing bytes after bytes()
+            # would allocate a second temporary when a binding exposes extra capacity.
+            data = view[:size].tobytes()
+        except RuntimeError:
+            raise
         except (TypeError, ValueError, BufferError) as error:
             raise RuntimeError(f"libtorrent returned an invalid buffer for torrent piece {piece}") from error
         if len(data) != size:
@@ -176,7 +186,7 @@ class TorrentPieceReader:
                             else:
                                 self._piece_cache[piece] = data
                                 self._piece_cache.move_to_end(piece)
-                                while len(self._piece_cache) > 2:
+                                while len(self._piece_cache) > 1:
                                     self._piece_cache.popitem(last=False)
                                 future.set_result(data)
                 elif name == "cache_flushed_alert":
@@ -279,6 +289,8 @@ class TorrentPieceReader:
             raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
         absolute_start = self.layout.file_offset + part.offset
         absolute_end = absolute_start + part.length
+        # Build one immutable upload payload. Converting a part-sized bytearray
+        # to bytes would briefly retain two complete 10 MiB copies per active send.
         payload = bytearray(part.length)
         copied = 0
         for piece in part.pieces:
@@ -293,8 +305,14 @@ class TorrentPieceReader:
             amount = overlap_end - overlap_start
             if source_start < 0 or source_start + amount > len(piece_data):
                 raise RuntimeError(f"Verified torrent piece {piece} returned an incomplete file range")
-            payload[destination_start:destination_start + amount] = piece_data[source_start:source_start + amount]
+            payload_view = memoryview(payload)
+            payload_view[destination_start:destination_start + amount] = memoryview(piece_data)[source_start:source_start + amount]
+            del payload_view
             copied += amount
+            # The part now owns this range, so release the cached full piece as
+            # soon as possible. A next adjacent part can request it again.
+            async with self._request_lock:
+                self._piece_cache.pop(piece, None)
         if copied != part.length:
             raise RuntimeError(
                 f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
