@@ -2,7 +2,7 @@ import {useModalBack} from "../../../useModalBack.js";
 import {useEffect, useRef, useState} from "react";
 import {useNavigate, useSearchParams} from "react-router-dom";
 import {getFilesFromDrop, getUploadRelativePath, sortUploadFiles} from "../uploadFiles.js";
-import {formatFileSize} from "../utils.js";
+import {createUniqueId, formatFileSize} from "../utils.js";
 import {API_URL, getDirectUploadApiUrl} from "../../../api.js";
 
 /** @typedef {{cancelled: boolean, paused: boolean, pauseWaiters?: Array<() => void>}} UploadCancelToken */
@@ -777,7 +777,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                         await createBatch(item.name, [payload]);
                     } catch (error) {
                         window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {
-                            detail: {jobId: `local-failure:${crypto.randomUUID()}`, name: item.name, kind: "file",
+                            detail: {jobId: `local-failure:${createUniqueId()}`, name: item.name, kind: "file",
                                 directory: payload.directory, totalItems: 1, localFailure: true,
                                 message: String(error.message || error), items: [{...payload, status: "error"}]},
                         }));
