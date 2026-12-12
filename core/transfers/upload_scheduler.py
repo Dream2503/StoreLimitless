@@ -23,6 +23,7 @@ class _UploadJob(Generic[PayloadT, ResultT]):
     upload_payload: Callable[[PayloadT], Awaitable[ResultT]]
     result: Future[ResultT]
     worker: Task[None] | None = None
+    payload_bytes: int = 0
 
 
 class FairUploadScheduler(Generic[PayloadT, ResultT]):
@@ -33,6 +34,8 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
         self._rotation: deque[int] = deque()
         self._active = 0
+        self._active_payload_bytes = 0
+        self._peak_payload_bytes = 0
 
     @property
     def active_count(self) -> int:
@@ -41,6 +44,16 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
     @property
     def pending_count(self) -> int:
         return sum(len(queue) for queue in self._queues.values())
+
+    @property
+    def active_payload_bytes(self) -> int:
+        \"\"\"Bytes held by payload objects currently inside admitted workers.\"\"\"
+        return self._active_payload_bytes
+
+    @property
+    def peak_payload_bytes(self) -> int:
+        \"\"\"Peak admitted payload bytes since this scheduler was created.\"\"\"
+        return self._peak_payload_bytes
 
     async def submit(
         self,
@@ -89,6 +102,10 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             # The payload is not read/allocated until this job owns one of the
             # global slots. The slot remains owned across all send retries.
             payload = await job.load_payload()
+            payload_size = len(payload) if isinstance(payload, (bytes, bytearray, memoryview)) else 0
+            job.payload_bytes = payload_size
+            self._active_payload_bytes += payload_size
+            self._peak_payload_bytes = max(self._peak_payload_bytes, self._active_payload_bytes)
             value = await job.upload_payload(payload)
             if not job.result.done():
                 job.result.set_result(value)
@@ -100,6 +117,9 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
             if not job.result.done():
                 job.result.set_exception(error)
         finally:
+            if job.payload_bytes:
+                self._active_payload_bytes = max(0, self._active_payload_bytes - job.payload_bytes)
+                job.payload_bytes = 0
             self._active -= 1
             self._pump()
 
