@@ -126,6 +126,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
         failure: Exception | None = None
         cancelled = False
         payload: PayloadT | None = None
+        payload_size = 0
         try:
             # No payload object is created until a fair global slot is assigned
             # and RAM admission succeeds. Keep the reservation for the whole
@@ -168,7 +169,7 @@ class FairUploadScheduler(Generic[PayloadT, ResultT]):
                     await shield(self._memory_manager.release(
                         reservation,
                         cancelled=cancelled,
-                        actual_bytes=payload_size if 'payload_size' in locals() else 0,
+                        actual_bytes=payload_size,
                     ))
                 except Exception as error:
                     if failure is None:
