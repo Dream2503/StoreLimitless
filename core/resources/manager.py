@@ -283,6 +283,10 @@ class MemoryResourceManager:
         self._reservations: dict[str, MemoryReservation] = {}
         self._waiters: dict[int, list[MemoryReservation]] = {}
         self._reserved_bytes = 0
+        # Remaining reserved bytes not yet reflected in process/system samples.
+        # Maintain this aggregate incrementally instead of scanning every active
+        # reservation and allocating a generator/list on each admission attempt.
+        self._future_reserved_bytes = 0
         self._sample_cache: dict[str, int | None] = {}
         self._sampled_at = 0.0
         self._pressure = MemoryPressure.NORMAL
@@ -331,7 +335,10 @@ class MemoryResourceManager:
     def _can_admit(self, amount: int, priority: int = 50, *, continuation: bool = False) -> bool:
         if self._closed or amount <= 0 or amount > self.config.budget_bytes:
             return False
-        self._refresh_pressure(force=True)
+        # Respect the configured sample interval. The monitor and explicit
+        # memory-change notifications refresh OS metrics; avoid repeated /proc
+        # and cgroup reads for every waiter retry.
+        self._refresh_pressure()
         if self._pressure is MemoryPressure.CRITICAL and not (continuation and priority >= 80):
             return False
         if self._pressure is MemoryPressure.HIGH and priority < 80:
@@ -348,11 +355,7 @@ class MemoryResourceManager:
         # headroom/RSS, subtract only the not-yet-observed portion: observed
         # bytes are already represented by current process/system memory and
         # must not be counted a second time.
-        future_reserved = sum(
-            max(0, item.reserved_bytes - min(item.observed_bytes, item.reserved_bytes))
-            for item in self._reservations.values()
-            if item.state is ReservationState.RESERVED
-        )
+        future_reserved = self._future_reserved_bytes
         # Priority gates apply in ELEVATED/HIGH without waiving the minimum
         # free-memory floor. CRITICAL rejects new non-continuation work above;
         # admitted continuations keep their stricter dedicated headroom floor.
@@ -410,6 +413,7 @@ class MemoryResourceManager:
                     ):
                         self._remove_waiter(reservation)
                         self._reserved_bytes += amount
+                        self._future_reserved_bytes += amount
                         reservation.reserved_bytes = amount
                         reservation.state = ReservationState.RESERVED
                         reservation.granted_at = monotonic()
@@ -436,6 +440,14 @@ class MemoryResourceManager:
             async with self._condition:
                 reservation.cancelled = True
                 if reservation.state is ReservationState.RESERVED:
+                    reservation_future = max(
+                        0, reservation.reserved_bytes - min(
+                            reservation.observed_bytes, reservation.reserved_bytes,
+                        ),
+                    )
+                    self._future_reserved_bytes = max(
+                        0, self._future_reserved_bytes - reservation_future,
+                    )
                     self._reserved_bytes = max(0, self._reserved_bytes - reservation.reserved_bytes)
                     reservation.reserved_bytes = 0
                     reservation.released = True
@@ -486,8 +498,19 @@ class MemoryResourceManager:
                         self._remove_waiter(waiter)
                         self._reservations.pop(waiter_id, None)
                         self._reserved_bytes += amount
+                        previous_future = max(
+                            0, reservation.reserved_bytes - min(
+                                reservation.observed_bytes, reservation.reserved_bytes,
+                            ),
+                        )
                         reservation.estimated_bytes += amount
                         reservation.reserved_bytes = target
+                        current_future = max(
+                            0, target - min(reservation.observed_bytes, target),
+                        )
+                        self._future_reserved_bytes = max(
+                            0, self._future_reserved_bytes + current_future - previous_future,
+                        )
                         self._condition.notify_all()
                         return
                     await self._condition.wait()
@@ -504,7 +527,18 @@ class MemoryResourceManager:
             raise ValueError("Observed bytes cannot be negative")
         async with self._condition:
             self._assert_active(reservation)
+            previous_future = max(
+                0, reservation.reserved_bytes - min(
+                    reservation.observed_bytes, reservation.reserved_bytes,
+                ),
+            )
             reservation.observed_bytes = amount
+            current_future = max(
+                0, reservation.reserved_bytes - min(amount, reservation.reserved_bytes),
+            )
+            self._future_reserved_bytes = max(
+                0, self._future_reserved_bytes + current_future - previous_future,
+            )
 
     def _assert_active(self, reservation: MemoryReservation) -> None:
         current = self._reservations.get(reservation.operation_id)
@@ -524,6 +558,14 @@ class MemoryResourceManager:
             self._assert_active(reservation)
             if actual_bytes is not None:
                 reservation.observed_bytes = max(0, int(actual_bytes))
+            reservation_future = max(
+                0, reservation.reserved_bytes - min(
+                    reservation.observed_bytes, reservation.reserved_bytes,
+                ),
+            )
+            self._future_reserved_bytes = max(
+                0, self._future_reserved_bytes - reservation_future,
+            )
             self._reserved_bytes = max(0, self._reserved_bytes - reservation.reserved_bytes)
             reservation.reserved_bytes = 0
             reservation.released = True
@@ -568,6 +610,7 @@ class MemoryResourceManager:
                 "continuation_min_available_bytes": self.config.continuation_min_available_bytes,
                 "torrent_session_reservation_bytes": self.config.torrent_session_reservation_bytes,
                 "reserved_bytes": self._reserved_bytes,
+                "future_reserved_bytes": self._future_reserved_bytes,
                 "reservation_count": len(self._reservations),
                 "waiting_count": sum(len(items) for items in self._waiters.values()),
                 "reservations": [
