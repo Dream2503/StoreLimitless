@@ -227,13 +227,37 @@ class MemoryProfiler:
 
     def _resource_metrics(self) -> dict[str, Any] | None:
         try:
-            from core.resources.manager import resource_manager
+            from core.resources.manager import ReservationState, resource_manager
             env = resource_manager._environment()
+            reservations = [
+                item for item in resource_manager._reservations.values()
+                if item.state is ReservationState.RESERVED
+            ]
+            categories: dict[str, dict[str, int]] = {}
+            for item in reservations:
+                metric = categories.setdefault(item.category, {"count": 0, "reserved_bytes": 0, "observed_bytes": 0})
+                metric["count"] += 1
+                metric["reserved_bytes"] += item.reserved_bytes
+                metric["observed_bytes"] += item.observed_bytes
+            download = [
+                item for item in reservations
+                if item.category in {"discord_attachment_download", "discord_attachment_stream"}
+            ]
+            upload = [item for item in reservations if item.category == "discord_upload_payload"]
             return {
                 **env,
                 "pressure": resource_manager.pressure.value,
                 "budget_bytes": resource_manager.config.budget_bytes,
                 "reserved_bytes": resource_manager.reserved_bytes,
+                "reservation_count": len(reservations),
+                "waiting_reservations_count": sum(
+                    item.state.value == "WAITING" for item in resource_manager._reservations.values()
+                ),
+                "active_download_buffers": len(download),
+                "download_reserved_bytes": sum(item.reserved_bytes for item in download),
+                "active_upload_payload_reservations": len(upload),
+                "upload_payload_reserved_bytes": sum(item.reserved_bytes for item in upload),
+                "reservation_categories": categories,
             }
         except Exception:
             return None
