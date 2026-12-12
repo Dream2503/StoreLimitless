@@ -313,6 +313,29 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(scheduler.active_payload_bytes, 0)
 
+    async def test_active_payload_count_is_distinct_from_admitted_slots(self):
+        scheduler = FairUploadScheduler(1)
+        release = asyncio.Event()
+        loaded = asyncio.Event()
+
+        async def submit():
+            async def load():
+                return bytearray(512)
+            async def send(payload):
+                loaded.set()
+                await release.wait()
+                return len(payload)
+            return await scheduler.submit("payload-count", load, send)
+
+        task = asyncio.create_task(submit())
+        await asyncio.wait_for(loaded.wait(), 2)
+        self.assertEqual(scheduler.active_count, 1)
+        self.assertEqual(scheduler.active_payload_count, 1)
+        self.assertEqual(scheduler.active_payload_bytes, 512)
+        release.set()
+        await task
+        self.assertEqual(scheduler.active_payload_count, 0)
+        self.assertEqual(scheduler.active_payload_bytes, 0)
     async def test_waiting_jobs_do_not_load_or_retain_payloads(self):
         scheduler = FairUploadScheduler(48)
         release = asyncio.Event()
