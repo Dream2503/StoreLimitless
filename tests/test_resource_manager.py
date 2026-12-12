@@ -8,7 +8,6 @@ from core.resources.manager import (
     MemoryPressure,
     MemoryPressureError,
     MemoryResourceManager,
-    ReservationState,
     ResourceManagerConfig,
 )
 
@@ -45,6 +44,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
             ResourceManagerConfig(critical_available_bytes=512 * 1024 * 1024)
         with self.assertRaisesRegex(ValueError, "ELEVATED < HIGH < CRITICAL"):
             ResourceManagerConfig(elevated_process_rss_bytes=512 * 1024 * 1024)
+
     async def test_reservations_are_global_and_do_not_oversubscribe(self):
         first = await self.manager.reserve(80 * 1024**2, category="test")
         with self.assertRaises(asyncio.TimeoutError):
@@ -91,6 +91,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await asyncio.wait_for(grow, 1)
         self.assertEqual(self.manager.reserved_bytes, 0)
+
     async def test_growth_preserves_critical_pressure_continuation(self):
         self.config.minimum_available_bytes = 4 * 1024**2
         self.config.continuation_min_available_bytes = 4 * 1024**2
@@ -200,6 +201,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
                 1024, category="continuation-floor", priority=90, continuation=True, timeout=0.01,
             )
         self.assertEqual(self.manager.reserved_bytes, 0)
+
     async def test_unavailable_system_and_process_metrics_fail_closed(self):
         manager = MemoryResourceManager(self.config, memory_reader=lambda: {
             "system_available_bytes": None, "cgroup_available_bytes": None,
@@ -229,6 +231,7 @@ class MemoryResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entry["created_at"].endswith("+00:00"))
         self.assertGreaterEqual(entry["age_seconds"], 0)
         await self.manager.release(reservation)
+
     async def test_close_refuses_while_reservations_are_still_active(self):
         reservation = await self.manager.reserve(1024, category="active-owner")
         with self.assertRaisesRegex(RuntimeError, "reservations remain active"):
