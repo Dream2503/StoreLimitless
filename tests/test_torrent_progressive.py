@@ -305,9 +305,11 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         await reader.flush_verified_pieces(set(layout.file_pieces))
         first = await reader.read_part(layout.parts[0])
         second = await reader.read_part(layout.parts[1])
-        self.assertEqual(first, b"3456")
-        self.assertEqual(second, b"789")
-        self.assertEqual(first + second, data[3:10])
+        self.assertIsInstance(first, memoryview)
+        self.assertIsInstance(second, memoryview)
+        self.assertEqual(first.tobytes(), b"3456")
+        self.assertEqual(second.tobytes(), b"789")
+        self.assertEqual(first.tobytes() + second.tobytes(), data[3:10])
 
     async def test_piece_cache_retains_only_one_full_piece(self):
         session = _Session()
