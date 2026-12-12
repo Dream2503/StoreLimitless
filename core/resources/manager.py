@@ -218,11 +218,15 @@ class MemoryResourceManager:
             pressure = MemoryPressure.NORMAL
         self._pressure = pressure
 
-    def _can_admit(self, amount: int) -> bool:
+    def _can_admit(self, amount: int, priority: int = 50) -> bool:
         if self._closed or amount <= 0 or amount > self.config.budget_bytes:
             return False
         self._refresh_pressure()
         if self._pressure is MemoryPressure.CRITICAL:
+            return False
+        if self._pressure is MemoryPressure.HIGH and priority < 80:
+            return False
+        if self._pressure is MemoryPressure.ELEVATED and priority < 40:
             return False
         if self._reserved_bytes + amount > self.config.budget_bytes:
             return False
@@ -279,7 +283,7 @@ class MemoryResourceManager:
                 async with self._condition:
                     if self._closed:
                         raise MemoryPressureError("Resource Manager is shutting down")
-                    if self._next_waiter() is reservation and self._can_admit(amount):
+                    if self._next_waiter() is reservation and self._can_admit(amount, reservation.priority):
                         self._remove_waiter(reservation)
                         self._reserved_bytes += amount
                         reservation.reserved_bytes = amount
@@ -348,7 +352,7 @@ class MemoryResourceManager:
                     self._assert_active(reservation)
                     if self._closed:
                         raise MemoryPressureError("Resource Manager is shutting down")
-                    if self._next_waiter() is waiter and self._can_admit(amount):
+                    if self._next_waiter() is waiter and self._can_admit(amount, waiter.priority):
                         self._remove_waiter(waiter)
                         self._reservations.pop(waiter_id, None)
                         self._reserved_bytes += amount
@@ -456,6 +460,7 @@ class MemoryResourceManager:
         async with self._condition:
             self._sampled_at = 0.0
             self._condition.notify_all()
+            self._wake_event.set()
 
     async def start(self) -> None:
         """Start lightweight periodic pressure sampling for the API lifecycle."""
