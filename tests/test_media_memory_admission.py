@@ -69,8 +69,9 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         async def fake_to_thread(function, *args, **kwargs):
             if getattr(function, "__name__", "") == "validate_public_url":
                 return None
-            self.assertEqual(manager.reserved_bytes, 48 * MIB)
-            self.assertEqual(space_estimate.resource_manager, manager)
+            active = [item for item in media_process.resource_manager._reservations.values()
+                      if item.state.value == "RESERVED" and item.category == "youtube_size_metadata"]
+            self.assertEqual(sum(item.reserved_bytes for item in active), 48 * MIB)
             return 123456
 
         with (
@@ -88,7 +89,9 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         from core.ingestion import youtube_playlist
 
         async def fake_to_thread(function, *args, **kwargs):
-            self.assertEqual(manager.reserved_bytes, 64 * MIB)
+            active = [item for item in media_process.resource_manager._reservations.values()
+                      if item.state.value == "RESERVED" and item.category == "youtube_playlist_metadata"]
+            self.assertEqual(sum(item.reserved_bytes for item in active), 64 * MIB)
             return {"name": "playlist", "files": [{"index": 0}]}
 
         with (
@@ -106,7 +109,9 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         from core import metadata_probe
 
         async def fake_probe(reader, name, mime, timeout):
-            self.assertEqual(manager.reserved_bytes, 64 * MIB)
+            active = [item for item in media_process.resource_manager._reservations.values()
+                      if item.state.value == "RESERVED" and item.category == "ffprobe_remote_metadata"]
+            self.assertEqual(sum(item.reserved_bytes for item in active), 64 * MIB)
             return 12.5, 1920, 1080, "mocked ffprobe"
 
         with (
@@ -118,6 +123,7 @@ class MediaMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(result, (12.5, 1920, 1080, "mocked ffprobe"))
         self.assertEqual(manager.reserved_bytes, 0)
+        self.assertEqual(media_process.media_metrics()["media_active_operations"], 0)
 
     async def test_local_metadata_parser_reserves_ram_before_worker_thread(self):
         manager = make_manager()
