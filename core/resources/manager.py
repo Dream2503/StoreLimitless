@@ -168,6 +168,7 @@ class MemoryResourceManager:
         self.config = config or ResourceManagerConfig.from_environment()
         self._memory_reader = memory_reader
         self._condition = asyncio.Condition()
+        self._wake_event = asyncio.Event()
         self._reservations: dict[str, MemoryReservation] = {}
         self._waiters: dict[int, list[MemoryReservation]] = {}
         self._reserved_bytes = 0
@@ -294,9 +295,11 @@ class MemoryResourceManager:
                             reservation.state = ReservationState.RESERVED
                             reservation.granted_at = monotonic()
                             self._condition.notify_all()
+            self._wake_event.set()
                             return
+                        self._wake_event.clear()
                         try:
-                            await asyncio.wait_for(self._condition.wait(), timeout=self._poll_interval)
+                            await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
                         except asyncio.TimeoutError:
                             self._sampled_at = 0.0
                 except BaseException:
