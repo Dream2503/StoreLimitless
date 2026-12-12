@@ -39,6 +39,12 @@ def tearDownModule():
 
 
 class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    def test_production_discord_scheduler_uses_global_resource_manager(self):
+        from core.resources.manager import resource_manager
+        scheduler = Discord._get_upload_scheduler()
+        self.assertEqual(scheduler.limit, 8)
+        self.assertIs(scheduler._memory_manager, resource_manager)
+        self.assertEqual(scheduler._payload_reservation_bytes, Discord.MAX_SIZE)
     def test_production_upload_limit_is_eight(self):
         self.assertEqual(Discord.MAX_PARALLEL_UPLOADS, 8)
 
