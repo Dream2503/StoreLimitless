@@ -289,6 +289,74 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.cancelled_tasks, 1)
         self.assertEqual(parent.status, "completed_with_skips")
 
+    async def test_versioned_snapshot_reuses_stable_serialization_and_refreshes_progress(self):
+        parent = queue.upload_manager.register_parent_job(
+            "snapshot-cache-parent", username="alice",
+            metadata={"source": "http", "nested": {"id": 7}},
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="snapshot-cache-task", parent_source_job_id=parent.job_id,
+            username="alice", source_type="http", original_filename="cached.bin",
+            estimated_size=100,
+            defer_admission=True,
+            source_metadata={"nested": {"source_id": "stable"}},
+        )
+        try:
+            first = await queue.upload_manager.snapshot(username="alice")
+            cached_task = queue.upload_manager._task_serialized_cache[task.task_id][1]
+            cached_parent = queue.upload_manager._parent_serialized_cache[parent.job_id][1]
+            second = await queue.upload_manager.snapshot(username="alice")
+            self.assertIs(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
+            self.assertIs(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
+            self.assertIsNot(first["tasks"][0], second["tasks"][0])
+            self.assertEqual(second["tasks"][0]["metadata"], {"nested": {"source_id": "stable"}})
+            self.assertNotIn("_child_count", second["parent_jobs"][0])
+            self.assertEqual(second["parent_jobs"][0]["task_ids"], [task.task_id])
+
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.update_task_progress(task.task_id, 50, 100, "Receiving")
+            third = await queue.upload_manager.snapshot(username="alice")
+            self.assertEqual(third["tasks"][0]["progress_bytes"], 50)
+            self.assertEqual(third["tasks"][0]["status"], "downloading")
+            self.assertEqual(third["parent_jobs"][0]["progress_bytes"], 50)
+            self.assertEqual(third["parent_jobs"][0]["progress_percent"], 50.0)
+            self.assertIsNot(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
+            self.assertIsNot(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
+
+            foreign = await queue.upload_manager.register_file_task(
+                task_id="snapshot-cache-foreign", username="bob",
+                original_filename="private.bin", estimated_size=10, defer_admission=True,
+            )
+            alice = await queue.upload_manager.snapshot(username="alice")
+            self.assertNotIn(foreign.task_id, {row["task_id"] for row in alice["tasks"]})
+            bob = await queue.upload_manager.snapshot(username="bob")
+            self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
+        finally:
+            # No disk ticket was created; terminal rows intentionally stay in
+            # history rather than being pruned while cleanup may still be active.
+            pass
+
+    async def test_snapshot_cache_tracks_retry_and_dynamic_queue_positions(self):
+        task = await queue.upload_manager.register_file_task(
+            task_id="snapshot-retry-task", username="alice",
+            original_filename="retry.bin", estimated_size=32 * queue._MIB,
+        )
+        first = await queue.upload_manager.snapshot(username="alice")
+        self.assertEqual(first["tasks"][0]["queue_position"], 1)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.FAILED, error="retry")
+        await queue.upload_manager.retry_file_task(
+            task.task_id, estimated_size=64 * queue._MIB,
+        )
+        retried = await queue.upload_manager.snapshot(username="alice")
+        self.assertEqual(retried["tasks"][0]["status"], "waiting_for_disk_capacity")
+        self.assertEqual(retried["tasks"][0]["estimated_size"], 64 * queue._MIB)
+        self.assertGreater(retried["tasks"][0]["queue_position"], 0)
+        await queue.upload_manager.cancel_file_task(task.task_id)
+        cancelled = await queue.upload_manager.snapshot(username="alice")
+        self.assertEqual(cancelled["tasks"][0]["status"], "cancelled")
+        self.assertEqual(cancelled["tasks"][0]["queue_position"], 0)
+        self.assertEqual(cancelled["tasks"][0]["current_reserved_bytes"], 0)
+
     async def test_parent_job_requires_existing_parent_and_matching_owner(self):
         with self.assertRaises(KeyError):
             await queue.upload_manager.register_file_task(
