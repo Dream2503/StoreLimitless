@@ -49,21 +49,16 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
             "file_pool_size": 80,
         })
     elif profile == "parallel_file":
-        # Each admitted file owns a separate session. Keep per-session peer and
-        # request fan-out moderate so disk admission, not a hidden file-count
-        # semaphore, remains the concurrency authority.
+        # A session is created per selected file to preserve same-info-hash
+        # isolation. Keep its native footprint deliberately small because
+        # dozens of these sessions may coexist on modest-memory hosts.
         settings.update({
-            # This profile is instantiated once per admitted file. Keep peer
-            # and disk resource ceilings modest per session so aggregate native
-            # usage does not explode when a torrent contains many selected files.
-            # Each session still has enough peers and request depth to sustain
-            # normal throughput on typical home/VM links.
-            "connections_limit": 24,
-            "connection_speed": 10,
-            "torrent_connect_boost": 10,
-            "request_queue_time": 3,
-            "max_out_request_queue": 96,
-            "file_pool_size": 16,
+            "connections_limit": 12,
+            "connection_speed": 4,
+            "torrent_connect_boost": 4,
+            "request_queue_time": 2,
+            "max_out_request_queue": 32,
+            "file_pool_size": 4,
         })
     return settings
 
@@ -128,7 +123,14 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
     try:
         current = session.get_settings()
         changes = {}
-        if "max_queued_disk_bytes" in current and current["max_queued_disk_bytes"] < DISK_QUEUE_FLOOR:
+        # The 32 MiB floor is useful for one high-throughput session, but is
+        # multiplied by every selected-file session in parallel_file mode.
+        # Keep libtorrent's own default for these small isolated sessions.
+        if (
+            profile != "parallel_file"
+            and "max_queued_disk_bytes" in current
+            and current["max_queued_disk_bytes"] < DISK_QUEUE_FLOOR
+        ):
             changes["max_queued_disk_bytes"] = DISK_QUEUE_FLOOR
         # Retain the default alert categories and opt into performance warnings.
         category = getattr(getattr(getattr(engine, "alert", None), "category_t", None), "performance_warning", None)
