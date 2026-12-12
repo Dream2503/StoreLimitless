@@ -304,8 +304,13 @@ class TorrentPieceReader:
                 if self._flush_future is future:
                     self._flush_future = None
 
-    async def read_part(self, part: TorrentPart) -> bytes:
-        """Assemble exactly one file-relative part into one immutable payload."""
+    async def read_part(self, part: TorrentPart) -> bytes | memoryview:
+        """Assemble one file-relative part into one scheduler-owned backing buffer.
+
+        A read-only memoryview keeps the assembled 10 MiB payload in one buffer.
+        The shared Discord scheduler holds the memory reservation before this
+        factory runs and owns the view until the file wrapper has closed.
+        """
         self._ensure_open()
         if not self.layout.part_ready(self.handle, part):
             raise RuntimeError(f"Torrent upload part {part.index + 1} was requested before all pieces were ready")
@@ -318,10 +323,6 @@ class TorrentPieceReader:
 
         absolute_start = self.layout.file_offset + part.offset
         absolute_end = absolute_start + part.length
-        # Allocate the final immutable payload directly through a bounded
-        # destination bytearray only when the Python binding cannot expose a
-        # contiguous immutable range. The payload reservation is held by the
-        # shared Discord scheduler before this factory is invoked.
         payload = bytearray(part.length)
         copied = 0
         try:
@@ -341,18 +342,22 @@ class TorrentPieceReader:
                 payload_view[destination_start:destination_start + amount] = memoryview(piece_data)[source_start:source_start + amount]
                 del payload_view
                 copied += amount
+                # The completed part owns this range; release the full piece
+                # buffer immediately so a part task does not retain both.
                 async with self._request_lock:
                     self._piece_cache.pop(piece, None)
             if copied != part.length:
                 raise RuntimeError(
                     f"Torrent part {part.index + 1} assembled {copied} bytes; expected {part.length}"
                 )
-            result = bytes(payload)
-            return result
-        finally:
-            # Do not retain a half-built payload after a failed piece read,
-            # cancellation or validation failure.
+            # The view is read-only: callers can read/seek it through the
+            # existing upload file adapter but cannot mutate the payload.
+            return memoryview(payload).toreadonly()
+        except BaseException:
+            # Failed reads/cancellation must not leave either the piece cache
+            # or an incomplete part buffer reachable from reader state.
             payload = None
+            raise
 
     async def close(self) -> None:
         """Reject new reads and drain all read futures before native handle removal."""
