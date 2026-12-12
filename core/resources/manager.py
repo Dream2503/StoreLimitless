@@ -310,7 +310,8 @@ class MemoryResourceManager:
                 reservation.cancelled = True
                 reservation.state = ReservationState.CANCELLED
                 self._remove_waiter(reservation)
-                self._reservations.pop(reservation.operation_id, None)
+                if self._reservations.get(reservation.operation_id) is reservation:
+                    self._reservations.pop(reservation.operation_id, None)
                 self._condition.notify_all()
                 self._wake_event.set()
             raise
