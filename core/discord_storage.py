@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar

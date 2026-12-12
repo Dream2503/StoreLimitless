@@ -333,13 +333,21 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+- **2026-12-13:** The Discord storage module explicitly imports `os` for its configurable upload scheduler. The desktop/server dependency list installs `audioop-lts` on Python 3.13+, and backend CI exercises Python 3.13 so discord.py no longer triggers Python 3.12's stdlib `audioop` deprecation warning. The native libtorrent regression job remains on Python 3.12.
+
 - **2026-12-13:** Native torrent metadata now uses `torrent_info.layout()` and fixtures use the `create_file_entry` constructor instead of deprecated libtorrent APIs. Media admission tests scope local-only environment/database stubs to module imports. The custom application log stream is closed at process exit to avoid an unclosed-file warning.
+
+
 
 - **2026-12-13:** Frontend lint now cleans up captured DOM refs and tracks the resume-state/Shaka dependencies explicitly. Google Drive API credentials are imported only inside Drive metadata probes, so importing unrelated HTTP/YouTube estimation code does not require local secrets. Regression CI uses Node 24-native GitHub Actions releases and Node 24/npm 11, and configures Git's initial branch as `main` to avoid runner deprecation and default-branch hints.
 
 
 
+
+
 - **2026-12-13:** Resource Manager regression tests use standard `unittest` fixtures and must remain read-only: test execution must never rewrite source test files. Preserve method-level indentation and blank-line separation when adding cases. The root `./test.sh` runs Python `unittest` discovery and every Node.js `*.test.mjs` / `*.spec.mjs` suite under `tests/`; it fails fast, reports missing runtimes, and does not install dependencies or activate a virtual environment.
+
+
 
 
 
@@ -349,7 +357,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-12:** Torrent tray rows distinguish zero acknowledged bytes from an active submitted upload: when the backend marks `upload_active` and no part acknowledgement has arrived, the upload bar animates and explicitly says confirmation is pending. Confirmed byte counts and measured rates remain unchanged; the UI does not invent in-flight byte or speed estimates.
+
+
 
 
 
@@ -359,7 +371,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-12:** Progressive torrent parts now use libtorrent's asynchronous `read_piece()` / `read_piece_alert` path directly after hash-verified piece readiness; they no longer call `flush_cache()` for every ready batch. A cache flush is a torrent-wide disk barrier that closes file handles, so it remains only at final native-handle shutdown before the staged file is verified. The session factory still enables storage/error/status alerts before handle creation. Regression coverage proves progressive reads complete without a cache-flush alert; native final-flush/storage-safety coverage remains separate.
+
+
 
 
 
@@ -369,12 +385,11 @@ Required maintenance procedure:
 
 
 
+
+
 - **2026-12-12:** Frontend UUID creation routes folder-creation idempotency keys and local upload-failure job IDs through the shared `createUniqueId()` helper. It prefers `crypto.randomUUID()`, falls back to `crypto.getRandomValues()` for insecure LAN HTTP contexts, and retains its last-resort fallback for browsers without Web Crypto.
 
 
-
-
-- **2026-12-12:** Part 6 requires evidence before significant performance changes. The memory-soak harness no longer retains task IDs across completed batches; it labels Resource Manager reservation bytes as estimated admission accounting, separate from measured RSS/PSS/anonymous memory and Python-only tracemalloc. `--compare-to` provides a workload/runtime-matched, non-gating before/after comparison. Synthetic CI does not establish target-VM or native-subprocess behavior; significant changes require a documented baseline, bottleneck, regression tests, comparable memory and latency/throughput data, and trade-offs.
 
 
 

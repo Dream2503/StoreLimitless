@@ -24,9 +24,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Install minimal upload-manager and ingestion-import test dependencies
-        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py
+        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py audioop-lts
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
       - name: Run memory profiler and benchmark evidence-contract tests
