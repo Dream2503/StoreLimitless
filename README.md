@@ -2317,6 +2317,10 @@ The default command does not enable `tracemalloc`. With `--trace`, the command f
 
 RSS/PSS includes Python and native allocations, mapped pages, and runtime memory. `tracemalloc` reports Python-traced allocations only. Their difference is not a precise native-memory measurement or a per-library attribution. `tracemalloc` does not attribute native allocations from libtorrent, Discord.py/aiohttp, FFmpeg, yt-dlp, or compression/media extensions. Torrent-session reservations and subprocess reservations are estimates for admission, not exact native allocator readings. Do not infer a memory leak from a single RSS increase or a startup-only sample. Compare repeated idle, active-workload, and post-cleanup samples on the target host.
 
+### Phase 1–4 completion notes
+
+The opt-in profiler reports live torrent-session reservations, full/ranged Discord attachment-buffer reservations, source-download-buffer reservations, and Python GC tracked-object counts from existing process-local counters. Reservation counts and byte totals are admission/lifecycle estimates where the underlying subsystem does not expose allocator-level accounting; they do not claim to measure libtorrent or child-process native allocations.
+
 ### Centralized memory Resource Manager
 
 Clipboard JSON reads remain complete-document operations because the parser consumes one JSON object, but storage parts are fetched sequentially into one Resource-Manager-admitted accumulator rather than retained in a chunk list and joined.
