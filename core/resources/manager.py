@@ -235,6 +235,10 @@ class MemoryResourceManager:
             self.config.minimum_available_bytes,
             self.config.emergency_headroom_bytes,
         )
+        # Unknown host memory is not treated as unlimited. At least one of
+        # system/cgroup headroom or process RSS must be measurable.
+        if available is None and rss is None:
+            return False
         if available is not None and available - amount < safe_headroom:
             return False
         if rss is not None and rss + self._reserved_bytes + amount > self.config.budget_bytes:
