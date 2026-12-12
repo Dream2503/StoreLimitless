@@ -14,6 +14,8 @@ import shutil
 import struct
 import subprocess
 import zipfile
+
+from core.resources.manager import resource_manager
 from weakref import WeakKeyDictionary
 from collections import OrderedDict
 from pathlib import Path
@@ -495,7 +497,12 @@ async def describe_local(path, name, mime, size):
                 pass
         return None
     async with inspection_slots(_LOCAL_SLOTS, 4):
-        return await asyncio.to_thread(run)
+        async with resource_manager.reservation(
+            32 * 1024 * 1024,
+            category="local_metadata_parse",
+            priority=35,
+        ):
+            return await asyncio.to_thread(run)
 
 
 class RemoteMetadataReader(io.RawIOBase):
@@ -594,6 +601,16 @@ class RemoteMetadataReader(io.RawIOBase):
 
 
 async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None):
+    """Inspect remote metadata under a bounded parser-memory reservation."""
+    reservation_bytes = min(64 * 1024 * 1024, max(16 * 1024 * 1024, int(budget) + 8 * 1024 * 1024))
+    async with resource_manager.reservation(
+        reservation_bytes,
+        category="remote_metadata_parse",
+        priority=35,
+    ):
+        return await _describe_remote_impl(file, budget, diagnostic=diagnostic)
+
+async def _describe_remote_impl(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None):
     category = kind(file.name,file.type)
     report = diagnostic or (lambda message: None)
     if not category or not file.links_loaded:
