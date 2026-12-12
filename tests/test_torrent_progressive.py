@@ -599,6 +599,23 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(uploader.complete)
         await uploader.close()
 
+    async def test_terminal_upload_failure_releases_submitted_marker_and_task(self):
+        class FailingStorage(_Storage):
+            async def upload_part(self, payload_factory, filename, progress, *, producer=None):
+                await payload_factory()
+                raise RuntimeError("permanent upload failure")
+
+        storage = FailingStorage()
+        uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
+        await uploader.submit_ready_parts()
+        await asyncio.sleep(0)
+        with self.assertRaisesRegex(RuntimeError, "permanent upload failure"):
+            await uploader.collect_completed()
+        self.assertFalse(uploader._tasks)
+        self.assertEqual(uploader.submitted, set())
+        self.assertFalse(uploader.complete)
+        await uploader.close()
+
     async def test_cancellation_during_upload_cancels_and_drains_active_part(self):
         storage = _Storage(block=True)
         uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
