@@ -84,6 +84,10 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scheduler.limit, 8)
         self.assertIs(scheduler._memory_manager, resource_manager)
         self.assertEqual(scheduler._payload_reservation_bytes, Discord.MAX_SIZE)
+    def test_immutable_bytes_reader_rejects_mutable_payloads(self):
+        from core.discord_storage import _ImmutableBytesReader
+        with self.assertRaisesRegex(TypeError, "immutable bytes"):
+            _ImmutableBytesReader(bytearray(b"mutable"))
     def test_immutable_bytes_reader_is_seekable_without_bytesio_copy(self):
         from io import BytesIO
         from core.discord_storage import _ImmutableBytesReader
