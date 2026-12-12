@@ -301,36 +301,35 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             defer_admission=True,
             source_metadata={"nested": {"source_id": "stable"}},
         )
-        try:
-            first = await queue.upload_manager.snapshot(username="alice")
-            cached_task = queue.upload_manager._task_serialized_cache[task.task_id][1]
-            cached_parent = queue.upload_manager._parent_serialized_cache[parent.job_id][1]
-            second = await queue.upload_manager.snapshot(username="alice")
-            self.assertIs(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
-            self.assertIs(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
-            self.assertIsNot(first["tasks"][0], second["tasks"][0])
-            self.assertEqual(second["tasks"][0]["metadata"], {"nested": {"source_id": "stable"}})
-            self.assertNotIn("_child_count", second["parent_jobs"][0])
-            self.assertEqual(second["parent_jobs"][0]["task_ids"], [task.task_id])
+        first = await queue.upload_manager.snapshot(username="alice")
+        cached_task = queue.upload_manager._task_serialized_cache[task.task_id][1]
+        cached_parent = queue.upload_manager._parent_serialized_cache[parent.job_id][1]
+        second = await queue.upload_manager.snapshot(username="alice")
+        self.assertIs(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
+        self.assertIs(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
+        self.assertIsNot(first["tasks"][0], second["tasks"][0])
+        self.assertEqual(second["tasks"][0]["metadata"], {"nested": {"source_id": "stable"}})
+        self.assertNotIn("_child_count", second["parent_jobs"][0])
+        self.assertEqual(second["parent_jobs"][0]["task_ids"], [task.task_id])
 
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            queue.upload_manager.update_task_progress(task.task_id, 50, 100, "Receiving")
-            third = await queue.upload_manager.snapshot(username="alice")
-            self.assertEqual(third["tasks"][0]["progress_bytes"], 50)
-            self.assertEqual(third["tasks"][0]["status"], "downloading")
-            self.assertEqual(third["parent_jobs"][0]["progress_bytes"], 50)
-            self.assertEqual(third["parent_jobs"][0]["progress_percent"], 50.0)
-            self.assertIsNot(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
-            self.assertIsNot(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+        queue.upload_manager.update_task_progress(task.task_id, 50, 100, "Receiving")
+        third = await queue.upload_manager.snapshot(username="alice")
+        self.assertEqual(third["tasks"][0]["progress_bytes"], 50)
+        self.assertEqual(third["tasks"][0]["status"], "downloading")
+        self.assertEqual(third["parent_jobs"][0]["progress_bytes"], 50)
+        self.assertEqual(third["parent_jobs"][0]["progress_percent"], 50.0)
+        self.assertIsNot(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
+        self.assertIsNot(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
 
-            foreign = await queue.upload_manager.register_file_task(
-                task_id="snapshot-cache-foreign", username="bob",
-                original_filename="private.bin", estimated_size=10, defer_admission=True,
-            )
-            alice = await queue.upload_manager.snapshot(username="alice")
-            self.assertNotIn(foreign.task_id, {row["task_id"] for row in alice["tasks"]})
-            bob = await queue.upload_manager.snapshot(username="bob")
-            self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
+        foreign = await queue.upload_manager.register_file_task(
+            task_id="snapshot-cache-foreign", username="bob",
+            original_filename="private.bin", estimated_size=10, defer_admission=True,
+        )
+        alice = await queue.upload_manager.snapshot(username="alice")
+        self.assertNotIn(foreign.task_id, {row["task_id"] for row in alice["tasks"]})
+        bob = await queue.upload_manager.snapshot(username="bob")
+        self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
 
     async def test_snapshot_metadata_is_detached_and_reused_across_progress(self):
         parent = queue.upload_manager.register_parent_job(
