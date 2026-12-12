@@ -138,6 +138,11 @@ def _application_counts() -> dict[str, int | None]:
         result["cache_index_bytes"] = int(cache.CACHE_SIZE)
     except Exception:
         pass
+    try:
+        from core.runtime.io_executor import metrics as io_executor_metrics
+        result.update(io_executor_metrics())
+    except Exception:
+        pass
     # Resource reservations expose safe subsystem counts for the lifetime of
     # each worker/session/buffer. Reading these counters does not retain native
     # objects or change admission behavior.

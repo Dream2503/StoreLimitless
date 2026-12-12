@@ -55,6 +55,43 @@ class MemoryProfilerTests(unittest.TestCase):
         }) as upload_metrics:
             metrics = upload_metrics()
         self.assertEqual(metrics["discord_upload_active_payload_bytes"], 2048)
+    def test_io_executor_reuses_bounded_workers_and_reports_metrics(self):
+        import asyncio
+        from core.runtime import io_executor
+
+        async def exercise():
+            pool = io_executor.initialize()
+            self.assertIs(pool, io_executor.initialize())
+            before = io_executor.metrics()
+            self.assertGreaterEqual(before["io_executor_workers_configured"], 2)
+            self.assertLessEqual(before["io_executor_workers_configured"], 16)
+            values = await asyncio.gather(*(io_executor.run(lambda value: value + 1, n) for n in range(12)))
+            self.assertEqual(values, list(range(1, 13)))
+            after = io_executor.metrics()
+            self.assertEqual(after["io_executor_completed"] - before["io_executor_completed"], 12)
+            self.assertEqual(after["io_executor_active"], 0)
+            self.assertGreaterEqual(after["io_executor_threads"], 1)
+            await io_executor.shutdown()
+            self.assertFalse(io_executor.metrics()["io_executor_initialized"])
+
+        asyncio.run(exercise())
+
+    def test_io_executor_counts_failed_work_without_retaining_exceptions(self):
+        import asyncio
+        from core.runtime import io_executor
+
+        async def exercise():
+            before = io_executor.metrics()
+            def fail():
+                raise ValueError("expected test failure")
+            with self.assertRaises(ValueError):
+                await io_executor.run(fail)
+            after = io_executor.metrics()
+            self.assertEqual(after["io_executor_failed"] - before["io_executor_failed"], 1)
+            await io_executor.shutdown()
+
+        asyncio.run(exercise())
+
     def test_history_is_bounded(self):
         profiler = MemoryProfiler(history_limit=3)
         for _ in range(10):

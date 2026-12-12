@@ -1392,6 +1392,12 @@ silently running with an invalid value.
 
 ---
 
+### Python blocking-I/O executor
+
+Finite synchronous filesystem, PostgreSQL and metadata operations can use the shared `core.runtime.io_executor` pool rather than creating ad-hoc pools. It is initialized once by ASGI lifespan, uses a configurable multi-worker size (`STORELIMITLESS_IO_THREADS`, default 6, clamped to 2–16), and is shut down after upload workers, torrent discovery, disk scheduling, resource management and process-local state have closed. Its metrics expose configured workers, live threads, active/pending work, and completed/failed operation counts without retaining task/future objects.
+
+Long-lived synchronous HTTP response iterator reads deliberately remain on asyncio's default executor: a blocked remote read must not occupy every slot needed by short disk/database operations. Discord retains its dedicated event-loop thread, libtorrent retains its configured native disk/AIO threads, and FFmpeg remains a managed subprocess. This is an executor lifecycle and observability boundary, not a blanket reduction of transfer or native concurrency. Use the opt-in memory profiler and target-host workload benchmarks before changing worker counts.
+
 ## Development setup
 
 ### Prerequisites

@@ -131,11 +131,13 @@ async def lifespan(application: FastAPI):
     from core.ingestion.queue import start_disk_scheduler, stop_disk_scheduler
     from backend.server.services.upload_state import shutdown_upload_workers
     from core.resources.manager import resource_manager
+    from core.runtime.io_executor import initialize as initialize_io_executor, shutdown as shutdown_io_executor
 
     # Validate standard hosting worker configuration before initializing transient state.
     validate_single_process_backend()
 
     try:
+        initialize_io_executor()
         await MemoryManager.initialize()
         await resource_manager.start()
         write_log("INFO", Database, "LIFECYCLE", "server",
@@ -162,7 +164,10 @@ async def lifespan(application: FastAPI):
                     try:
                         await resource_manager.close()
                     finally:
-                        await MemoryManager.close()
+                        try:
+                            await MemoryManager.close()
+                        finally:
+                            await shutdown_io_executor()
 
 
 app: FastAPI = FastAPI(lifespan=lifespan)
