@@ -18,6 +18,7 @@ from backend.database.models import Directory, File
 from backend.database.state_store import MemoryManager
 from core.config import TRANSFER_PATH
 from core.discord_storage import Discord
+from core.resources.manager import resource_manager
 from core.ingestion.groups import (
     drain_group_members,
     ensure_group_parent,
@@ -336,6 +337,7 @@ async def download_torrent_tasks(
             },
         ):
             native_session = None
+            memory_reservation = None
             try:
                 task_root.mkdir(parents=True, exist_ok=True)
                 if not local_path.resolve().is_relative_to(resolved_root) or local_path.is_symlink():
@@ -347,6 +349,11 @@ async def download_torrent_tasks(
                 # failures, and cancellation cannot interfere with sibling files.
                 item.update(status="processing", message="Preparing isolated native torrent session")
                 sync_group_file_task(item)
+                memory_reservation = await resource_manager.reserve(
+                    resource_manager.config.torrent_session_reservation_bytes,
+                    category="libtorrent_session",
+                    priority=45,
+                )
                 native_session = create_torrent_session(libtorrent, profile="parallel_file")
                 enable_torrent_alert_categories(native_session, libtorrent)
                 handle = None
@@ -552,6 +559,14 @@ async def download_torrent_tasks(
                 # deleted or the Upload Manager reservation can be released.
                 if native_session is not None:
                     await shield_cleanup(close_native_session(native_session))
+                # Release RAM only after the native session has detached every
+                # handle. The separate Upload Manager disk lease still covers
+                # staging-root cleanup and is never replaced by this reservation.
+                if memory_reservation is not None:
+                    await shield_cleanup(resource_manager.release(
+                        memory_reservation,
+                        cancelled=item.get("status") == "cancelled",
+                    ))
                 await shield_cleanup(remove_task_root(task_root))
 
     parent_root = (TRANSFER_PATH / "torrent-download" / uuid4().hex).resolve()
