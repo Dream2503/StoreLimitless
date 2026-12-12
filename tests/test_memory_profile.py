@@ -61,6 +61,51 @@ class MemoryProfilerTests(unittest.TestCase):
         self.assertEqual(profiler.history_count, 3)
         self.assertEqual(len(profiler.history()), 3)
 
+    def test_application_metrics_expose_active_resource_reservations(self):
+        from core.resources.manager import MemoryResourceManager, ResourceManagerConfig, MIB
+        from core.memory_profile import _application_counts
+
+        config = ResourceManagerConfig(
+            budget_bytes=256 * MIB,
+            emergency_headroom_bytes=256 * MIB,
+            minimum_available_bytes=64 * MIB,
+            elevated_available_bytes=512 * MIB,
+            high_available_bytes=320 * MIB,
+            critical_available_bytes=192 * MIB,
+            elevated_process_rss_bytes=384 * MIB,
+            high_process_rss_bytes=448 * MIB,
+            critical_process_rss_bytes=512 * MIB,
+        )
+        manager = MemoryResourceManager(
+            config,
+            memory_reader=lambda: {
+                "effective_available_bytes": 1024 * MIB,
+                "process_rss_bytes": 64 * MIB,
+                "system_total_bytes": 2 * 1024 * MIB,
+            },
+        )
+
+        async def exercise():
+            reservations = []
+            try:
+                reservations.append(await manager.reserve(8 * MIB, category="libtorrent_session"))
+                reservations.append(await manager.reserve(4 * MIB, category="discord_attachment_download"))
+                reservations.append(await manager.reserve(2 * MIB, category="source_download_buffer"))
+                from unittest.mock import patch
+                with patch("core.memory_profile.resource_manager", manager):
+                    return _application_counts()
+            finally:
+                for reservation in reservations:
+                    await manager.release(reservation)
+
+        counts = asyncio.run(exercise())
+        self.assertEqual(counts["torrent_sessions"], 1)
+        self.assertEqual(counts["torrent_session_reserved_bytes"], 8 * MIB)
+        self.assertEqual(counts["download_active_buffers"], 1)
+        self.assertEqual(counts["download_buffer_reserved_bytes"], 4 * MIB)
+        self.assertEqual(counts["source_download_active_buffers"], 1)
+        self.assertEqual(counts["source_download_reserved_bytes"], 2 * MIB)
+
     def test_tracemalloc_is_explicit_and_comparison_is_by_location(self):
         profiler = MemoryProfiler()
         self.assertTrue(profiler.enable_tracemalloc(frames=5))
