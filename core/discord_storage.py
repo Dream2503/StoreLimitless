@@ -518,24 +518,37 @@ class Discord(Storage, metaclass=ConfigMeta):
                     if response.status != 200:
                         raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
 
-                    chunks: list[bytes] = []
+                    expected_length = int(expected_size) if expected_size is not None else response.content_length
+                    if expected_length is not None and expected_length < 0:
+                        raise OSError("Discord attachment delivery returned an invalid content length")
+                    # The caller explicitly requested one complete part. Reserve for the
+                    # final immutable bytes plus one bounded incoming network chunk, not
+                    # for a retained list of chunks and a second joined full-size copy.
+                    buffer = bytearray()
                     remote_offset = 0
                     async for chunk in response.content.iter_chunked(256 * 1024):
-                        if chunk:
-                            if on_bytes_received is not None:
-                                on_bytes_received(remote_offset, len(chunk))
-                            remote_offset += len(chunk)
-                            chunks.append(chunk)
+                        if not chunk:
+                            continue
+                        next_size = len(buffer) + len(chunk)
+                        if expected_length is not None and next_size > expected_length:
+                            raise OSError(
+                                f"Discord attachment delivery exceeded expected length {expected_length}"
+                            )
+                        if on_bytes_received is not None:
+                            on_bytes_received(remote_offset, len(chunk))
+                        remote_offset = next_size
+                        buffer.extend(chunk)
 
-                    data = b"".join(chunks)
-                    if not data:
+                    if not buffer:
                         raise OSError("Discord attachment delivery returned an empty attachment")
-                    if expected_size is not None and len(data) != expected_size:
+                    if expected_length is not None and len(buffer) != expected_length:
                         raise OSError(
-                            f"Discord attachment delivery returned {len(data)} bytes; expected {expected_size}"
+                            f"Discord attachment delivery returned {len(buffer)} bytes; expected {expected_length}"
                         )
 
-                    return data
+                    # bytes(bytearray) is the sole final immutable conversion. The
+                    # temporary mutable buffer is dropped before returning to callers.
+                    return bytes(buffer)
 
 
 

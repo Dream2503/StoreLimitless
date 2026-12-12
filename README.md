@@ -2319,6 +2319,9 @@ RSS/PSS includes Python and native allocations, mapped pages, and runtime memory
 
 ### Centralized memory Resource Manager
 
+Clipboard JSON reads remain complete-document operations because the parser consumes one JSON object, but storage parts are fetched sequentially into one Resource-Manager-admitted accumulator rather than retained in a chunk list and joined.
+
+
 `core/resources/manager.py` provides one process-local RAM admission authority. It is separate from the Upload Manager's staging-disk reservations and Discord's global part scheduler. Reservations record an operation ID, category, estimate, observed bytes where available, priority, timestamps, state, continuation status, and cancellation/release status. The manager supports global budget accounting, growth, release, priority-aware waiting, condition-based wakeups, bounded waiters, pressure snapshots, and a periodic pressure sampler. FastAPI starts and closes the manager in the backend lifespan.
 
 Linux admission uses the more conservative of `/proc/meminfo` available memory and cgroup headroom when a cgroup limit is present, alongside current backend RSS and the manager's not-yet-observed reservations. On Windows it uses Win32 system-memory and working-set APIs; optional `psutil` is a fallback on other platforms if native measurements are incomplete. The manager does not treat RSS minus reservations as available memory, and it does not add already-observed bytes to RSS a second time. Admission fails closed when neither available-memory nor process-RSS data can be read. The manager is an application-level guard, not an OS hard memory limit.
@@ -2336,7 +2339,7 @@ Current operation reservations:
 | Streaming upload | Derived from the streaming chunk/block window | Acquired before source reads; the existing `MemoryByteBudget` remains in place. |
 | Discord part upload | `Discord.MAX_SIZE` (10 MiB currently) | Reserved after one of the 8 process-wide send slots is assigned and before the lazy payload factory runs; held through retries and send completion. |
 | Discord upload buffer | Original immutable `bytes` payload | A seekable IOBase adapter exposes the existing payload to `discord.File`; it avoids the extra full-size `BytesIO` copy. Each outer retry receives a fresh file wrapper over the same payload. |
-| Full Discord attachment download | `2 × expected size + 256 KiB` | Covers chunk collection plus the joined result. |
+| Full Discord attachment download | `2 × expected size + 256 KiB` | Covers one bounded mutable accumulator and the returned immutable bytes object; no retained chunk list or join copy. |
 | Ranged Discord stream read | 512 KiB | Small continuation reservation for an already-admitted streaming response. |
 | Direct HTTP / Google Drive source stream | 2 MiB | Bounded I/O-buffer estimate; held until the staging download worker has stopped. It does not scale with file size. |
 | YouTube media processing | 128 MiB | Held across yt-dlp/FFmpeg download and processing. Child-process memory is not part of backend RSS, but host/cgroup availability reflects it when the child is in the same host/cgroup. |

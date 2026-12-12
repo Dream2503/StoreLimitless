@@ -673,5 +673,73 @@ class FairUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*tasks)
 
 
+    async def test_download_attachment_uses_single_buffer_and_validates_bounds(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from aiohttp import ClientTimeout
+        from core.discord_storage import Discord
+        from core.resources.manager import resource_manager
+
+        payload = b"a" * (700 * 1024 + 17)
+        class Content:
+            async def iter_chunked(self, size):
+                self.chunk_sizes = []
+                for offset in range(0, len(payload), size):
+                    chunk = payload[offset:offset + size]
+                    self.chunk_sizes.append(len(chunk))
+                    yield chunk
+        content = Content()
+        response = SimpleNamespace(status=200, content=content)
+        class ResponseContext:
+            async def __aenter__(self): return response
+            async def __aexit__(self, *args): return False
+        session = SimpleNamespace(get=lambda *args, **kwargs: ResponseContext())
+        before = resource_manager.reserved_bytes
+        with patch.object(Discord, "_get_download_session", new=AsyncMock(return_value=session)):
+            data = await Discord._download_attachment("https://example.invalid/file", ClientTimeout(total=None), len(payload))
+        self.assertEqual(data, payload)
+        self.assertEqual(resource_manager.reserved_bytes, before)
+        self.assertTrue(max(content.chunk_sizes) <= 256 * 1024)
+
+    async def test_download_attachment_rejects_overlong_and_short_payloads(self):
+        from unittest.mock import AsyncMock
+        from aiohttp import ClientTimeout
+        from core.discord_storage import Discord
+
+        async def run(payload, expected):
+            class Content:
+                async def iter_chunked(self, size):
+                    yield payload
+            response = type("Response", (), {"status": 200, "content": Content()})()
+            class Context:
+                async def __aenter__(self): return response
+                async def __aexit__(self, *args): return False
+            session = type("Session", (), {"get": lambda self, *args, **kwargs: Context()})()
+            with patch.object(Discord, "_get_download_session", new=AsyncMock(return_value=session)):
+                return await Discord._download_attachment("https://example.invalid/file", ClientTimeout(total=None), expected)
+
+        with self.assertRaisesRegex(OSError, "exceeded expected length"):
+            await run(b"too-long", 3)
+        with self.assertRaisesRegex(OSError, "expected 8"):
+            await run(b"short", 8)
+
+    async def test_download_attachment_rejects_empty_response(self):
+        from unittest.mock import AsyncMock
+        from aiohttp import ClientTimeout
+        from core.discord_storage import Discord
+
+        class Content:
+            async def iter_chunked(self, size):
+                if False:
+                    yield b""
+        class Context:
+            async def __aenter__(self): return type("Response", (), {"status": 200, "content": Content()})()
+            async def __aexit__(self, *args): return False
+        session = type("Session", (), {"get": lambda self, *args, **kwargs: Context()})()
+        with patch.object(Discord, "_get_download_session", new=AsyncMock(return_value=session)):
+            with self.assertRaisesRegex(OSError, "empty attachment"):
+                await Discord._download_attachment("https://example.invalid/file", ClientTimeout(total=None), None)
+
+
 if __name__ == "__main__":
     unittest.main()
