@@ -252,7 +252,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     FILE_DUMPS: ClassVar[dict[int, TextChannel]] = {}
     # Only for unqualified references created before the multi-channel migration.
     LEGACY_CHANNEL_ID: ClassVar[int] = 1399311590616203284
-    _upload_scheduler: ClassVar[FairUploadScheduler[bytes, str] | None] = None
+    _upload_scheduler: ClassVar[FairUploadScheduler[bytes | memoryview, str] | None] = None
     _upload_scheduler_loop: ClassVar[AbstractEventLoop | None] = None
     _active_uploads: ClassVar[dict[int, int]] = {}
     _upload_cursor: ClassVar[int] = 0
@@ -352,7 +352,7 @@ class Discord(Storage, metaclass=ConfigMeta):
         return cls.FILE_DUMPS[channel_id]
 
     @classmethod
-    def _get_upload_scheduler(cls) -> FairUploadScheduler[bytes, str]:
+    def _get_upload_scheduler(cls) -> FairUploadScheduler[bytes | memoryview, str]:
         """Return the single process-wide ready-part scheduler on the API loop."""
 
         loop = get_running_loop()
@@ -447,7 +447,7 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @staticmethod
     async def _upload_to_channel(
-            channel: TextChannel, chunk: bytes, filename: str, progress: Progress,
+            channel: TextChannel, chunk: bytes | memoryview, filename: str, progress: Progress,
     ) -> str:
         """Upload an opaque attachment and return its durable channel/message reference."""
 
