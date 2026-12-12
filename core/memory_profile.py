@@ -29,10 +29,14 @@ def _read_proc_status() -> dict[str, int]:
     try:
         for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
             key, _, value = line.partition(":")
-            if key in {"VmRSS", "VmSize", "Threads"}:
+            if key in {"VmRSS", "VmSize"}:
                 fields = value.split()
                 if fields:
                     result[key.casefold()] = int(fields[0]) * 1024
+            elif key == "Threads":
+                fields = value.split()
+                if fields:
+                    result["threads"] = int(fields[0])
     except (OSError, ValueError):
         pass
     return result
@@ -215,11 +219,24 @@ class MemoryProfiler:
             "os_thread_count": proc.get("threads"),
             "active_asyncio_tasks": task_count,
             "native_memory_attribution": "not_available_from_python_tracing",
+            "resource_manager": self._resource_metrics(),
             "metrics": counts,
             "tracemalloc": _tracemalloc_summary() if include_tracemalloc else None,
         }
         return sample
 
+    def _resource_metrics(self) -> dict[str, Any] | None:
+        try:
+            from core.resources.manager import resource_manager
+            env = resource_manager._environment()
+            return {
+                **env,
+                "pressure": resource_manager.pressure.value,
+                "budget_bytes": resource_manager.config.budget_bytes,
+                "reserved_bytes": resource_manager.reserved_bytes,
+            }
+        except Exception:
+            return None
     def sample(self, *, include_tracemalloc: bool = False) -> dict[str, Any]:
         sample = self.snapshot(include_tracemalloc=include_tracemalloc)
         with self._lock:
