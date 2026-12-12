@@ -457,21 +457,15 @@ class ProgressiveTorrentUploader:
         part_number = part.index + 1
         filename = f"{self.filename}.part{part_number:03d}"
         while True:
+            schedule = getattr(self.storage, "upload_part", None)
             try:
-                schedule = getattr(self.storage, "upload_part", None)
                 if callable(schedule):
-                    try:
-                        reference = await schedule(
-                            lambda: self.reader.read_part(part),
-                            filename,
-                            self.progress,
-                            producer=self.producer,
-                        )
-                    except TorrentPieceReadError:
-                        # The lazy reader runs inside the scheduler worker. By
-                        # the time submit() propagates this typed failure, its
-                        # slot and RAM reservation have already been released.
-                        raise
+                    reference = await schedule(
+                        lambda: self.reader.read_part(part),
+                        filename,
+                        self.progress,
+                        producer=self.producer,
+                    )
                 else:
                     # Compatibility adapters cannot defer payload reads until
                     # scheduler admission. Use the existing shared payload
@@ -479,16 +473,23 @@ class ProgressiveTorrentUploader:
                     async with chunk_payload_slot(self.storage):
                         payload = await self.reader.read_part(part)
                         reference = await self.storage.upload(payload, filename, self.progress)
-                if not isinstance(reference, str) or not reference:
-                    raise RuntimeError(
-                        f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
-                    )
-                return reference
-            except (OSError, TorrentPieceReadError):
-                # A native read or transport failure is isolated to this part.
-                # Its scheduler attempt has released the global slot and payload
-                # reservation before the same original part index retries.
+            except TorrentPieceReadError:
+                # The piece reader is evaluated inside upload_part's lazy
+                # factory. submit() propagates this only after its worker has
+                # dropped the payload and released its scheduler slot/RAM lease.
                 await asyncio.sleep(self.retry_delay)
+                continue
+            except OSError:
+                # Transport failures use the same part index and re-enter the
+                # shared scheduler after the failed attempt has released state.
+                await asyncio.sleep(self.retry_delay)
+                continue
+
+            if not isinstance(reference, str) or not reference:
+                raise RuntimeError(
+                    f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
+                )
+            return reference
 
     async def collect_completed(self) -> int:
         """Collect finished part tasks without retaining failed task/payload state."""
