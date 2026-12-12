@@ -174,8 +174,20 @@ class MemoryProfiler:
         """Collect one bounded point-in-time sample; safe to call after cancellation."""
         proc = _read_proc_status()
         smaps = _read_smaps_rollup()
-        counts = _application_counts()
-        counts.update(_upload_metrics())
+        try:
+            counts = _application_counts()
+        except Exception:
+            counts = {
+                "file_tasks": None, "parent_tasks": None,
+                "cache_index_entries": None, "cache_index_bytes": None,
+                "torrent_sessions": None, "download_active_buffers": None,
+                "download_buffer_bytes": None,
+            }
+        try:
+            counts.update(_upload_metrics())
+        except Exception:
+            counts["discord_upload_active_payloads"] = None
+            counts["discord_upload_active_payload_bytes"] = None
         try:
             loop = asyncio.get_running_loop()
             task_count: int | None = len(asyncio.all_tasks(loop))
