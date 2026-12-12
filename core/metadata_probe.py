@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import uuid
+
+from core.resources.manager import resource_manager
 from pathlib import Path
 
 
@@ -129,7 +131,7 @@ def parse_video_dimensions(data):
     return None, None
 
 
-async def probe_remote_metadata(reader, name, mime, timeout=90):
+async def _probe_remote_metadata_impl(reader, name, mime, timeout=90):
     """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
 
     Only a random loopback URL is exposed. A forced demuxer and restricted
@@ -246,6 +248,15 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
             await process.communicate()
         await runner.cleanup()
 
+
+async def probe_remote_metadata(reader, name, mime, timeout=90):
+    """Run FFprobe under an explicit process/native-memory reservation."""
+    async with resource_manager.reservation(
+        64 * 1024 * 1024,
+        category="ffprobe_remote_metadata",
+        priority=35,
+    ):
+        return await _probe_remote_metadata_impl(reader, name, mime, timeout)
 
 async def probe_remote_duration(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""
