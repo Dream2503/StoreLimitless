@@ -435,6 +435,7 @@ async def download_torrent_tasks(
                         filename=model.name,
                         progress=progress,
                         producer=item,
+                        username=file.username,
                         on_acknowledged=acknowledge_upload,
                         on_part_acknowledged=acknowledge_part,
                     )

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Callable
 
+from core.utils import write_log
+
 
 def torrent_peak_staging_requirement(file_size: int, piece_length: int) -> int:
     """Peak native disk bytes: selected file plus two possible boundary pieces.
@@ -455,6 +457,7 @@ class ProgressiveTorrentUploader:
         filename: str,
         progress,
         producer,
+        username: str = "torrent",
         on_acknowledged: Callable[[int], None] | None = None,
         on_part_acknowledged: Callable[[int, int], None] | None = None,
         retry_delay: float = 2.0,
@@ -465,6 +468,7 @@ class ProgressiveTorrentUploader:
         self.filename = filename
         self.progress = progress
         self.producer = producer
+        self.username = str(username or "torrent")
         self.on_acknowledged = on_acknowledged
         self.on_part_acknowledged = on_part_acknowledged
         self.retry_delay = max(0.0, float(retry_delay))
@@ -521,6 +525,15 @@ class ProgressiveTorrentUploader:
                     raise RuntimeError(
                         f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
                     )
+                total_parts = len(self.layout.parts)
+                write_log(
+                    "INFO",
+                    self.storage,
+                    "UPLOAD",
+                    self.username,
+                    f"Uploaded torrent part {part_number}/{total_parts} "
+                    f"({part.length} bytes) for {self.filename}",
+                )
                 return reference
             except OSError:
                 # Match the ordinary growing-file retry contract: the failed
