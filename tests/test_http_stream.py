@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from requests import Response
 
@@ -15,6 +15,7 @@ def _response(status: int, headers: dict[str, str], chunks):
     response = Response()
     response.status_code = status
     response.url = "https://download.example/file.bin"
+    response.raw = Mock()
     response.headers.update(headers)
 
     def iter_content(chunk_size=1024 * 1024):
