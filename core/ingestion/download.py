@@ -44,9 +44,9 @@ from core.media_process import media_operation, run_blocking_drained
 
 _MEDIAFIRE_HOSTS = {"mediafire.com", "www.mediafire.com"}
 _MEDIAFIRE_QUICK_KEY = re.compile(r"^[A-Za-z0-9]{8,32}$")
-_MEDIAFIRE_DIRECT_HOST = re.compile(r"^download[0-9]+\\.mediafire\\.com$", re.IGNORECASE)
+_MEDIAFIRE_DIRECT_HOST = re.compile(r"^download[0-9]+\.mediafire\.com$", re.IGNORECASE)
 _MEDIAFIRE_LINK_PATTERN = re.compile(
-    r"""(?:href|data-scrambled-url)\\s*=\\s*["']([^"']+)["']""", re.IGNORECASE,
+    r"""(?:href|data-scrambled-url)\s*=\s*["']([^"']+)["']""", re.IGNORECASE,
 )
 
 
