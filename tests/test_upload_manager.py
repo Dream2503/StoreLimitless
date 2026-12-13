@@ -464,27 +464,36 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-    async def test_three_torrent_files_are_admitted_concurrently_when_capacity_allows(self):
+    async def test_three_torrent_children_run_sequentially_even_when_capacity_allows(self):
         self.disk = DiskUsage(200 * queue._GIB, 0, 200 * queue._GIB)
-        parent_id = "torrent-three-active"
+        parent_id = "torrent-three-sequential"
         ensure_group_parent(
             parent_id, username="alice", source_type="torrent",
             name="Three-file torrent", destination_directory="/home",
             metadata={"torrent_size": 1024 * queue._GIB},
         )
-        release = asyncio.Event()
-        entered: set[int] = set()
+        releases = [asyncio.Event() for _ in range(3)]
+        entered: list[int] = []
+        active = 0
+        peak_active = 0
 
         async def hold(index: int, size: int):
+            nonlocal active, peak_active
             item = {"file_index": index, "name": f"file-{index}.bin", "status": "queued"}
             async with group_file_slot(
                 parent_id, item, "alice", size * queue._GIB,
                 source_type="torrent", destination_directory="/home",
-                root=queue.TRANSFER_PATH / "torrent-three-active" / f"file-{index}",
+                root=queue.TRANSFER_PATH / "torrent-three-sequential" / f"file-{index}",
                 peak_staging_requirement=size * queue._GIB + 2 * 16 * queue._MIB,
             ):
-                entered.add(index)
-                await release.wait()
+                active += 1
+                peak_active = max(peak_active, active)
+                entered.append(index)
+                try:
+                    await releases[index].wait()
+                finally:
+                    active -= 1
+                item.update(status="completed", message="Completed")
 
         workers = [
             asyncio.create_task(hold(0, 30)),
@@ -492,14 +501,21 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             asyncio.create_task(hold(2, 80)),
         ]
         try:
-            for _ in range(100):
-                if len(entered) == 3:
-                    break
-                await asyncio.sleep(.01)
-            self.assertEqual(entered, {0, 1, 2})
-            self.assertEqual(len(queue._active_leases), 3)
+            for expected in range(3):
+                deadline = asyncio.get_running_loop().time() + 2
+                while len(entered) <= expected and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(.01)
+                self.assertEqual(entered, list(range(expected + 1)))
+                self.assertEqual(active, 1)
+                self.assertEqual(peak_active, 1)
+                releases[expected].set()
+            await asyncio.gather(*workers)
+            self.assertEqual(entered, [0, 1, 2])
+            self.assertEqual(peak_active, 1)
+            self.assertEqual(len(queue._active_leases), 0)
         finally:
-            release.set()
+            for release in releases:
+                release.set()
             await asyncio.gather(*workers, return_exceptions=True)
 
     async def test_parent_group_cancellation_cancels_all_waiting_children(self):
