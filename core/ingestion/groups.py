@@ -20,7 +20,9 @@ class GlobalDownloadScheduler:
 
     def __init__(self) -> None:
         self._waiters: dict[str, Event] = {}
+        self._owners: dict[str, str] = {}
         self._active: str | None = None
+        self._active_owner: str = ""
         self._lock = None
         self._loop = None
 
@@ -41,6 +43,7 @@ class GlobalDownloadScheduler:
             if task_id in self._waiters or self._active == task_id:
                 raise RuntimeError("Download task is already registered")
             self._waiters[task_id] = event
+            self._owners[task_id] = username
             self._refresh_positions()
             self._wake_next()
         try:
@@ -56,8 +59,10 @@ class GlobalDownloadScheduler:
         except BaseException:
             async with self._get_lock():
                 self._waiters.pop(task_id, None)
+                self._owners.pop(task_id, None)
                 if self._active == task_id:
                     self._active = None
+                    self._active_owner = ""
                 self._refresh_positions()
                 self._wake_next()
             raise
@@ -136,7 +141,7 @@ class GlobalTransferScheduler:
         if self._active is None and self._waiters:
             next(iter(self._waiters.values())).set()
 
-    async def acquire(self, task_id: str) -> None:
+    async def acquire(self, task_id: str, username: str = "") -> None:
         event = Event()
         async with self._get_lock():
             if task_id == self._active or task_id in self._waiters:
@@ -151,6 +156,7 @@ class GlobalTransferScheduler:
                     raise RuntimeError("Global transfer queue admission invariant violated")
                 self._waiters.pop(task_id, None)
                 self._active = task_id
+                self._active_owner = username
                 task = self._task(task_id)
                 if task is not None:
                     task.metadata["global_transfer_queue_position"] = 0
@@ -168,8 +174,10 @@ class GlobalTransferScheduler:
     async def release(self, task_id: str) -> None:
         async with self._get_lock():
             self._waiters.pop(task_id, None)
+            self._owners.pop(task_id, None)
             if self._active == task_id:
                 self._active = None
+                self._active_owner = ""
             task = self._task(task_id)
             if task is not None:
                 task.metadata["global_transfer_active"] = False
@@ -178,16 +186,12 @@ class GlobalTransferScheduler:
             self._wake_next()
 
     def snapshot(self, *, username: str | None = None) -> dict[str, object]:
-        active_task = self._task(self._active) if self._active else None
         waiting = []
         for position, task_id in enumerate(self._waiters, 1):
-            task = self._task(task_id)
-            if username is None or task is None or task.username == username:
+            owner = self._owners.get(task_id, "")
+            if username is None or owner == username:
                 waiting.append({"task_id": task_id, "queue_position": position})
-        if active_task is not None and username is not None and active_task.username != username:
-            active_id = None
-        else:
-            active_id = self._active
+        active_id = self._active if username is None or self._active_owner == username else None
         return {
             "active_task_id": active_id,
             "active_count": int(active_id is not None),
@@ -200,9 +204,9 @@ global_transfer_scheduler = GlobalTransferScheduler()
 
 
 @asynccontextmanager
-async def global_transfer_slot(task_id: str):
+async def global_transfer_slot(task_id: str, *, username: str = ""):
     """Hold the one application-wide transfer turn for a complete source job."""
-    await global_transfer_scheduler.acquire(task_id)
+    await global_transfer_scheduler.acquire(task_id, username=username)
     try:
         yield
     finally:
