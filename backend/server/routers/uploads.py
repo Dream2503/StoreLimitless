@@ -289,7 +289,7 @@ async def upload_file(
     async def run_browser_job():
         producer = None
         try:
-            async with global_transfer_slot(job_id), upload_manager.admit_file_task(job_id) as managed_task:
+            async with global_transfer_slot(job_id, username=user.username), upload_manager.admit_file_task(job_id) as managed_task:
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
                     if latest and latest.get("cancelled"):
