@@ -1,6 +1,3 @@
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
 """Resolve MediaFire share pages through the server's Playwright browser."""
 
 from __future__ import annotations
@@ -64,6 +61,8 @@ async def resolve_mediafire_download(link: str) -> MediaFireDownload:
             "--disable-dev-shm-usage",
             "--disable-background-networking",
             "--disable-quic",
+            "--disable-http2",
+            "--disable-ipv6",
             "--disable-features=UseDnsHttpsSvc,EnableHttp3",
         ]
         if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -72,7 +71,13 @@ async def resolve_mediafire_download(link: str) -> MediaFireDownload:
             headless=True, executable_path=str(executable), args=args,
         )
         context = await browser.new_context(
-            accept_downloads=True, ignore_https_errors=False, service_workers="block",
+            accept_downloads=True,
+            ignore_https_errors=False,
+            service_workers="block",
+            user_agent=(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
         )
 
         async def filter_request(route):
@@ -85,6 +90,9 @@ async def resolve_mediafire_download(link: str) -> MediaFireDownload:
 
         await context.route("**/*", filter_request)
         page = await context.new_page()
+        await page.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
         page.set_default_timeout(15000)
         page.set_default_navigation_timeout(60000)
         response = None
