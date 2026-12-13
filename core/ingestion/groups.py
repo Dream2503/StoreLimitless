@@ -101,6 +101,114 @@ class GlobalDownloadScheduler:
 global_download_scheduler = GlobalDownloadScheduler()
 
 
+class GlobalTransferScheduler:
+    """FIFO gate for complete top-level transfers across every source adapter."""
+
+    def __init__(self) -> None:
+        self._waiters: dict[str, Event] = {}
+        self._active: str | None = None
+        self._lock = None
+        self._loop = None
+
+    def _get_lock(self):
+        from asyncio import Lock, get_running_loop
+        loop = get_running_loop()
+        if self._lock is None:
+            self._lock, self._loop = Lock(), loop
+        elif self._loop is not loop:
+            if self._active is not None or self._waiters:
+                raise RuntimeError("Global transfer scheduler is active on another event loop")
+            self._lock, self._loop = Lock(), loop
+        return self._lock
+
+    def _task(self, task_id: str):
+        return upload_manager.get_file_task(task_id)
+
+    def _refresh_positions(self) -> None:
+        for position, task_id in enumerate(self._waiters, 1):
+            task = self._task(task_id)
+            if task is not None:
+                task.metadata["global_transfer_queue_position"] = position
+                task.metadata["global_transfer_active"] = False
+                task.message = f"Waiting for global transfer slot · Queue #{position}"
+
+    def _wake_next(self) -> None:
+        if self._active is None and self._waiters:
+            next(iter(self._waiters.values())).set()
+
+    async def acquire(self, task_id: str) -> None:
+        event = Event()
+        async with self._get_lock():
+            if task_id == self._active or task_id in self._waiters:
+                raise RuntimeError("Top-level transfer is already queued or active")
+            self._waiters[task_id] = event
+            self._refresh_positions()
+            self._wake_next()
+        try:
+            await event.wait()
+            async with self._get_lock():
+                if self._waiters.get(task_id) is not event or self._active is not None:
+                    raise RuntimeError("Global transfer queue admission invariant violated")
+                self._waiters.pop(task_id, None)
+                self._active = task_id
+                task = self._task(task_id)
+                if task is not None:
+                    task.metadata["global_transfer_queue_position"] = 0
+                    task.metadata["global_transfer_active"] = True
+                self._refresh_positions()
+        except BaseException:
+            async with self._get_lock():
+                self._waiters.pop(task_id, None)
+                if self._active == task_id:
+                    self._active = None
+                self._refresh_positions()
+                self._wake_next()
+            raise
+
+    async def release(self, task_id: str) -> None:
+        async with self._get_lock():
+            self._waiters.pop(task_id, None)
+            if self._active == task_id:
+                self._active = None
+            task = self._task(task_id)
+            if task is not None:
+                task.metadata["global_transfer_active"] = False
+                task.metadata["global_transfer_queue_position"] = 0
+            self._refresh_positions()
+            self._wake_next()
+
+    def snapshot(self, *, username: str | None = None) -> dict[str, object]:
+        active_task = self._task(self._active) if self._active else None
+        waiting = []
+        for position, task_id in enumerate(self._waiters, 1):
+            task = self._task(task_id)
+            if username is None or task is None or task.username == username:
+                waiting.append({"task_id": task_id, "queue_position": position})
+        if active_task is not None and username is not None and active_task.username != username:
+            active_id = None
+        else:
+            active_id = self._active
+        return {
+            "active_task_id": active_id,
+            "active_count": int(active_id is not None),
+            "waiting": waiting,
+            "waiting_count": len(waiting),
+        }
+
+
+global_transfer_scheduler = GlobalTransferScheduler()
+
+
+@asynccontextmanager
+async def global_transfer_slot(task_id: str):
+    """Hold the one application-wide transfer turn for a complete source job."""
+    await global_transfer_scheduler.acquire(task_id)
+    try:
+        yield
+    finally:
+        await global_transfer_scheduler.release(task_id)
+
+
 @asynccontextmanager
 async def global_download_slot(task):
     """Acquire the global download turn; release on completion or cancellation."""
