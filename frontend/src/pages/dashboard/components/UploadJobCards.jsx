@@ -1090,7 +1090,18 @@ function DirectoryStatusSummary({stats}){
 }
 function TransferDirectoryBrowser({job,items,speeds,onCancelItem,cancelingItems}){
     const tree=useMemo(()=>buildTransferDirectoryTree(items),[items]);
-    const [path,setPath]=useState(""),[contextMenu,setContextMenu]=useState(null);
+    const [path,setPath]=useState(""),[contextMenu,setContextMenu]=useState(null),[viewMode,setViewMode]=useState("folders");
+    const orderedItems=useMemo(()=>items.map((item,index)=>({item,index})).sort((a,b)=>{
+        const rank=({completed:0,downloading:1,uploading:1,processing:1,merging:1,finalizing:1,queued:2,waiting_slot:2,connecting:2,waiting_upload:2,downloaded:2,cancelled:3,error:3,failed:3,skipped:4});
+        const group=entry=>{
+            const status=String(entry.item.status||"queued").toLowerCase();
+            if(status==="skipped"||isAlreadyUploadedSkip(entry.item))return 4;
+            if(status==="completed")return 0;
+            if(entry.index===Number(job.currentIndex)||rank[status]===1)return 1;
+            return rank[status]??3;
+        };
+        return group(a)-group(b)||a.index-b.index;
+    }),[items,job.currentIndex]);
     const nodes=useMemo(()=>{const map=new Map();const visit=node=>{map.set(node.path,node);node.folders.forEach(visit);};visit(tree);return map;},[tree]);
     useEffect(()=>{setPath("");setContextMenu(null);},[job.jobId]);
     useEffect(()=>{if(nodes.has(path))return;const parts=path.split("/").filter(Boolean);while(parts.length&&!nodes.has(parts.join("/")))parts.pop();setPath(parts.join("/"));},[nodes,path]);
@@ -1107,18 +1118,18 @@ function TransferDirectoryBrowser({job,items,speeds,onCancelItem,cancelingItems}
     const tone=folder=>folder.stats.failed?"text-[#ff9298]":folder.stats.uploading||folder.stats.downloading?"text-[#d6e8dc]":folder.stats.files&&folder.stats.completed===folder.stats.files?"text-[#3ecf8e]":"text-[#8ca296]";
     return <section className="mt-3 overflow-hidden rounded-lg border border-[#293b30] bg-[#101713]">
         <header className="border-b border-[#293b30] bg-[#151d18]/80 px-3 py-2.5">
-            <div className="flex min-w-0 items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><Icon name="folder_open" className="text-[17px] text-[#3ecf8e]"/><span className="truncate text-[12px] font-semibold text-[#e4eee7]">Contents</span><span className="rounded-full border border-[#31483a] bg-[#19251e] px-2 py-0.5 text-[10px] text-[#9ab5a5]">{tree.stats.files} files</span></div><span className="shrink-0 text-[10px] text-[#789083]">Right-click folders for actions</span></div>
-            {crumbs.length>0&&<nav aria-label="Upload folder path" className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
+            <div className="flex min-w-0 items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><Icon name={viewMode==="folders"?"folder_open":"format_list_bulleted"} className="text-[17px] text-[#3ecf8e]"/><span className="truncate text-[12px] font-semibold text-[#e4eee7]">{viewMode==="folders"?"Contents":"All files"}</span><span className="rounded-full border border-[#31483a] bg-[#19251e] px-2 py-0.5 text-[10px] text-[#9ab5a5]">{tree.stats.files} files</span></div><button type="button" onClick={()=>{setViewMode(mode=>mode==="folders"?"list":"folders");setPath("");setContextMenu(null);}} aria-pressed={viewMode==="list"} aria-label={viewMode==="folders"?"Switch to list view":"Switch to folder view"} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#355442] bg-[#19251e] px-2.5 py-1.5 text-[11px] font-medium text-[#b8d9c4] transition-colors hover:border-[#3e9867] hover:bg-[#1b3827] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e]"><Icon name={viewMode==="folders"?"format_list_bulleted":"folder_open"} className="text-[15px]"/>{viewMode==="folders"?"List view":"Folder view"}</button></div>
+            {viewMode==="folders"&&crumbs.length>0&&<nav aria-label="Upload folder path" className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
                 {crumbs.map((crumb,i)=><span key={crumb.path} className="flex shrink-0 items-center gap-1">{i>0&&<Icon name="chevron_right" className="text-[13px] text-[#52665a]"/>}<button type="button" onClick={()=>open(crumb.path)} className={`max-w-[150px] truncate rounded px-1.5 py-1 hover:bg-white/5 ${i===crumbs.length-1?"text-[#dff8e8]":"text-[#8ca296"}`}>{crumb.name}</button></span>)}
             </nav>}
         </header>
-        <div className="grid grid-cols-1 gap-2 border-b border-[#293b30] bg-[#131c16] px-3 py-2.5 sm:grid-cols-2">
+        {viewMode==="folders"&&<div className="grid grid-cols-1 gap-2 border-b border-[#293b30] bg-[#131c16] px-3 py-2.5 sm:grid-cols-2">
             <DirectoryProgress label="Folder download" bytes={current.stats.downloadBytes} total={current.stats.downloadTotal} fillClassName={DOWNLOAD_FILL} textClassName="text-[#a9d8bb]"/>
             <DirectoryProgress label="Folder upload" bytes={current.stats.uploadBytes} total={current.stats.uploadTotal} fillClassName={UPLOAD_FILL} textClassName="text-[#91c9ef]"/>
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-1"><DirectoryStatusSummary stats={current.stats}/><span className="font-mono text-[10px] tabular-nums text-[#789083]">{current.stats.completed}/{current.stats.files} files complete</span></div>
-        </div>
+        </div>}
         <div className="max-h-[340px] overflow-y-auto p-1.5">
-            {!current.folders.length&&!current.files.length?<p className="px-2 py-5 text-center text-[12px] text-[#789083]">This folder is empty.</p>:<div className="space-y-1">
+            {viewMode==="list"?<div className="space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">{orderedItems.map(({item,index})=>{const status=String(item.status||"queued").toLowerCase(),terminal=["completed","error","failed","cancelled","skipped"].includes(status);return <ItemRow key={`${getFileName(item)}-${index}`} item={item} status={status} canCancel={!terminal&&!job.isBatchItem&&Boolean(onCancelItem)} canceling={Boolean(cancelingItems?.has(index))} onCancel={()=>onCancelItem?.(index)} defaultDownloadSpeed={index===Number(job.currentIndex)?speeds.downloadSpeed:0} defaultUploadSpeed={index===Number(job.currentIndex)?speeds.uploadSpeed:0} defaultDownloadEta={index===Number(job.currentIndex)?speeds.downloadEta:null} defaultUploadEta={index===Number(job.currentIndex)?speeds.uploadEta:null}/>;})}</div>:!current.folders.length&&!current.files.length?<p className="px-2 py-5 text-center text-[12px] text-[#789083]">This folder is empty.</p>:<div className="space-y-1">
                 {current.folders.map(folder=><button key={folder.path} type="button" onClick={()=>open(folder.path)} onContextMenu={event=>context(event,folder)} className="group grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-md border border-transparent px-2 py-2 text-left transition-colors hover:border-[#2e8058]/40 hover:bg-[#173022]/55 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
                     <Icon name="folder" className="mt-0.5 text-[20px] text-[#75b98f] group-hover:text-[#3ecf8e]"/><span className="min-w-0"><span className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#e1ebe4]">{folder.name}</span><span className={`shrink-0 text-[10px] ${tone(folder)}`}>{folder.stats.files} files</span></span><span className="mt-1 grid grid-cols-2 gap-3 text-[10px] font-mono tabular-nums"><span className="text-[#90ba9f]">↓ {folder.stats.downloadTotal>0?directoryPercent(folder.stats.downloadBytes*100/folder.stats.downloadTotal):"—"}</span><span className="text-[#8bc7e6]">↑ {folder.stats.uploadTotal>0?directoryPercent(folder.stats.uploadBytes*100/folder.stats.uploadTotal):"—"}</span></span><span className="mt-0.5 block"><DirectoryStatusSummary stats={folder.stats}/></span></span>
                 </button>)}
