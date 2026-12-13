@@ -1101,16 +1101,16 @@ function TransferDirectoryBrowser({job,items,speeds,onCancelItem,cancelingItems}
         return ()=>{document.removeEventListener("pointerdown",close);document.removeEventListener("keydown",close);};
     },[contextMenu]);
     const current=nodes.get(path)||tree;
-    const crumbs=[{name:tree.name,path:""},...path.split("/").filter(Boolean).map((part,i,all)=>({name:part,path:all.slice(0,i+1).join("/")}))];
+    const crumbs=path.split("/").filter(Boolean).map((part,i,all)=>({name:part,path:all.slice(0,i+1).join("/")}));
     const open=next=>{setPath(next);setContextMenu(null);};
     const context=(event,folder)=>{event.preventDefault();event.stopPropagation();setContextMenu({path:folder.path,x:Math.max(8,Math.min(event.clientX,window.innerWidth-198)),y:Math.max(8,Math.min(event.clientY,window.innerHeight-124))});};
     const tone=folder=>folder.stats.failed?"text-[#ff9298]":folder.stats.uploading||folder.stats.downloading?"text-[#d6e8dc]":folder.stats.files&&folder.stats.completed===folder.stats.files?"text-[#3ecf8e]":"text-[#8ca296]";
     return <section className="mt-3 overflow-hidden rounded-lg border border-[#293b30] bg-[#101713]">
         <header className="border-b border-[#293b30] bg-[#151d18]/80 px-3 py-2.5">
             <div className="flex min-w-0 items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><Icon name="folder_open" className="text-[17px] text-[#3ecf8e]"/><span className="truncate text-[12px] font-semibold text-[#e4eee7]">Contents</span><span className="rounded-full border border-[#31483a] bg-[#19251e] px-2 py-0.5 text-[10px] text-[#9ab5a5]">{tree.stats.files} files</span></div><span className="shrink-0 text-[10px] text-[#789083]">Right-click folders for actions</span></div>
-            <nav aria-label="Upload folder path" className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
+            {crumbs.length>0&&<nav aria-label="Upload folder path" className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
                 {crumbs.map((crumb,i)=><span key={crumb.path} className="flex shrink-0 items-center gap-1">{i>0&&<Icon name="chevron_right" className="text-[13px] text-[#52665a]"/>}<button type="button" onClick={()=>open(crumb.path)} className={`max-w-[150px] truncate rounded px-1.5 py-1 hover:bg-white/5 ${i===crumbs.length-1?"text-[#dff8e8]":"text-[#8ca296"}`}>{crumb.name}</button></span>)}
-            </nav>
+            </nav>}
         </header>
         <div className="grid grid-cols-1 gap-2 border-b border-[#293b30] bg-[#131c16] px-3 py-2.5 sm:grid-cols-2">
             <DirectoryProgress label="Folder download" bytes={current.stats.downloadBytes} total={current.stats.downloadTotal} fillClassName={DOWNLOAD_FILL} textClassName="text-[#a9d8bb]"/>
