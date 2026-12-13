@@ -23,10 +23,16 @@ def _public_addresses(host: str, port: int) -> list[str]:
     if not host or "%" in host:
         raise ValueError("Invalid remote hostname")
     records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = list(dict.fromkeys(record[4][0] for record in records))
-    if not addresses:
-        raise OSError("Remote hostname has no usable addresses")
-    for value in addresses:
+    # CDN hostnames can publish multiple A/AAAA answers, and some resolvers
+    # return a mixture of globally routable and special-use addresses. Never
+    # fail a usable public endpoint merely because another candidate is private:
+    # discard every unsafe candidate and connect only to the validated public
+    # set. If DNS returns no public candidate, fail closed.
+    addresses: list[str] = []
+    for record in records:
+        value = record[4][0]
+        if value in addresses:
+            continue
         address = ipaddress.ip_address(value)
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
@@ -35,7 +41,10 @@ def _public_addresses(host: str, port: int) -> list[str]:
                 or (isinstance(address, ipaddress.IPv6Address)
                     and (address.sixtofour is not None or address.teredo is not None
                          or address in ipaddress.ip_network("64:ff9b::/96")))):
-            raise ValueError("Remote URL must resolve only to public IP addresses")
+            continue
+        addresses.append(value)
+    if not addresses:
+        raise ValueError("Remote URL must resolve to at least one public IP address")
     return addresses
 
 
