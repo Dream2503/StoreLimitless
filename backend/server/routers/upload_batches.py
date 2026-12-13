@@ -318,17 +318,25 @@ async def append_upload_batch(
     })
 
 
-@router.get("/upload-batches")
-async def get_upload_batches(user: User = Depends(get_current_user)) -> JSONResponse:
-    """List whole upload tasks, including queued items and completed task history."""
-
-    # The Upload Manager is authoritative for live admission, waiting ranks,
-    # parent grouping and per-file task state. Preserve the legacy batch shape
-    # and publish the account-scoped manager snapshot alongside it.
+@router.get("/upload-batches/full")
+async def get_full_upload_batches(user: User = Depends(get_current_user)) -> JSONResponse:
+    """Return the complete tray on initial load or explicit client recovery."""
     batches = await list_user_upload_batches(user.username)
     queue_snapshot = await upload_manager.snapshot(username=user.username)
     queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
-    return JSONResponse({"batches": batches, "queue_snapshot": queue_snapshot})
+    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=0)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/upload-batches")
+async def get_upload_batches(since: int | None = Query(None, ge=0),
+                             user: User = Depends(get_current_user)) -> JSONResponse:
+    """Return only changes since the caller's acknowledged upload tray revision."""
+    batches = await list_user_upload_batches(user.username)
+    queue_snapshot = await upload_manager.snapshot(username=user.username)
+    queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
+    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=since)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.patch("/upload-batches/{batch_id}")
