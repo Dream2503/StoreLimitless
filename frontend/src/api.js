@@ -10,8 +10,7 @@
  * the API host from the browser URL so LAN clients use their reachable server
  * address (for example 192.168.10.6:8000), not a tunnel URL baked into a build.
  */
-const runtimeConfig = window.STORELIMITLESS_CONFIG || {};
-const runtimeApiUrl = runtimeConfig.API_URL;
+const runtimeApiUrl = window.STORELIMITLESS_CONFIG?.API_URL;
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
@@ -50,7 +49,7 @@ function getOrigin(value) {
 
 // Only the stable hosted API origin uses dynamic Quick Tunnel discovery.
 // Local and custom/self-hosted deployments keep their explicitly configured URL.
-const usesDynamicTunnel = (getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL)));
+const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL));
 let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
@@ -66,16 +65,16 @@ const RECOVERY_WINDOW_MS = 90000;
 function validateTunnelUrl(value) {
     const candidate = typeof value === "string" ? value.trim() : "";
     let tunnel;
+
     try {
         tunnel = new URL(candidate);
     } catch {
         throw new Error("The tunnel registry returned an invalid backend URL.");
     }
-    const hostname = tunnel.hostname.toLowerCase();
-    const quickTunnel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(hostname);
+
     if (
         tunnel.protocol !== "https:"
-        || !quickTunnel
+        || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com$/i.test(tunnel.hostname)
         || tunnel.username
         || tunnel.password
         || tunnel.port
@@ -85,6 +84,7 @@ function validateTunnelUrl(value) {
     ) {
         throw new Error("The tunnel registry returned an unsupported backend URL.");
     }
+
     return tunnel.origin;
 }
 

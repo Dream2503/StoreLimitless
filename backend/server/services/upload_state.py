@@ -137,12 +137,11 @@ def upload_activity_key(job_id: str) -> str:
 
 
 async def touch_upload_activity(job_id: str, timestamp: float | None = None) -> None:
-    """Record short-lived diagnostic activity without changing upload lifetime."""
+    """Record body activity without changing the lifetime of an active upload."""
 
     await MemoryManager.set_value(
         upload_activity_key(job_id),
         str(time() if timestamp is None else timestamp),
-        ttl_seconds=60 * 60,
     )
 
 
@@ -1549,7 +1548,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
         if managed_task is not None and managed_task.status in {
             FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING,
         }:
-            upload_manager.transition_task(job_id, FileTaskStatus.UPLOADING, message="Uploading to storage")
+            managed_task.transition(FileTaskStatus.UPLOADING, message="Uploading to storage")
 
         async with aclosing(file_upload(
                 file,

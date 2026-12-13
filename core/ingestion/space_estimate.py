@@ -13,10 +13,10 @@ from core.ingestion.public_http import head, get, validate_public_url
 from yt_dlp import YoutubeDL
 
 from core.config import IS_ANDROID
+from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
-from core.media_process import media_operation, run_blocking_drained
 
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
@@ -66,8 +66,6 @@ def _http_size(link: str, referer: str | None = None) -> int | None:
 
 
 def _drive_size(link: str) -> int | None:
-    from core.utils.env import GOOGLE_API_KEY
-
     parsed = urlparse(link)
     file_id = parsed.path.split("/file/d/", 1)[1].split("/", 1)[0] if "/file/d/" in parsed.path else parse_qs(parsed.query).get("id", [None])[0]
     import re
@@ -83,7 +81,6 @@ def _drive_size(link: str) -> int | None:
 
 def _drive_folder_size(link: str) -> int | None:
     """Use public Drive metadata where available, falling back safely otherwise."""
-    from core.utils.env import GOOGLE_API_KEY
     import re
     from time import monotonic
     match = re.search(r"/drive/folders/([A-Za-z0-9_-]+)", urlparse(link).path)
@@ -175,12 +172,7 @@ async def estimate_link_space(link: str, username: str,
         return None
     await to_thread(validate_public_url, link)
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
-        async with media_operation(
-            category="youtube_size_metadata",
-            reservation_bytes=48 * 1024 * 1024,
-            priority=30,
-        ):
-            return await run_blocking_drained(_youtube_size, link, username, selected_videos)
+        return await to_thread(_youtube_size, link, username, selected_videos)
     if is_google_drive_folder_url(link):
         return await to_thread(_drive_folder_size, link)
     if host == "drive.google.com":

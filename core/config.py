@@ -2,43 +2,17 @@
 
 from __future__ import annotations
 
-import atexit
 import os
 import platform
 import sys
 from logging import INFO, WARNING, basicConfig, getLogger
 from threading import RLock
 from pathlib import Path
-from enum import Enum
 from typing import Literal, TextIO
 
 from filelock import FileLock
 
-class HostingMode(str, Enum):
-    """Supported StoreLimitless hosting modes."""
-
-    LOCAL = "LOCAL"
-    CLOUD = "CLOUD"
-
-
-# The desktop builder depends on this typed literal and replaces its value in isolated LOCAL/CLOUD copies.
-HOST: Literal["LOCAL", "CLOUD"] = "CLOUD"
-
-
-def _resolve_hosting_mode() -> HostingMode:
-    """Read and validate the single HOST selector; LOCAL remains the default."""
-    value = os.environ.get("HOST", HOST).strip().upper()
-    try:
-        return HostingMode(value)
-    except ValueError as error:
-        supported = ", ".join(mode.value for mode in HostingMode)
-        raise RuntimeError(
-            f"Unsupported HOST={value!r}. Supported hosting modes: {supported}."
-        ) from error
-
-
-HOST = _resolve_hosting_mode().value
-
+HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 
@@ -85,7 +59,6 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH: Path = LOG_DIR / "logs.log"
 LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
-atexit.register(LOG_HANDLER.close)
 # Android runs the embedded backend in one application process. A thread lock
 # is sufficient there and avoids POSIX flock(), which Android shared storage
 # does not implement. Desktop keeps the inter-process FileLock.

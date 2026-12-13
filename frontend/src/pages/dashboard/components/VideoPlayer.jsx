@@ -1139,7 +1139,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         events.forEach((name) => video.addEventListener(name, name === "seeked" ? verifySeek : apply));
         apply();
         return () => events.forEach((name) => video.removeEventListener(name, name === "seeked" ? verifySeek : apply));
-    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, streamUrl, updateBuffered, useMovi, useBrowserShaka]);
+    }, [active, activityFileId, duration, isNativeMedia3, nativeBridge, resumeAt, streamUrl, updateBuffered, useMovi]);
 
 
     const savePlayback = useCallback((finished = false, exact = false) => {

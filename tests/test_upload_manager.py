@@ -38,7 +38,7 @@ class UploadManagerPolicyTests(unittest.TestCase):
         self.assertIsNone(queue.choose_fitting(waiting[:1], 64 * queue._MIB, 1))
 
     def test_per_user_active_limit_only_applies_when_accounts_compete(self):
-        ticket = queue._IngestionUploadTicket("fairness", username="alice")
+        ticket = queue.IngestionUploadTicket("fairness", username="alice")
         queue._tickets[ticket.ticket_id] = ticket
         try:
             self.assertTrue(queue.eligible_for_user("fairness", {"alice": 1}, competing_users=2))
@@ -76,47 +76,6 @@ class FileTaskModelTests(unittest.TestCase):
         self.assertEqual(task.error_type, "HTTPError")
         self.assertIsNotNone(task.completed_at)
 
-class GroupMemberRegistryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_group_member_registry_is_removed_after_worker_completion(self):
-        import core.ingestion.groups as groups
-
-        group_id = "member-cleanup-complete"
-        item = {"file_index": 4, "status": "queued"}
-        finished = asyncio.Event()
-
-        async def run():
-            item["status"] = "completed"
-            finished.set()
-
-        task = groups.start_group_member(group_id, item, run)
-        self.assertIs(groups._members_by_task.get(task), groups._members[(group_id, 4)])
-        await asyncio.wait_for(finished.wait(), timeout=1)
-        await task
-        await asyncio.sleep(0)
-        self.assertNotIn(task, groups._members_by_task)
-        self.assertNotIn((group_id, 4), groups._members)
-
-    async def test_drain_group_members_uses_direct_task_lookup_and_cleans_registry(self):
-        import core.ingestion.groups as groups
-
-        group_id = "member-cleanup-cancel"
-        item = {"file_index": 2, "status": "downloading"}
-        started = asyncio.Event()
-        never = asyncio.Event()
-
-        async def run():
-            started.set()
-            await never.wait()
-
-        task = groups.start_group_member(group_id, item, run)
-        await asyncio.wait_for(started.wait(), timeout=1)
-        await groups.drain_group_members([task])
-        await asyncio.sleep(0)
-        self.assertTrue(task.done())
-        self.assertNotIn(task, groups._members_by_task)
-        self.assertNotIn((group_id, 2), groups._members)
-
-
 class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def register_task(self, label, username, *, size, root=None):
         task_id = f"test-{label.replace(' ', '-')}"
@@ -151,7 +110,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         for ticket in list(queue._waiting.values()):
-            await queue.upload_manager.cancel_file_task(ticket.ticket_id)
+            await queue.cancel_ingestion_upload(ticket)
         # Tests must leave no active writer/lease before stopping the scheduler.
         for ticket in list(queue._tickets.values()):
             if ticket.ticket_id in queue._active_leases:
@@ -208,7 +167,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_account_can_use_more_than_three_disk_leases(self):
         tickets = [
             await self.register_task(f"single-user-{index}", "alice", size=32 * queue._MIB)
-            for index in range(max(8, queue.MAX_ACTIVE_PER_USER + 1))
+            for index in range(8)
         ]
         release = asyncio.Event()
         entered = [asyncio.Event() for _ in tickets]
@@ -288,95 +247,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.completed_tasks, 1)
         self.assertEqual(parent.cancelled_tasks, 1)
         self.assertEqual(parent.status, "completed_with_skips")
-
-    async def test_versioned_snapshot_reuses_stable_serialization_and_refreshes_progress(self):
-        parent = queue.upload_manager.register_parent_job(
-            "snapshot-cache-parent", username="alice",
-            metadata={"source": "http", "nested": {"id": 7}},
-        )
-        task = await queue.upload_manager.register_file_task(
-            task_id="snapshot-cache-task", parent_source_job_id=parent.job_id,
-            username="alice", source_type="http", original_filename="cached.bin",
-            estimated_size=100,
-            defer_admission=True,
-            source_metadata={"nested": {"source_id": "stable"}},
-        )
-        first = await queue.upload_manager.snapshot(username="alice")
-        cached_task = queue.upload_manager._task_serialized_cache[task.task_id][1]
-        cached_parent = queue.upload_manager._parent_serialized_cache[parent.job_id][1]
-        second = await queue.upload_manager.snapshot(username="alice")
-        self.assertIs(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
-        self.assertIs(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
-        self.assertIsNot(first["tasks"][0], second["tasks"][0])
-        self.assertEqual(second["tasks"][0]["metadata"], {"nested": {"source_id": "stable"}})
-        self.assertNotIn("_child_count", second["parent_jobs"][0])
-        self.assertEqual(second["parent_jobs"][0]["task_ids"], [task.task_id])
-
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-        queue.upload_manager.update_task_progress(task.task_id, 50, 100, "Receiving")
-        third = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(third["tasks"][0]["progress_bytes"], 50)
-        self.assertEqual(third["tasks"][0]["status"], "downloading")
-        self.assertEqual(third["parent_jobs"][0]["progress_bytes"], 50)
-        self.assertEqual(third["parent_jobs"][0]["progress_percent"], 50.0)
-        self.assertIsNot(queue.upload_manager._task_serialized_cache[task.task_id][1], cached_task)
-        self.assertIsNot(queue.upload_manager._parent_serialized_cache[parent.job_id][1], cached_parent)
-
-        foreign = await queue.upload_manager.register_file_task(
-            task_id="snapshot-cache-foreign", username="bob",
-            original_filename="private.bin", estimated_size=10, defer_admission=True,
-        )
-        alice = await queue.upload_manager.snapshot(username="alice")
-        self.assertNotIn(foreign.task_id, {row["task_id"] for row in alice["tasks"]})
-        bob = await queue.upload_manager.snapshot(username="bob")
-        self.assertIn(foreign.task_id, {row["task_id"] for row in bob["tasks"]})
-
-    async def test_snapshot_metadata_is_detached_and_reused_across_progress(self):
-        parent = queue.upload_manager.register_parent_job(
-            "snapshot-metadata-parent", username="alice",
-            metadata={"nested": {"value": 1}},
-        )
-        task = await queue.upload_manager.register_file_task(
-            task_id="snapshot-metadata-task", parent_source_job_id=parent.job_id,
-            username="alice", original_filename="metadata.bin",
-            estimated_size=100, defer_admission=True,
-            source_metadata={"nested": {"value": 2}},
-        )
-        first = await queue.upload_manager.snapshot(username="alice")
-        first["tasks"][0]["metadata"]["nested"]["value"] = 99
-        first["parent_jobs"][0]["metadata"]["nested"]["value"] = 99
-        self.assertEqual(task.metadata["nested"]["value"], 2)
-        self.assertEqual(parent.metadata["nested"]["value"], 1)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-        queue.upload_manager.update_task_progress(task.task_id, 25, 100)
-        second = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(second["tasks"][0]["metadata"]["nested"]["value"], 2)
-        self.assertEqual(second["parent_jobs"][0]["metadata"]["nested"]["value"], 1)
-        self.assertEqual(second["tasks"][0]["progress_bytes"], 25)
-
-    async def test_snapshot_cache_tracks_retry_and_dynamic_queue_positions(self):
-        task = await queue.upload_manager.register_file_task(
-            task_id="snapshot-retry-task", username="alice",
-            original_filename="retry.bin", estimated_size=32 * queue._MIB,
-            defer_admission=True,
-        )
-        first = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(first["tasks"][0]["queue_position"], 0)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.CANCELLED)
-        await queue.upload_manager.retry_file_task(
-            task.task_id, estimated_size=64 * queue._MIB,
-        )
-        retried = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(retried["tasks"][0]["status"], "waiting_for_disk_capacity")
-        self.assertEqual(retried["tasks"][0]["estimated_size"], 64 * queue._MIB)
-        self.assertGreater(retried["tasks"][0]["queue_position"], 0)
-        await queue.upload_manager.cancel_file_task(task.task_id)
-        cancelled = await queue.upload_manager.snapshot(username="alice")
-        self.assertEqual(cancelled["tasks"][0]["status"], "cancelled")
-        self.assertEqual(cancelled["tasks"][0]["queue_position"], 0)
-        self.assertEqual(cancelled["tasks"][0]["current_reserved_bytes"], 0)
 
     async def test_parent_job_requires_existing_parent_and_matching_owner(self):
         with self.assertRaises(KeyError):
@@ -569,102 +439,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             item.update(status="completed", message="Completed")
         self.assertEqual(task.task_id, task_id)
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
-
-    async def test_grouped_sync_updates_parent_counters_through_manager_transition(self):
-        parent_id = "grouped-sync-parent-delta"
-        parent = ensure_group_parent(
-            parent_id, username="alice", source_type="http_directory",
-            name="Remote folder", destination_directory="/home",
-        )
-        item = {
-            "file_index": 1, "name": "clip.bin", "status": "queued", "message": "",
-            "size": 100, "download_total": 100, "upload_total": 100,
-        }
-        task = await register_group_file_task(
-            parent_id, item, username="alice", source_type="http_directory",
-            destination_directory="/home", estimated_size=100,
-            root=queue.TRANSFER_PATH / "grouped-sync" / "delta",
-        )
-        item.update(
-            status="completed", message="Already uploaded; skipped",
-            download_transfer=100, upload_transfer=100,
-        )
-        sync_group_file_task(item)
-        self.assertEqual(task.status, FileTaskStatus.SKIPPED)
-        self.assertEqual(parent.skipped_tasks, 1)
-        self.assertEqual(parent.completed_tasks, 0)
-        self.assertEqual(parent.progress_bytes, 100)
-
-    async def test_grouped_progress_only_snapshots_skip_repeated_lifecycle_transitions(self):
-        parent_id = "grouped-progress-only"
-        parent = ensure_group_parent(
-            parent_id, username="alice", source_type="torrent",
-            name="Progress only", destination_directory="/home",
-        )
-        item = {
-            "file_index": 3, "name": "progress.bin", "status": "downloading",
-            "message": "Downloading selected file", "size": 100,
-            "download_total": 100, "upload_total": 100,
-            "download_transfer": 10, "upload_transfer": 0,
-        }
-        task = await register_group_file_task(
-            parent_id, item, username="alice", source_type="torrent",
-            destination_directory="/home", estimated_size=100,
-            root=queue.TRANSFER_PATH / "grouped-sync" / "progress-only",
-        )
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(
-            task.task_id, FileTaskStatus.DOWNLOADING, message="Downloading",
-        )
-        transitions = []
-        original_transition = queue.upload_manager.transition_task
-
-        def record_transition(*args, **kwargs):
-            transitions.append((args, kwargs))
-            return original_transition(*args, **kwargs)
-
-        with patch.object(queue.upload_manager, "transition_task", side_effect=record_transition):
-            for transferred in (10, 20, 20, 45, 45):
-                item["download_transfer"] = transferred
-                sync_group_file_task(item)
-
-        self.assertEqual(transitions, [])
-        self.assertEqual(task.status, FileTaskStatus.DOWNLOADING)
-        self.assertEqual(task.progress_bytes, 45)
-        self.assertEqual(task.progress_total, 100)
-        self.assertEqual(parent.progress_bytes, 45)
-        self.assertEqual(parent.progress_total, 100)
-        self.assertEqual(parent._active_tasks, 1)
-
-    async def test_grouped_terminal_transition_is_not_deferred_with_progress_reporting(self):
-        parent_id = "grouped-structural-change"
-        parent = ensure_group_parent(
-            parent_id, username="alice", source_type="torrent",
-            name="Structural", destination_directory="/home",
-        )
-        item = {
-            "file_index": 4, "name": "complete.bin", "status": "downloading",
-            "message": "Downloading", "size": 100,
-            "download_total": 100, "upload_total": 100,
-            "download_transfer": 100, "upload_transfer": 100,
-        }
-        task = await register_group_file_task(
-            parent_id, item, username="alice", source_type="torrent",
-            destination_directory="/home", estimated_size=100,
-            root=queue.TRANSFER_PATH / "grouped-sync" / "structural",
-        )
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-        with queue.upload_manager.batch_parent_refreshes():
-            item.update(status="completed", message="Completed")
-            sync_group_file_task(item, refresh_parent=False)
-            # Structural counters change immediately; derived parent presentation
-            # is finalized when the current batch is flushed.
-            self.assertEqual(parent.completed_tasks, 1)
-            self.assertEqual(parent._active_tasks, 0)
-            self.assertEqual(task.status, FileTaskStatus.COMPLETED)
-        self.assertEqual(parent.status, "completed")
-        self.assertEqual(parent.progress_bytes, 100)
 
     async def test_completed_http_directory_record_is_skipped_without_admission(self):
         parent_id = "http-directory-skip"
@@ -885,7 +659,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             root=root, shared_unknown=True, unknown_size=True,
         )
         async with queue.upload_manager.admit_file_task(task.task_id):
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             lease = queue._active_leases[task.task_id]
             lease.budget = queue._MIB
@@ -1268,267 +1041,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
 
-    async def test_incremental_parent_aggregates_cover_progress_status_and_size_deltas(self):
-        parent = queue.upload_manager.register_parent_job(
-            "incremental-deltas-parent", username="alice", source_type="torrent",
-        )
-        children = []
-        for index in range(4):
-            children.append(await queue.upload_manager.register_file_task(
-                task_id=f"delta-child-{index}", parent_source_job_id=parent.job_id,
-                username="alice", source_type="torrent",
-                original_filename=f"{index}.bin", estimated_size=100,
-                defer_admission=True,
-            ))
-        self.assertEqual((parent.total_tasks, parent.progress_total), (4, 400))
-        first = children[0]
-        queue.upload_manager.update_task_progress(first.task_id, 25, 80)
-        queue.upload_manager.update_task_progress(first.task_id, 40, 90)
-        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.DOWNLOADING)
-        queue.upload_manager.transition_task(first.task_id, FileTaskStatus.COMPLETED)
-        queue.upload_manager.transition_task(children[1].task_id, FileTaskStatus.ADMITTED)
-        queue.upload_manager.transition_task(children[1].task_id, FileTaskStatus.FAILED)
-        queue.upload_manager.transition_task(children[2].task_id, FileTaskStatus.CANCELLED)
-        self.assertEqual(parent.completed_tasks, 1)
-        self.assertEqual(parent.failed_tasks, 1)
-        self.assertEqual(parent.cancelled_tasks, 1)
-        self.assertEqual(parent.skipped_tasks, 0)
-        self.assertEqual(parent.progress_bytes, 40)
-        self.assertEqual(parent.progress_total, 390)
-        self.assertEqual(parent.status, "waiting")
-        queue.upload_manager.update_task_progress(first.task_id, 50, 100)
-        self.assertEqual(parent.progress_bytes, 50)
-        self.assertEqual(parent.progress_total, 400)
-
-    async def test_incremental_parent_retry_removes_old_contributions_and_restores_waiting(self):
-        parent = queue.upload_manager.register_parent_job(
-            "incremental-retry-parent", username="alice",
-        )
-        task = await queue.upload_manager.register_file_task(
-            task_id="incremental-retry-child", parent_source_job_id=parent.job_id,
-            username="alice", source_type="http", original_filename="retry.bin",
-            estimated_size=100, defer_admission=True,
-        )
-        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.FAILED)
-        self.assertEqual((parent.failed_tasks, parent.status), (1, "failed"))
-        await queue.upload_manager.retry_file_task(task.task_id, estimated_size=160)
-        self.assertEqual(parent.failed_tasks, 0)
-        self.assertEqual(parent.total_tasks, 1)
-        self.assertEqual(parent.progress_bytes, 0)
-        self.assertEqual(parent.progress_total, 160)
-        self.assertEqual(parent.status, "waiting")
-
-    async def test_incremental_parent_batch_uses_zero_child_inspections(self):
-        parent = queue.upload_manager.register_parent_job(
-            "incremental-batch-parent", username="alice",
-        )
-        tasks = []
-        for index in range(25):
-            tasks.append(await queue.upload_manager.register_file_task(
-                task_id=f"incremental-batch-{index}",
-                parent_source_job_id=parent.job_id, username="alice",
-                source_type="torrent", original_filename=f"{index}.bin",
-                estimated_size=100, defer_admission=True,
-            ))
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            with queue.upload_manager.batch_parent_refreshes():
-                for index, task in enumerate(tasks):
-                    queue.upload_manager.update_task_progress(
-                        task.task_id, index + 1, 100, refresh_parent=False,
-                    )
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-        self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(result["child_inspections"], 0)
-        self.assertEqual(parent.progress_bytes, sum(range(1, 26)))
-        self.assertEqual(parent.progress_total, 2500)
-
-    def test_parent_internal_counters_are_not_serialized(self):
-        from core.ingestion.task_models import ParentSourceJob
-        parent = ParentSourceJob("internal-counters")
-        parent._child_count = 3
-        parent._active_tasks = 1
-        parent._pending_tasks = 2
-        payload = parent.to_dict()
-        self.assertNotIn("_child_count", payload)
-        self.assertNotIn("_active_tasks", payload)
-        self.assertNotIn("_pending_tasks", payload)
-
-    async def test_parent_refresh_batch_updates_children_and_refreshes_once(self):
-        parent = queue.upload_manager.register_parent_job(
-            "parent-refresh-batch", username="alice", source_type="torrent",
-        )
-        for index in range(20):
-            await queue.upload_manager.register_file_task(
-                task_id=f"batch-child-{index}", parent_source_job_id=parent.job_id,
-                username="alice", source_type="torrent",
-                original_filename=f"child-{index}.bin", estimated_size=100,
-                defer_admission=True,
-            )
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            with queue.upload_manager.batch_parent_refreshes():
-                for index in range(20):
-                    queue.upload_manager.update_task_progress(
-                        f"batch-child-{index}", index + 1, 100,
-                        refresh_parent=False,
-                    )
-                with queue.upload_manager.batch_parent_refreshes():
-                    queue.upload_manager.update_task_progress(
-                        "batch-child-0", 50, 100, refresh_parent=False,
-                    )
-                self.assertEqual(parent.progress_bytes, 259)
-                self.assertEqual(queue.upload_manager.flush_parent_refresh_batch(), 1)
-                self.assertEqual(parent.progress_bytes, 50 + sum(range(2, 21)))
-                queue.upload_manager.update_task_progress(
-                    "batch-child-1", 60, 100, refresh_parent=False,
-                )
-                self.assertEqual(queue.upload_manager.flush_parent_refresh_batch(), 1)
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-
-        self.assertEqual(result["progress_updates"], 22)
-        self.assertEqual(result["refreshes"], 2)
-        self.assertEqual(result["child_inspections"], 0)
-        self.assertEqual(parent.progress_bytes, 50 + 60 + sum(range(3, 21)))
-        self.assertEqual(parent.progress_total, 20 * 100)
-
-    async def test_parent_refresh_batch_only_refreshes_affected_parents(self):
-        first = queue.upload_manager.register_parent_job(
-            "parent-refresh-first", username="alice",
-        )
-        second = queue.upload_manager.register_parent_job(
-            "parent-refresh-second", username="alice",
-        )
-        for parent, task_id in ((first, "refresh-first-child"), (second, "refresh-second-child")):
-            await queue.upload_manager.register_file_task(
-                task_id=task_id, parent_source_job_id=parent.job_id,
-                username="alice", source_type="torrent",
-                original_filename=f"{task_id}.bin", estimated_size=100,
-                defer_admission=True,
-            )
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            with queue.upload_manager.batch_parent_refreshes():
-                queue.upload_manager.update_task_progress(
-                    "refresh-first-child", 25, 100, refresh_parent=False,
-                )
-                queue.upload_manager.update_task_progress(
-                    "refresh-second-child", 50, 100, refresh_parent=False,
-                )
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-        self.assertEqual(result["refreshes"], 2)
-        self.assertEqual(result["child_inspections"], 0)
-        self.assertEqual(first.progress_bytes, 25)
-        self.assertEqual(second.progress_bytes, 50)
-
-    async def test_deferred_parent_refresh_requires_active_batch(self):
-        parent = queue.upload_manager.register_parent_job(
-            "parent-refresh-no-batch", username="alice",
-        )
-        task = await queue.upload_manager.register_file_task(
-            task_id="refresh-no-batch-child", parent_source_job_id=parent.job_id,
-            username="alice", source_type="torrent",
-            original_filename="no-batch.bin", estimated_size=100,
-            defer_admission=True,
-        )
-        with self.assertRaisesRegex(RuntimeError, "requires an active batch"):
-            queue.upload_manager.update_task_progress(
-                task.task_id, 25, 100, refresh_parent=False,
-            )
-        self.assertEqual(task.progress_bytes, 0)
-        self.assertEqual(parent.progress_bytes, 0)
-
-    async def test_parent_refresh_batch_flushes_after_exception(self):
-        parent = queue.upload_manager.register_parent_job(
-            "parent-refresh-exception", username="alice",
-        )
-        task = await queue.upload_manager.register_file_task(
-            task_id="refresh-exception-child", parent_source_job_id=parent.job_id,
-            username="alice", source_type="torrent",
-            original_filename="exception.bin", estimated_size=100,
-            defer_admission=True,
-        )
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            with self.assertRaisesRegex(RuntimeError, "batch aborted"):
-                with queue.upload_manager.batch_parent_refreshes():
-                    queue.upload_manager.update_task_progress(
-                        task.task_id, 75, 100, refresh_parent=False,
-                    )
-                    raise RuntimeError("batch aborted")
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-        self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(parent.progress_bytes, 75)
-        self.assertEqual(parent.progress_percent, 75.0)
-
-    async def test_parent_refresh_baseline_counts_one_full_scan_per_progress_update(self):
-        parent = queue.upload_manager.register_parent_job(
-            "parent-refresh-baseline", username="alice", source_type="http_directory",
-        )
-        for index in range(12):
-            await queue.upload_manager.register_file_task(
-                task_id=f"baseline-child-{index}",
-                parent_source_job_id=parent.job_id,
-                username="alice", source_type="http",
-                original_filename=f"child-{index}.bin",
-                estimated_size=100,
-            )
-
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            for index in range(12):
-                queue.upload_manager.update_task_progress(
-                    f"baseline-child-{index}", index + 1, 100,
-                )
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-
-        # Incremental parent deltas do not scan child IDs on progress updates.
-        self.assertEqual(result["progress_updates"], 12)
-        self.assertEqual(result["refreshes"], 0)
-        self.assertEqual(result["child_inspections"], 0)
-        self.assertEqual(result["existing_children"], 0)
-        self.assertEqual(parent.progress_bytes, sum(range(1, 13)))
-        self.assertEqual(parent.progress_total, 12 * 100)
-
-    async def test_parent_refresh_baseline_records_transition_and_registration_scans(self):
-        parent = queue.upload_manager.register_parent_job(
-            "parent-refresh-transition-baseline", username="alice",
-            source_type="http_directory",
-        )
-        probe = queue.upload_manager.enable_parent_refresh_probe()
-        try:
-            task = await queue.upload_manager.register_file_task(
-                task_id="transition-baseline-child",
-                parent_source_job_id=parent.job_id,
-                username="alice", source_type="http",
-                original_filename="child.bin", estimated_size=100,
-            )
-            queue.upload_manager.transition_task(
-                task.task_id, FileTaskStatus.ADMITTED,
-            )
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
-            result = queue.upload_manager.disable_parent_refresh_probe()
-        finally:
-            queue.upload_manager._parent_refresh_probe = None
-
-        self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(result["child_inspections"], 0)
-        self.assertEqual(parent.total_tasks, 1)
-        self.assertEqual(parent.completed_tasks, 1)
-        self.assertEqual(parent.status, "completed")
-
     async def test_parent_reports_partial_failures_after_mixed_outcomes(self):
         parent = queue.upload_manager.register_parent_job(
             "partial-failure-parent", username="alice", source_type="http_directory",
@@ -1638,45 +1150,50 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             release_second.set()
             await asyncio.gather(second_worker, return_exceptions=True)
 
-    async def test_file_task_slot_registers_completes_and_cleans_up(self):
-        async with queue.upload_manager.file_task_slot(
-            label="managed.bin", username="alice", size=32 * queue._MIB,
-            source_type="test",
-        ) as task:
-            self.assertIsNotNone(task)
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            task_id = task.task_id
-            self.assertEqual(queue.upload_manager.held_file_task_id(), task_id)
-            self.assertGreaterEqual(queue.upload_manager.current_reservation(), 32 * queue._MIB)
+    async def test_legacy_ingestion_api_registers_a_canonical_manager_task(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "legacy-adapter.bin", "alice", size=32 * queue._MIB,
+        )
+        task = queue.upload_manager.get_file_task(ticket.ticket_id)
+        self.assertTrue(ticket.manager_task)
+        self.assertIsNotNone(task)
+        self.assertEqual(task.source_type, "staging")
+        self.assertEqual(task.username, "alice")
+        async with queue.ingestion_upload_slot(ticket):
+            queue.upload_manager.transition_task(
+                task.task_id, FileTaskStatus.DOWNLOADING, message="Writing",
+            )
         self.assertEqual(task.status, FileTaskStatus.COMPLETED)
-        self.assertIsNone(queue.upload_manager.held_file_task_id())
-        self.assertNotIn(task_id, queue.upload_manager._task_tickets)
-        self.assertNotIn(task_id, queue._active_leases)
-
-    async def test_nested_file_task_slot_inherits_one_manager_lease(self):
-        async with queue.upload_manager.file_task_slot(
-            label="outer.bin", username="alice", size=32 * queue._MIB,
-            source_type="test",
-        ) as outer:
-            async with queue.upload_manager.file_task_slot(
-                label="nested.bin", username="alice", size=16 * queue._MIB,
-                source_type="test",
-            ) as nested:
-                self.assertIs(nested, outer)
-                self.assertEqual(queue.upload_manager.held_file_task_id(), outer.task_id)
-            self.assertEqual(len(queue.upload_manager._file_tasks), 1)
-        self.assertEqual(outer.status, FileTaskStatus.COMPLETED)
-
-    async def test_cancel_current_file_task_updates_manager_state(self):
-        async with queue.upload_manager.file_task_slot(
-            label="cancel-current.bin", username="alice", size=32 * queue._MIB,
-            source_type="test",
-        ) as task:
-            await queue.upload_manager.cancel_current_file_task(message="Test cancellation")
-            self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
         self.assertNotIn(task.task_id, queue._active_leases)
 
+    async def test_nested_legacy_ingestion_api_inherits_one_manager_lease(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "outer.bin", "alice", size=32 * queue._MIB,
+        )
+        async with queue.ingestion_upload_slot(ticket):
+            nested = await queue.enqueue_ingestion_upload(
+                "nested.bin", "alice", size=16 * queue._MIB,
+            )
+            self.assertTrue(nested.inherited)
+            self.assertEqual(nested.ticket_id, ticket.ticket_id)
+            async with queue.ingestion_upload_slot(nested):
+                pass
+            self.assertEqual(len(queue.upload_manager._file_tasks), 1)
+        self.assertEqual(
+            queue.upload_manager.get_file_task(ticket.ticket_id).status,
+            FileTaskStatus.COMPLETED,
+        )
+
+    async def test_legacy_ingestion_cancellation_updates_manager_task(self):
+        ticket = await queue.enqueue_ingestion_upload(
+            "cancel-adapter.bin", "alice", size=32 * queue._MIB,
+        )
+        await queue.cancel_ingestion_upload(ticket)
+        task = queue.upload_manager.get_file_task(ticket.ticket_id)
+        self.assertEqual(task.status, FileTaskStatus.CANCELLED)
+        self.assertNotIn(ticket.ticket_id, queue._waiting)
+        self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
     async def test_guarded_unknown_tasks_use_small_growth_seeds_and_share_capacity(self):
         self.disk = DiskUsage(2 * queue._GIB, 0, 2 * queue._GIB)
         tasks = []

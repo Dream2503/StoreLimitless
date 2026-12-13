@@ -108,10 +108,6 @@ function ItemRow({
     const uploadTransfer = status === "completed" || alreadyUploaded
         ? uploadTotal || size || num(item.upload_transfer)
         : Math.min(uploadTotal || size || Number.MAX_SAFE_INTEGER, num(item.upload_transfer ?? (uploading ? item.transfer : 0)));
-    // Torrent upload_transfer advances only after Discord acknowledges a whole part.
-    // While upload_active is true, a submitted part may already be in the shared
-    // scheduler/HTTP send path even though confirmed bytes are still zero.
-    const uploadAwaitingAcknowledgement = uploading && Boolean(item.upload_active) && uploadTransfer <= 0;
     const downloadPercent = downloadTotal > 0 ? Math.min(100, downloadTransfer * 100 / downloadTotal) : 0;
     const uploadPercent = confirmedUploadPercent(uploadTransfer, uploadTotal, status === "completed" || alreadyUploaded);
     const downloadSpeed = item.download_speed == null ? num(defaultDownloadSpeed) : num(item.download_speed);
@@ -163,17 +159,12 @@ function ItemRow({
             </div>
             <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">
-                    <span>{uploadAwaitingAcknowledgement
-                        ? "Upload · awaiting Discord confirmation"
-                        : uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing upload" : "Upload"}</span>
-                    <span className="font-mono tabular-nums">{uploadAwaitingAcknowledgement ? "In progress" : uploadTotal > 0 ? displayPercent(uploadPercent) + "%" : "…"}</span>
+                    <span>{uploadTotal > 0 && uploadTransfer >= uploadTotal ? "Finalizing upload" : "Upload"}</span><span className="font-mono tabular-nums">{uploadTotal > 0 ? displayPercent(uploadPercent) + "%" : "…"}</span>
                 </div>
-                <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0 || uploadAwaitingAcknowledgement} fillClassName={UPLOAD_FILL}/>
-                {uploadAwaitingAcknowledgement
-                    ? <p className="font-mono text-[11px] text-[#9ab5a5]">0 B confirmed · Part submitted; waiting for Discord acknowledgement</p>
-                    : uploadTotal > 0
-                        ? <TransferDetails transfer={uploadTransfer} total={uploadTotal} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
-                        : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(uploadTransfer)} uploaded · {formatRate(uploadSpeed)}</p>}
+                <ProgressBar percent={uploadPercent} indeterminate={uploadTotal <= 0} fillClassName={UPLOAD_FILL}/>
+                {uploadTotal > 0
+                    ? <TransferDetails transfer={uploadTransfer} total={uploadTotal} status="uploading" inline speed={uploadSpeed} eta={uploadEta}/>
+                    : <p className="font-mono text-[11px] text-[#789083]">{formatFileSize(uploadTransfer)} uploaded · {formatRate(uploadSpeed)}</p>}
             </div>
         </div> : showWaitingDownloadProgress ? <div className="ml-[23px] mt-1.5 min-w-0 space-y-1">
             <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#9ab5a5]">

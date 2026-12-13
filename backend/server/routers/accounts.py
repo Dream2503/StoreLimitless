@@ -30,7 +30,7 @@ from core.config import HOST, TRANSFER_PATH
 from core.storage import Database, Storage
 from core.discord_storage import Discord
 from core.transfer import file_upload
-from core.ingestion.queue import upload_manager, guard_disk_space
+from core.ingestion.queue import enqueue_ingestion_upload, ingestion_upload_slot, guard_disk_space
 from core.utils import write_log
 
 router: APIRouter = APIRouter()
@@ -423,35 +423,17 @@ async def _read_clipboard_document(file: File) -> list[dict[str, object]]:
     """Download and decode the account's clipboard document from Discord storage."""
 
     await file.ensure_links()
-    total_size = max(0, int(file.size or 0))
+    parts: list[bytes] = []
     chunk_size = int(Discord.MAX_SIZE)
+    for part_index in range(len(file.links)):
+        expected_size = min(chunk_size, max(0, int(file.size or 0) - part_index * chunk_size))
+        parts.append(await file.download_part(part_index, expected_size))
+    raw = b"".join(parts)
 
-    # Clipboard metadata is necessarily decoded as one JSON document, but the
-    # storage parts are copied into exactly one bounded accumulator rather than
-    # retained as a list and then joined into a second complete-file allocation.
-    from core.resources.manager import resource_manager
+    if len(raw) != int(file.size or 0):
+        raise ValueError("The clipboard file is incomplete")
 
-    async with resource_manager.reservation(
-        total_size * 2 + 256 * 1024,
-        category="clipboard_document_decode",
-        priority=55,
-    ):
-        raw_buffer = bytearray()
-        for part_index in range(len(file.links)):
-            expected_size = min(chunk_size, max(0, total_size - part_index * chunk_size))
-            part = await file.download_part(part_index, expected_size)
-            if len(raw_buffer) + len(part) > total_size:
-                raise ValueError("The clipboard file contains more bytes than its metadata declares")
-            raw_buffer.extend(part)
-            del part
-
-        if len(raw_buffer) != total_size:
-            raise ValueError("The clipboard file is incomplete")
-
-        document_bytes = bytes(raw_buffer)
-        del raw_buffer
-        document = json.loads(document_bytes.decode("utf-8"))
-        del document_bytes
+    document = json.loads(raw.decode("utf-8"))
     if not isinstance(document, dict) or document.get("version") != 1:
         raise ValueError("The clipboard file has an unsupported format")
 
@@ -581,10 +563,9 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
     ).encode("utf-8")
 
     file_path = TRANSFER_PATH / username / "clipboard" / uuid4().hex / SYSTEM_CLIPBOARD_FILE_NAME
-    async with upload_manager.file_task_slot(
-        label=SYSTEM_CLIPBOARD_FILE_NAME, username=username,
-        size=len(payload), root=file_path.parent, source_type="clipboard",
-    ):
+    ticket = await enqueue_ingestion_upload(SYSTEM_CLIPBOARD_FILE_NAME, username,
+                                            size=len(payload), root=file_path.parent)
+    async with ingestion_upload_slot(ticket):
         file_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:

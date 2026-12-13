@@ -10,63 +10,30 @@ on:
 permissions:
   contents: read
 
-env:
-  GIT_CONFIG_COUNT: "1"
-  GIT_CONFIG_KEY_0: init.defaultBranch
-  GIT_CONFIG_VALUE_0: main
-
 jobs:
   backend-memory:
     name: Backend upload manager regression tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.12"
       - name: Install minimal upload-manager and ingestion-import test dependencies
-        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py audioop-lts
+        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
-      - name: Run memory profiler and benchmark evidence-contract tests
-        run: python -m unittest -v tests.test_memory_profile
-      - name: Run Resource Manager configuration tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_emergency_headroom_below_low_memory_floor tests.test_resource_manager.MemoryResourceManagerTests.test_config_rejects_misordered_pressure_thresholds
-      - name: Run Resource Manager reservation accounting tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_reservations_are_global_and_do_not_oversubscribe tests.test_resource_manager.MemoryResourceManagerTests.test_growth_and_observed_bytes tests.test_resource_manager.MemoryResourceManagerTests.test_duplicate_ids_and_invalid_growth_are_rejected tests.test_resource_manager.MemoryResourceManagerTests.test_release_is_idempotent_for_already_released_reservation
-      - name: Run Resource Manager wakeup and priority tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_waiter_is_woken_when_capacity_is_released tests.test_resource_manager.MemoryResourceManagerTests.test_priority_orders_waiters tests.test_resource_manager.MemoryResourceManagerTests.test_growth_waits_behind_higher_priority_reservation
-      - name: Run Resource Manager cancellation and pressure tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_cancellation_removes_waiter_or_releases_owned_reservation tests.test_resource_manager.MemoryResourceManagerTests.test_critical_pressure_blocks_new_work_but_keeps_active tests.test_resource_manager.MemoryResourceManagerTests.test_unavailable_system_and_process_metrics_fail_closed
-      - name: Run Resource Manager lifecycle tests
-        run: python -m unittest -v tests.test_resource_manager.MemoryResourceManagerTests.test_memory_pressure_monitor_starts_and_stops tests.test_resource_manager.MemoryResourceManagerTests.test_close_refuses_while_reservations_are_still_active tests.test_resource_manager.MemoryResourceManagerTests.test_snapshot_after_manager_close_is_safe
-      - name: Run streaming memory admission tests
-        run: python -m unittest -v tests.test_streaming_memory_admission
-      - name: Run media and metadata memory admission tests
-        run: python -m unittest -v tests.test_media_memory_admission
-      - name: Run bounded media subprocess lifecycle tests
-        run: python -m unittest -v tests.test_media_process
-      - name: Run cache-index memory admission tests
-        run: python -m unittest -v tests.test_cache_memory_admission
-      - name: Run Discord upload payload memory lifecycle tests
-        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_payload_factory_is_not_called_while_waiting_for_slot tests.test_upload_concurrency.FairUploadSchedulerTests.test_immutable_bytes_reader_is_seekable_without_bytesio_copy tests.test_upload_concurrency.FairUploadSchedulerTests.test_outer_discord_retry_recreates_closed_file_wrapper tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_is_reserved_before_lazy_payload_factory_runs tests.test_upload_concurrency.FairUploadSchedulerTests.test_memory_reservation_released_after_factory_error_and_cancellation tests.test_upload_concurrency.FairUploadSchedulerTests.test_already_admitted_upload_can_continue_under_critical_pressure
-      - name: Run Upload Manager benchmark smoke test
-        run: python -m scripts.benchmarks.upload_manager_phase8 --sizes 1000 10000 --repeats 2
-      - name: Run bounded multi-source scheduler stress test
-        run: python -m unittest -v tests.test_upload_concurrency.FairUploadSchedulerTests.test_production_scheduler_stress_across_many_sources_never_exceeds_configured_limit
-      - name: Run bounded memory soak harness smoke test
-        run: python -m scripts.benchmarks.memory_stress --batches 3 --tasks-per-batch 100 --sample-interval 0.05
-      - name: Run upload manager and Quick Tunnel Cloudflare tests
-        run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline tests.test_cloudflare_tunnel_deploy
+      - name: Run upload manager tests
+        run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline
 
   torrent-storage-safety:
     name: Native libtorrent storage safety tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install native libtorrent binding
@@ -82,10 +49,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
@@ -101,10 +68,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies

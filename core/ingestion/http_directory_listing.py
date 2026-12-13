@@ -115,11 +115,7 @@ class _AndroidBhadooPage:
 
 
 class _AnchorParser(HTMLParser):
-    """Retain only URL/name hints needed for safe directory-index parsing."""
-
-    _RETAINED_ATTRIBUTES = frozenset({
-        "href", "class", "title", "aria-label", "data-type", "download",
-    })
+    """Collect anchor attributes and their readable labels without executing page scripts."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -129,11 +125,7 @@ class _AnchorParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "a":
-            self._attributes = {
-                key.lower(): value or ""
-                for key, value in attrs
-                if key.lower() in self._RETAINED_ATTRIBUTES
-            }
+            self._attributes = {key.lower(): value or "" for key, value in attrs}
             self._text = []
 
     def handle_data(self, data: str) -> None:
@@ -299,33 +291,17 @@ def _clean_http_url(value: str) -> str:
 
 
 def _read_html(response: Response) -> str:
-    """Decode a bounded listing incrementally without retaining its byte buffer."""
-    length = response.headers.get("Content-Length")
-    if length:
-        try:
-            if int(length) > MAX_LISTING_BYTES:
-                raise OSError(
-                    f"Directory listing page exceeds the {MAX_LISTING_BYTES // (1024 * 1024)} MiB safety limit"
-                )
-        except ValueError:
-            pass
+    """Read a bounded HTML listing response."""
 
-    import codecs
-    decoder = codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace")
-    parts: list[str] = []
-    received = 0
+    body = bytearray()
     for chunk in response.iter_content(chunk_size=64 * 1024):
         if not chunk:
             continue
-        received += len(chunk)
-        if received > MAX_LISTING_BYTES:
-            raise OSError(
-                f"Directory listing page exceeds the {MAX_LISTING_BYTES // (1024 * 1024)} MiB safety limit"
-            )
-        parts.append(decoder.decode(chunk))
-    parts.append(decoder.decode(b"", final=True))
-    return "".join(parts)
-
+        body.extend(chunk)
+        if len(body) > MAX_LISTING_BYTES:
+            raise OSError(f"Directory listing page exceeds the {MAX_LISTING_BYTES // (1024 * 1024)} MiB safety limit")
+    encoding = response.encoding or "utf-8"
+    return bytes(body).decode(encoding, errors="replace")
 
 
 def _is_html_listing(response: Response) -> bool:

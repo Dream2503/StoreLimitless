@@ -9,8 +9,6 @@ import hashlib
 import tempfile
 import time
 import unittest
-
-from core.torrent.performance import enable_torrent_alert_categories
 from pathlib import Path
 
 try:
@@ -38,19 +36,18 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
 
-            file_entries = [
-                lt.create_file_entry(f"bundle/{name}", len(payload))
-                for name, payload in payloads.items()
-            ]
+            storage = lt.file_storage()
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
             piece_length = 16 * 1024
-            creator = lt.create_torrent(file_entries, piece_length)
+            creator = lt.create_torrent(storage, piece_length)
             all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 data = all_payload[start:start + piece_length]
                 creator.set_hash(piece, hashlib.sha1(data).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.layout()
+            files = info.files()
             index_by_name = {
                 Path(str(files.file_path(index))).name: index
                 for index in range(files.num_files())
@@ -69,7 +66,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 "enable_upnp": False,
                 "enable_natpmp": False,
             })
-            enable_torrent_alert_categories(session, lt)
+            session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
             handle = None
             try:
                 params = lt.add_torrent_params()
@@ -113,14 +110,23 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     if index not in pieces:
                         self.assertEqual(piece_priorities[index], 0)
 
-                # Selected-file priorities leave all intersecting pieces eligible.
-                # No upload-driven per-piece priority window is applied.
-                self.assertTrue(all(piece_priorities[index] > 0 for index in pieces))
-                self.assertTrue(all(
-                    piece_priorities[index] == 0
-                    for index in range(len(piece_priorities))
-                    if index not in pieces
-                ))
+                # Piece priorities are the native backpressure control. They
+                # must override the file-derived priorities so a slow CDN does
+                # not let this handle request the entire selected file.
+                self.assertTrue(callable(getattr(handle, "prioritize_pieces", None)))
+                window_priorities = [0] * len(piece_priorities)
+                window_priorities[pieces[0]] = 7
+                handle.prioritize_pieces(window_priorities)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if list(map(int, handle.get_piece_priorities())) == window_priorities:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(
+                    list(map(int, handle.get_piece_priorities())),
+                    window_priorities,
+                    "libtorrent must apply bounded per-piece priorities",
+                )
 
                 for piece in pieces:
                     start = piece * piece_length
@@ -293,18 +299,17 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
 
-            file_entries = [
-                lt.create_file_entry(f"bundle/{name}", len(payload))
-                for name, payload in payloads.items()
-            ]
+            storage = lt.file_storage()
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
             piece_length = 16 * 1024
             all_payload = payloads["a.bin"] + payloads["b.bin"]
-            creator = lt.create_torrent(file_entries, piece_length, lt.create_torrent.v1_only)
+            creator = lt.create_torrent(storage, piece_length, lt.create_torrent.v1_only)
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.layout()
+            files = info.files()
             self.assertEqual(files.num_files(), 2, "v1-only fixture must retain shared-piece file boundaries")
             self.assertEqual(int(files.file_offset(0)), 0)
             self.assertEqual(int(files.file_offset(1)), len(payloads["a.bin"]))
@@ -317,7 +322,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                     "enable_upnp": False,
                     "enable_natpmp": False,
                 })
-                enable_torrent_alert_categories(session, lt)
+                session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
                 params = lt.add_torrent_params()
                 params.ti = info
                 params.save_path = str(root)
@@ -473,18 +478,17 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
             }
             for name, payload in payloads.items():
                 (bundle / name).write_bytes(payload)
-            file_entries = [
-                lt.create_file_entry(f"bundle/{name}", len(payload))
-                for name, payload in payloads.items()
-            ]
+            storage = lt.file_storage()
+            for name, payload in payloads.items():
+                storage.add_file(f"bundle/{name}", len(payload))
             piece_length = 16 * 1024
-            creator = lt.create_torrent(file_entries, piece_length)
+            creator = lt.create_torrent(storage, piece_length)
             all_payload = b"".join(payloads[name] for name in ("a.bin", "b.bin", "c.bin"))
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
             info = lt.torrent_info(lt.bencode(creator.generate()))
-            files = info.layout()
+            files = info.files()
             selected_index = next(
                 index for index in range(files.num_files())
                 if Path(str(files.file_path(index))).name == "b.bin"
@@ -497,7 +501,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
                 "enable_upnp": False,
                 "enable_natpmp": False,
             })
-            enable_torrent_alert_categories(session, lt)
+            session.apply_settings({"alert_mask": int(lt.alert.category_t.all_categories)})
             handle = None
             try:
                 params = lt.add_torrent_params()

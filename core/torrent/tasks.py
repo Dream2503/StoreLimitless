@@ -18,7 +18,6 @@ from backend.database.models import Directory, File
 from backend.database.state_store import MemoryManager
 from core.config import TRANSFER_PATH
 from core.discord_storage import Discord
-from core.resources.manager import read_memory_environment, resource_manager
 from core.ingestion.groups import (
     drain_group_members,
     ensure_group_parent,
@@ -28,10 +27,11 @@ from core.ingestion.groups import (
     start_group_member,
     sync_group_file_task,
 )
-from core.ingestion.queue import guard_reserved_space, max_staging_file_size, upload_manager
-from core.torrent.performance import create_torrent_session, enable_torrent_alert_categories
+from core.ingestion.queue import guard_reserved_space, max_staging_file_size
+from core.torrent.performance import create_torrent_session
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
+    TorrentDownloadWindow,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
@@ -77,12 +77,6 @@ async def download_torrent_tasks(
     first_saved_id = None
 
     def refresh(stage: str | None = None) -> None:
-        """Build parent reporting state without re-projecting canonical child tasks.
-
-        Workers synchronize child FileTasks at lifecycle, progress, upload-
-        acknowledgement, and terminal boundaries. Parent polling only prepares
-        the per-file tray snapshot and aggregate transfer rates.
-        """
         progress.transfer = sum(int(item.get("upload_transfer") or 0) for item in items)
         progress.download_transfer = sum(int(item.get("download_transfer") or 0) for item in items)
         progress.total = sum(int(item.get("size") or 0) for item in items)
@@ -121,6 +115,8 @@ async def download_torrent_tasks(
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in items
         ]
+        for item in items:
+            sync_group_file_task(item)
 
     async def wait_alert(session, success: str, failures: set[str], timeout: float = 30.0):
         deadline = monotonic() + timeout
@@ -248,7 +244,7 @@ async def download_torrent_tasks(
         await remove_handle(session, handle, delete_files=True)
 
     async def close_native_session(session) -> None:
-        """Detach residual handles and drain retained alerts before releasing RAM."""
+        """Detach residual handles before deleting this task's root or releasing its lease."""
         if session is None:
             return
         try:
@@ -263,7 +259,7 @@ async def download_torrent_tasks(
         while True:
             handles = list(session.get_torrents())
             if not handles:
-                break
+                return
             for native_handle in handles:
                 try:
                     native_handle.pause()
@@ -280,14 +276,6 @@ async def download_torrent_tasks(
                     f"Waiting for isolated native session to release {len(handles)} handle(s)",
                 )
             await sleep(.05)
-
-        # Once the session reports no attached handles, no later storage/piece
-        # alert is needed by any file worker. Drop retained native alert objects
-        # before the session reference leaves scope and before RAM is released.
-        try:
-            session.pop_alerts()
-        except (AttributeError, RuntimeError, TypeError):
-            pass
 
     async def remove_task_root(task_root: Path) -> None:
         """Keep the task reservation until every native and local staging byte is gone."""
@@ -345,8 +333,6 @@ async def download_torrent_tasks(
             },
         ):
             native_session = None
-            handle = None
-            memory_reservation = None
             try:
                 task_root.mkdir(parents=True, exist_ok=True)
                 if not local_path.resolve().is_relative_to(resolved_root) or local_path.is_symlink():
@@ -358,22 +344,15 @@ async def download_torrent_tasks(
                 # failures, and cancellation cannot interfere with sibling files.
                 item.update(status="processing", message="Preparing isolated native torrent session")
                 sync_group_file_task(item)
-                memory_reservation = await resource_manager.reserve(
-                    resource_manager.config.torrent_session_reservation_bytes,
-                    category="libtorrent_session",
-                    priority=45,
-                )
-                rss_before = read_memory_environment().get("process_rss_bytes")
                 native_session = create_torrent_session(libtorrent, profile="parallel_file")
-                rss_after = read_memory_environment().get("process_rss_bytes")
-                if rss_before is not None and rss_after is not None:
-                    # Attribute the measured process-RSS growth at session creation
-                    # up to the reservation; concurrent native work remains
-                    # conservatively covered by the unobserved estimate.
-                    await resource_manager.observe(
-                        memory_reservation,
-                        min(memory_reservation.reserved_bytes, max(0, rss_after - rss_before)),
-                    )
+                categories = libtorrent.alert.category_t
+                current_settings = native_session.get_settings()
+                current_mask = int(current_settings["alert_mask"]) if "alert_mask" in current_settings else 0
+                for category_name in ("storage_notification", "error_notification", "status_notification"):
+                    category = getattr(categories, category_name, None)
+                    if category is not None:
+                        current_mask |= int(category)
+                native_session.apply_settings({"alert_mask": current_mask})
                 handle = None
                 try:
                     priorities = [0] * int(torrent_files.num_files())
@@ -412,6 +391,16 @@ async def download_torrent_tasks(
 
                     offset = int(torrent_files.file_offset(index))
                     layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
+                    download_window = TorrentDownloadWindow(
+                        handle, layout, int(info.num_pieces()), chunks_ahead=2,
+                    )
+
+                    def acknowledge_part(part_index: int, _uploaded_bytes: int) -> None:
+                        # Advance the native request window only through a contiguous
+                        # prefix of successfully acknowledged chunks. Out-of-order
+                        # CDN completions must not skip an earlier unacknowledged part.
+                        download_window.acknowledge_part(part_index)
+
                     def acknowledge_upload(uploaded_bytes: int) -> None:
                         item["upload_transfer"] = uploaded_bytes
                         item["transfer"] = uploaded_bytes
@@ -442,6 +431,7 @@ async def download_torrent_tasks(
                         progress=progress,
                         producer=item,
                         on_acknowledged=acknowledge_upload,
+                        on_part_acknowledged=acknowledge_part,
                     )
                     try:
                         while True:
@@ -471,8 +461,6 @@ async def download_torrent_tasks(
                             )
                             await progressive.submit_ready_parts()
                             await progressive.collect_completed()
-                            # Unchanged polling data is a no-op; revised progress,
-                            # state transitions and acknowledgements apply now.
                             sync_group_file_task(item)
 
                             if pieces_complete and progressive.complete:
@@ -577,27 +565,13 @@ async def download_torrent_tasks(
                 # deleted or the Upload Manager reservation can be released.
                 if native_session is not None:
                     await shield_cleanup(close_native_session(native_session))
-                    # Drop the last task-local native session reference before
-                    # exposing its reserved memory to another admitted file.
-                    native_session = None
-                # Do not let a removed handle object linger in this task frame.
-                # Native workers/readers were already drained before this point.
-                handle = None
-                # Release RAM only after the native session reference and all
-                # attached handles have been dropped. The separate Upload
-                # Manager disk lease remains held through complete root removal.
-                if memory_reservation is not None:
-                    await shield_cleanup(resource_manager.release(
-                        memory_reservation,
-                        cancelled=item.get("status") == "cancelled",
-                    ))
                 await shield_cleanup(remove_task_root(task_root))
 
     parent_root = (TRANSFER_PATH / "torrent-download" / uuid4().hex).resolve()
     try:
         progress.message = "Inspecting torrent metadata"
         info, peer_hints = await torrent_metadata_discovery().resolve(link)
-        torrent_files = info.layout()
+        torrent_files = info.files()
         torrent_name = safe_torrent_component(str(info.name()))
         progress.name = torrent_name
         file_count = int(torrent_files.num_files())
@@ -657,85 +631,84 @@ async def download_torrent_tasks(
         existing_files = await File.get_many_by_directory_names(file.username, names_by_directory)
         completed_existing = 0
         rejected_oversized = 0
-        with upload_manager.batch_parent_refreshes():
-            for index in requested_selected:
-                parts = file_paths[index]
-                directory_path = str(base_directory.path.joinpath(*destination_parts[index]))
-                directory = directories.get(directory_path)
-                if directory is None or directory.id is None:
-                    raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
-                size = int(torrent_files.file_size(index))
-                existing = existing_files.get((int(directory.id), safe_torrent_component(parts[-1])))
-                expected_existing_parts = (size + chunk_size - 1) // chunk_size
-                already_uploaded = is_completed_torrent_file(
-                    existing,
-                    directory_id=directory.id,
-                    name=safe_torrent_component(parts[-1]),
-                    size=size,
-                    expected_parts=expected_existing_parts,
+        for index in requested_selected:
+            parts = file_paths[index]
+            directory_path = str(base_directory.path.joinpath(*destination_parts[index]))
+            directory = directories.get(directory_path)
+            if directory is None or directory.id is None:
+                raise RuntimeError(f"Could not resolve torrent destination: {directory_path}")
+            size = int(torrent_files.file_size(index))
+            existing = existing_files.get((int(directory.id), safe_torrent_component(parts[-1])))
+            expected_existing_parts = (size + chunk_size - 1) // chunk_size
+            already_uploaded = is_completed_torrent_file(
+                existing,
+                directory_id=directory.id,
+                name=safe_torrent_component(parts[-1]),
+                size=size,
+                expected_parts=expected_existing_parts,
+            )
+            task_root = (parent_root / f"file-{index}-{uuid4().hex}").resolve()
+            task_roots[index] = task_root
+            item = {
+                "file_index": index,
+                "name": "/".join(parts),
+                "path": "/".join(parts),
+                "size": size,
+                "total": size,
+                "transfer": size if already_uploaded else 0,
+                "download_total": size,
+                "download_transfer": size if already_uploaded else 0,
+                "download_complete": already_uploaded,
+                "download_active": False,
+                "upload_active": False,
+                "upload_total": size,
+                "upload_transfer": size if already_uploaded else 0,
+                "download_speed": 0.0,
+                "upload_speed": 0.0,
+                "download_eta": None,
+                "upload_eta": None,
+                "status": "completed" if already_uploaded else "queued",
+                "message": "Already uploaded; skipped" if already_uploaded else "Waiting for global disk capacity",
+            }
+            items.append(item)
+            trackers[index] = (TransferRateTracker(), TransferRateTracker())
+            peak = torrent_peak_staging_requirement(size, piece_length)
+            await register_group_file_task(
+                parent_id,
+                item,
+                username=file.username,
+                source_type="torrent",
+                destination_directory=str(base_directory.path.joinpath(*destination_parts[index])),
+                estimated_size=size,
+                peak_staging_requirement=peak,
+                root=task_root,
+                source_metadata={"torrent_name": torrent_name, "piece_length": piece_length},
+            )
+            if already_uploaded:
+                sync_group_file_task(item)
+                completed_existing += 1
+                continue
+            if size > max_file_size:
+                rejected_oversized += 1
+                item.update(
+                    status="error",
+                    message=(
+                        f"File exceeds the individual torrent staging limit of {max_file_size} bytes "
+                        f"(file size: {size} bytes)"
+                    ),
                 )
-                task_root = (parent_root / f"file-{index}-{uuid4().hex}").resolve()
-                task_roots[index] = task_root
-                item = {
-                    "file_index": index,
-                    "name": "/".join(parts),
-                    "path": "/".join(parts),
-                    "size": size,
-                    "total": size,
-                    "transfer": size if already_uploaded else 0,
-                    "download_total": size,
-                    "download_transfer": size if already_uploaded else 0,
-                    "download_complete": already_uploaded,
-                    "download_active": False,
-                    "upload_active": False,
-                    "upload_total": size,
-                    "upload_transfer": size if already_uploaded else 0,
-                    "download_speed": 0.0,
-                    "upload_speed": 0.0,
-                    "download_eta": None,
-                    "upload_eta": None,
-                    "status": "completed" if already_uploaded else "queued",
-                    "message": "Already uploaded; skipped" if already_uploaded else "Waiting for global disk capacity",
-                }
-                items.append(item)
-                trackers[index] = (TransferRateTracker(), TransferRateTracker())
-                peak = torrent_peak_staging_requirement(size, piece_length)
-                await register_group_file_task(
-                    parent_id,
-                    item,
-                    username=file.username,
-                    source_type="torrent",
-                    destination_directory=str(base_directory.path.joinpath(*destination_parts[index])),
-                    estimated_size=size,
-                    peak_staging_requirement=peak,
-                    root=task_root,
-                    source_metadata={"torrent_name": torrent_name, "piece_length": piece_length},
-                )
-                if already_uploaded:
-                    sync_group_file_task(item)
-                    completed_existing += 1
-                    continue
-                if size > max_file_size:
-                    rejected_oversized += 1
-                    item.update(
-                        status="error",
-                        message=(
-                            f"File exceeds the individual torrent staging limit of {max_file_size} bytes "
-                            f"(file size: {size} bytes)"
-                        ),
-                    )
-                    sync_group_file_task(item)
-                    continue
+                sync_group_file_task(item)
+                continue
 
-                models[index] = File(
-                    directory_id=directory.id,
-                    name=safe_torrent_component(parts[-1]),
-                    type=get_file_mime_type(parts[-1]),
-                    size=size,
-                    modified_at=datetime.now(timezone.utc),
-                    links=[],
-                    username=file.username,
-                )
+            models[index] = File(
+                directory_id=directory.id,
+                name=safe_torrent_component(parts[-1]),
+                type=get_file_mime_type(parts[-1]),
+                size=size,
+                modified_at=datetime.now(timezone.utc),
+                links=[],
+                username=file.username,
+            )
 
         active_indices = set(models)
         if active_indices:
@@ -745,32 +718,30 @@ async def download_torrent_tasks(
                 )
             if not callable(getattr(libtorrent, "session", None)):
                 raise RuntimeError("Installed libtorrent binding cannot create isolated per-file sessions")
-            with upload_manager.batch_parent_refreshes():
-                for item in items:
-                    index = int(item["file_index"])
-                    if index not in active_indices:
-                        continue
-                    workers.append(start_group_member(
-                        parent_id, item,
-                        lambda item=item: process_file(
-                            item,
-                            info=info,
-                            torrent_files=torrent_files,
-                            torrent_name=torrent_name,
-                            peer_hints=peer_hints,
-                            piece_length=piece_length,
-                            chunk_size=chunk_size,
-                            file_paths=file_paths,
-                            directories=directories,
-                        ),
-                    ))
+            for item in items:
+                index = int(item["file_index"])
+                if index not in active_indices:
+                    continue
+                workers.append(start_group_member(
+                    parent_id, item,
+                    lambda item=item: process_file(
+                        item,
+                        info=info,
+                        torrent_files=torrent_files,
+                        torrent_name=torrent_name,
+                        peer_hints=peer_hints,
+                        piece_length=piece_length,
+                        chunk_size=chunk_size,
+                        file_paths=file_paths,
+                        directories=directories,
+                    ),
+                ))
 
-                while any(not worker.done() for worker in workers):
-                    refresh("Downloading and uploading selected torrent files")
-                    upload_manager.flush_parent_refresh_batch()
-                    yield progress
-                    await sleep(.2)
-                await gather(*workers, return_exceptions=True)
+            while any(not worker.done() for worker in workers):
+                refresh("Downloading and uploading selected torrent files")
+                yield progress
+                await sleep(.2)
+            await gather(*workers, return_exceptions=True)
 
         refresh()
         failures = sum(item.get("status") == "error" for item in items)
@@ -800,26 +771,22 @@ async def download_torrent_tasks(
             if not worker.done():
                 worker.cancel()
         await drain_group_members(workers)
-        with upload_manager.batch_parent_refreshes():
-            for item in items:
-                sync_group_file_task(item, refresh_parent=False)
         raise
     except Exception as error:
         for worker in workers:
             if not worker.done():
                 worker.cancel()
         await drain_group_members(workers)
-        with upload_manager.batch_parent_refreshes():
-            for item in items:
-                if item.get("status") not in {"completed", "skipped"}:
-                    item.update(
-                        status="error",
-                        message=sanitize_sensitive_urls(str(error))[:240] or "Torrent import failed",
-                        download_speed=0, upload_speed=0,
-                        download_eta=None, upload_eta=None,
-                    )
-                    sync_group_file_task(item, refresh_parent=False)
-            refresh("Upload failed: " + sanitize_sensitive_urls(str(error))[:160])
+        for item in items:
+            if item.get("status") not in {"completed", "skipped"}:
+                item.update(
+                    status="error",
+                    message=sanitize_sensitive_urls(str(error))[:240] or "Torrent import failed",
+                    download_speed=0, upload_speed=0,
+                    download_eta=None, upload_eta=None,
+                )
+                sync_group_file_task(item)
+        refresh("Upload failed: " + sanitize_sensitive_urls(str(error))[:160])
         yield progress
     finally:
         if workers:

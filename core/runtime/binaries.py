@@ -126,84 +126,13 @@ def get_ffmpeg_path() -> Path:
         "Please install both tools and make sure they are available in PATH."
     )
 
-def ensure_cloudflared() -> str:
-    """Return cloudflared, installing the supported binary when absent."""
-    cloudflared: str | None = shutil.which("cloudflared")
-
-    if cloudflared is None:
-        system: str = platform.system()
-        machine: str = platform.machine().lower()
-        cloudflared_dir: Path = (
-            Path.home() / "AppData" / "Local" / "StoreLimitless" / "cloudflared"
-            if system == "Windows"
-            else Path.home() / ".local" / "share" / "StoreLimitless" / "cloudflared"
-        )
-        executable: str = "cloudflared.exe" if system == "Windows" else "cloudflared"
-        cloudflared_path: Path = cloudflared_dir / executable
-
-        if system == "Windows":
-            if machine not in ("amd64", "x86_64"):
-                raise RuntimeError(f"Automatic Cloudflare installation is not supported for {system} {machine}.")
-
-            download_url: str = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-
-        elif system == "Linux":
-            architectures: dict[str, str] = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "arm"}
-            architecture: str | None = architectures.get(machine)
-
-            if architecture is None:
-                raise RuntimeError(f"Automatic Cloudflare installation is not supported for {system} {machine}.")
-
-            download_url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{architecture}"
-
-        elif system == "Darwin":
-            architectures = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
-            architecture = architectures.get(machine)
-
-            if architecture is None:
-                raise RuntimeError(f"Automatic Cloudflare installation is not supported for {system} {machine}.")
-
-            download_url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-{architecture}"
-
-        else:
-            raise RuntimeError(f"Automatic Cloudflare installation is not supported on {system}.")
-
-        if not cloudflared_path.is_file():
-            write_log("INFO", Binaries, "START_CLOUDFLARE_TUNNEL", "server", "Cloudflare Tunnel is not installed. Downloading it for you...")
-            cloudflared_dir.mkdir(parents=True, exist_ok=True)
-
-            try:
-                request.urlretrieve(download_url, cloudflared_path)
-
-            except Exception as error:
-                cloudflared_path.unlink(missing_ok=True)
-
-                raise RuntimeError(
-                    "Cloudflare Tunnel could not be downloaded automatically.\n\n"
-                    "Please install it using:\n"
-                    "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/"
-                ) from error
-
-        if not cloudflared_path.is_file() or cloudflared_path.stat().st_size == 0:
-            raise RuntimeError("Cloudflare Tunnel was downloaded, but the executable is missing or empty.")
-
-        if system != "Windows":
-            chmod(cloudflared_path, 0o755)
-
-        cloudflared = str(cloudflared_path)
-        write_log("INFO", Binaries, "START_CLOUDFLARE_TUNNEL", "server", f"Cloudflare Tunnel installed at: {cloudflared_path}")
-
-
-    return cloudflared
-
-
 def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event | None = None) -> tuple[Popen[str], str]:
     """Retry Quick Tunnel provisioning until a URL is obtained or startup is cancelled."""
 
     if stop_event is not None and stop_event.is_set():
         raise InterruptedError("Tunnel startup cancelled")
 
-    cloudflared: str = ensure_cloudflared()
+    cloudflared: str | None = shutil.which("cloudflared")
 
     if cloudflared is None:
         system: str = platform.system()

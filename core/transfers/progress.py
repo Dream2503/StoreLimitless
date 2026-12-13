@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import FIRST_COMPLETED, Task, Semaphore, create_task, gather, sleep, to_thread, wait, wait_for, get_running_loop
+from asyncio import FIRST_COMPLETED, Task, Semaphore, create_task, gather, sleep, to_thread, wait, get_running_loop
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
@@ -35,15 +35,6 @@ async def chunk_payload_slot(storage):
         _payload_slots[key] = semaphore
     async with semaphore:
         yield
-
-
-UPLOAD_PART_MAX_ATTEMPTS = 5
-UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS = 180.0
-
-
-def upload_retry_delay(attempt: int) -> float:
-    """Bound retry backoff while allowing transient service/network recovery."""
-    return min(2.0 ** max(0, int(attempt) - 1), 15.0)
 
 
 RATE_MEMORY_SECONDS = 8.0
@@ -215,7 +206,7 @@ async def upload_growing_file(
     async def upload_part(index: int, size: int) -> tuple[int, int, str]:
         """Schedule a ready range without loading its bytes while it waits."""
 
-        for attempt in range(1, UPLOAD_PART_MAX_ATTEMPTS + 1):
+        while True:
             async def load_payload() -> bytes:
                 # This callback is invoked only after the global scheduler grants
                 # this part a slot, so queued parts retain no chunk-sized buffers.
@@ -236,23 +227,19 @@ async def upload_growing_file(
             try:
                 schedule_part = getattr(storage, "upload_part", None)
                 if callable(schedule_part):
-                    upload_result = await wait_for(
-                        schedule_part(
-                            load_payload,
-                            f"{file.name}.part{index:03d}",
-                            progress,
-                            producer=progress,
-                        ),
-                        timeout=UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS,
+                    upload_result = await schedule_part(
+                        load_payload,
+                        f"{file.name}.part{index:03d}",
+                        progress,
+                        producer=progress,
                     )
                 else:
                     # Compatibility for lightweight test/custom Storage adapters.
                     # Production Discord storage uses the fair loader-based path.
                     async with chunk_payload_slot(storage):
                         chunk = await load_payload()
-                        upload_result = await wait_for(
-                            storage.upload(chunk, f"{file.name}.part{index:03d}", progress),
-                            timeout=UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS,
+                        upload_result = await storage.upload(
+                            chunk, f"{file.name}.part{index:03d}", progress,
                         )
 
                 if not isinstance(upload_result, str) or not upload_result:
@@ -270,23 +257,15 @@ async def upload_growing_file(
 
                 return index, size, message_reference
 
-            except (OSError, TimeoutError) as error:
-                if attempt >= UPLOAD_PART_MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"{storage.NAME} upload failed for {file.name}.part{index:03d} "
-                        f"after {UPLOAD_PART_MAX_ATTEMPTS} attempts "
-                        f"(last error: {type(error).__name__}: {error})"
-                    ) from error
+            except OSError as error:
                 # The scheduler releases its slot before this retry is queued again.
                 if pause_check is not None:
                     await pause_check()
                 write_log(
-                    "WARNING", storage, "UPLOAD", file.username,
-                    f"Transient upload error for {file.name}.part{index:03d} "
-                    f"(attempt {attempt}/{UPLOAD_PART_MAX_ATTEMPTS}): {error}",
+                    "ERROR", storage, "UPLOAD", file.username,
+                    f"Discord upload error for part {index}, retrying: {error}",
                 )
-                await sleep(upload_retry_delay(attempt))
-        raise RuntimeError(f"Upload retry policy exited unexpectedly for part {index}")
+                await sleep(2)
 
     async def collect_done() -> None:
         """Record completed uploads without changing the order of the final chunk links."""

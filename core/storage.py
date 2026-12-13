@@ -26,9 +26,8 @@ class Storage:
     MAX_PARALLEL_DOWNLOADS: int = 1
     MAX_PARALLEL_UPLOADS: int
     CACHE_DIR: Path = TRANSFER_PATH / "cached"
-    # Keep the disposable Discord part cache small on memory-constrained hosts.
-    # This is disk usage, not an in-memory payload budget.
-    CACHE_LIMIT: int = 256 * 1024 * 1024
+    # Keep up to 2 GiB of recently fetched Discord chunks on local SSD.
+    CACHE_LIMIT: int = 2 * 1024 * 1024 * 1024
 
     @staticmethod
     async def cache_part(fid: str, part: int, data: bytes) -> Path | None:

@@ -10,85 +10,13 @@ import math
 import unittest
 
 from core.ingestion.queue import reservation_bytes, choose_fitting
-from core.torrent.performance import enable_torrent_alert_categories
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
+    TorrentDownloadWindow,
     TorrentPieceLayout,
     torrent_peak_staging_requirement,
 )
 from core.transfers.upload_scheduler import FairUploadScheduler
-
-
-
-class _AlertCategoriesLegacy:
-    storage_notification = 1
-    error_notification = 2
-    status_notification = 4
-
-
-class _AlertCategoriesModern:
-    storage = 8
-    error = 16
-    status = 32
-
-
-class _FakeAlert:
-    def __init__(self, categories):
-        self.category_t = categories
-
-
-class _AlertMaskSession:
-    def __init__(self):
-        self.settings = {"alert_mask": 0}
-
-    def get_settings(self):
-        return dict(self.settings)
-
-    def apply_settings(self, changes):
-        self.settings.update(changes)
-
-
-class TorrentAlertCategoryCompatibilityTests(unittest.TestCase):
-    def test_enables_legacy_python_libtorrent_category_names(self):
-        session = _AlertMaskSession()
-        engine = type("Engine", (), {"alert": _FakeAlert(_AlertCategoriesLegacy)})()
-        enabled = enable_torrent_alert_categories(session, engine)
-        self.assertIn("storage_notification", enabled)
-        self.assertEqual(session.settings["alert_mask"], 7)
-
-    def test_enables_modern_cpp_category_names(self):
-        session = _AlertMaskSession()
-        engine = type("Engine", (), {"alert": _FakeAlert(_AlertCategoriesModern)})()
-        enabled = enable_torrent_alert_categories(session, engine)
-        self.assertIn("storage", enabled)
-        self.assertEqual(session.settings["alert_mask"], 56)
-
-    def test_fails_fast_when_storage_alert_category_is_missing(self):
-        session = _AlertMaskSession()
-        categories = type("Categories", (), {"error": 1, "status": 2})()
-        engine = type("Engine", (), {"alert": _FakeAlert(categories)})()
-        with self.assertRaisesRegex(RuntimeError, "no storage alert category"):
-            enable_torrent_alert_categories(session, engine)
-
-    def test_session_factory_enables_storage_alerts_before_handle_creation(self):
-        from core.torrent.performance import create_torrent_session
-
-        class FakeEngine:
-            alert = _FakeAlert(_AlertCategoriesLegacy)
-
-            def __init__(self):
-                self.created = _AlertMaskSession()
-
-            def session(self, settings):
-                self.created.apply_settings(settings)
-                return self.created
-
-        engine = FakeEngine()
-        session = create_torrent_session(engine, profile="parallel_file")
-        mask = session.get_settings()["alert_mask"]
-        self.assertEqual(mask & 1, 1)
-        self.assertEqual(mask & 2, 2)
-        self.assertEqual(mask & 4, 4)
 
 
 class read_piece_alert:
@@ -245,9 +173,15 @@ async def _run_file(
     session = _Session()
     handle = _Handle(session, torrent_bytes, piece_length)
     layout = TorrentPieceLayout(file_offset, size, piece_length, chunk_size)
+    window = TorrentDownloadWindow(
+        handle, layout, len(handle.priorities), chunks_ahead=2,
+    )
     progress = object()
     producer = object()
-    state = {"downloaded": 0, "upload_started_early": False}
+    state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0}
+
+    def acknowledge_part(part_index, _uploaded):
+        window.acknowledge_part(part_index)
 
     uploader = ProgressiveTorrentUploader(
         handle=handle,
@@ -257,6 +191,7 @@ async def _run_file(
         filename=name,
         progress=progress,
         producer=producer,
+        on_part_acknowledged=acknowledge_part,
         retry_delay=0.001,
     )
     file_start = file_offset
@@ -276,22 +211,28 @@ async def _run_file(
             iterations += 1
             if iterations > 20000:
                 raise TimeoutError(f"simulated torrent worker stalled: {name}")
-            # Simulate libtorrent's freedom to select any piece in the
-            # admitted file, including a piece at either end of the file.
             missing = [
-                piece for piece in layout.file_pieces
+                piece for piece in sorted(window.active_pieces)
                 if piece not in handle.ready
             ]
-            if missing:
-                piece = missing[-1] if iterations % 2 else missing[0]
+            for piece in missing[:max(1, int(download_batch))]:
                 handle.ready.add(piece)
             await uploader.submit_ready_parts()
             await uploader.collect_completed()
 
             downloaded = downloaded_file_bytes()
             state["downloaded"] = downloaded
+            outstanding = max(0, downloaded - window.uploaded_bytes)
+            state["max_ahead"] = max(state["max_ahead"], outstanding)
             if uploader.submitted and not layout.all_pieces_ready(handle):
                 state["upload_started_early"] = True
+            # The final chunk intersecting the byte window can extend
+            # by one upload chunk, and its final piece can cross the file range.
+            allowed = window.window_bytes
+            if outstanding > allowed:
+                raise AssertionError(
+                    f"{name} downloaded {outstanding} unacknowledged bytes; window={allowed}"
+                )
             if download_delay:
                 await asyncio.sleep(download_delay)
             else:
@@ -305,6 +246,8 @@ async def _run_file(
             "uploaded": uploader.uploaded_bytes,
             "downloaded": state["downloaded"],
             "upload_started_early": state["upload_started_early"],
+            "max_ahead": state["max_ahead"],
+            "window_bytes": window.window_bytes,
             "piece_length": piece_length,
         }
     finally:
@@ -312,207 +255,6 @@ async def _run_file(
 
 
 class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_parent_refresh_batch_is_shared_by_concurrent_torrent_workers(self):
-        from core.ingestion.queue import UploadManager
-
-        manager = UploadManager()
-        parent = manager.register_parent_job("torrent-shared-batch", username="alice")
-        tasks = []
-        for index in range(5):
-            tasks.append(await manager.register_file_task(
-                task_id=f"torrent-shared-{index}",
-                parent_source_job_id=parent.job_id, username="alice",
-                source_type="torrent", original_filename=f"{index}.bin",
-                estimated_size=100, defer_admission=True,
-            ))
-        probe = manager.enable_parent_refresh_probe()
-
-        async def update_child(task, amount):
-            manager.update_task_progress(
-                task.task_id, amount, 100, refresh_parent=False,
-            )
-            await asyncio.sleep(0)
-
-        with manager.batch_parent_refreshes():
-            workers = [
-                asyncio.create_task(update_child(task, (index + 1) * 10))
-                for index, task in enumerate(tasks)
-            ]
-            await asyncio.gather(*workers)
-            self.assertEqual(parent.progress_bytes, 150)
-            self.assertEqual(manager.flush_parent_refresh_batch(), 1)
-            self.assertEqual(parent.progress_bytes, 150)
-        result = manager.disable_parent_refresh_probe()
-        self.assertEqual(result["refreshes"], 1)
-        self.assertEqual(result["child_inspections"], 0)
-
-    async def test_parent_refresh_batch_deduplicates_torrent_style_sibling_updates(self):
-        from core.ingestion.queue import UploadManager
-
-        manager = UploadManager()
-        parent = manager.register_parent_job("torrent-batch", username="alice")
-        tasks = []
-        for index in range(5):
-            tasks.append(await manager.register_file_task(
-                task_id=f"torrent-batch-{index}",
-                parent_source_job_id=parent.job_id, username="alice",
-                source_type="torrent", original_filename=f"{index}.bin",
-                estimated_size=100, defer_admission=True,
-            ))
-        with manager.batch_parent_refreshes():
-            for index, task in enumerate(tasks):
-                manager.update_task_progress(
-                    task.task_id, (index + 1) * 10, 100,
-                    refresh_parent=False,
-                )
-            with manager.batch_parent_refreshes():
-                manager.update_task_progress(
-                    tasks[0].task_id, 90, 100, refresh_parent=False,
-                )
-        self.assertEqual(parent.progress_bytes, 90 + 20 + 30 + 40 + 50)
-        self.assertEqual(parent.progress_total, 500)
-
-    async def test_group_sync_skips_repeated_rows_but_accepts_revised_progress(self):
-        from core.ingestion.queue import UploadManager
-        from core.ingestion.task_models import FileTaskStatus
-        import core.ingestion.groups as groups
-
-        manager = UploadManager()
-        original_manager = groups.upload_manager
-        groups.upload_manager = manager
-        try:
-            parent = manager.register_parent_job("torrent-dirty-signature", username="alice")
-            item = {
-                "file_index": 0, "name": "parts.bin", "status": "downloading",
-                "message": "Downloading", "size": 100,
-                "download_total": 100, "upload_total": 100,
-                "download_transfer": 15, "upload_transfer": 0,
-            }
-            task = await manager.register_file_task(
-                task_id="torrent-signature-child", parent_source_job_id=parent.job_id,
-                username="alice", source_type="torrent", original_filename="parts.bin",
-                estimated_size=100, defer_admission=True,
-            )
-            item["_task_id"] = task.task_id
-            manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            from unittest.mock import patch
-            with patch.object(manager, "update_task_progress", wraps=manager.update_task_progress) as update:
-                self.assertTrue(groups.sync_group_file_task(item))
-                self.assertFalse(groups.sync_group_file_task(item))
-                self.assertEqual(update.call_count, 1)
-                item["download_transfer"] = 70
-                self.assertTrue(groups.sync_group_file_task(item))
-                self.assertEqual(task.progress_bytes, 70)
-                self.assertFalse(groups.sync_group_file_task(item))
-                item["download_transfer"] = 30
-                self.assertTrue(groups.sync_group_file_task(item))
-                self.assertEqual(task.progress_bytes, 30)
-                self.assertEqual(parent.progress_bytes, 30)
-        finally:
-            groups.upload_manager = original_manager
-
-    async def test_torrent_batch_sync_skips_unchanged_children(self):
-        from core.ingestion.queue import UploadManager
-        from core.ingestion.task_models import FileTaskStatus
-        import core.ingestion.groups as groups
-
-        manager = UploadManager()
-        original_manager = groups.upload_manager
-        groups.upload_manager = manager
-        try:
-            parent = manager.register_parent_job("torrent-batched-signatures", username="alice")
-            items = []
-            for index in range(10):
-                item = {
-                    "file_index": index, "name": f"{index}.bin",
-                    "status": "downloading", "message": "Downloading",
-                    "size": 100, "download_total": 100, "upload_total": 100,
-                    "download_transfer": 0, "upload_transfer": 0,
-                }
-                task = await manager.register_file_task(
-                    task_id=f"torrent-batched-child-{index}",
-                    parent_source_job_id=parent.job_id, username="alice",
-                    source_type="torrent", original_filename=item["name"],
-                    estimated_size=100, defer_admission=True,
-                )
-                item["_task_id"] = task.task_id
-                manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-                manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-                items.append(item)
-
-            with manager.batch_parent_refreshes():
-                for item in items:
-                    self.assertTrue(groups.sync_group_file_task(item, refresh_parent=False))
-                changed = items[4]
-                changed["download_transfer"] = 50
-                self.assertTrue(groups.sync_group_file_task(changed, refresh_parent=False))
-                self.assertFalse(groups.sync_group_file_task(changed, refresh_parent=False))
-            self.assertEqual(parent.progress_bytes, 50)
-            self.assertEqual(parent.progress_total, 1000)
-        finally:
-            groups.upload_manager = original_manager
-
-    async def test_group_sync_reconciles_external_retry_and_force_resync(self):
-        from core.ingestion.queue import UploadManager
-        from core.ingestion.task_models import FileTaskStatus
-        import core.ingestion.groups as groups
-
-        manager = UploadManager()
-        original_manager = groups.upload_manager
-        groups.upload_manager = manager
-        try:
-            parent = manager.register_parent_job("torrent-retry-signature", username="alice")
-            item = {
-                "file_index": 0, "name": "retry.bin", "status": "downloading",
-                "message": "Downloading", "size": 100,
-                "download_total": 100, "upload_total": 100,
-                "download_transfer": 80, "upload_transfer": 0,
-            }
-            task = await manager.register_file_task(
-                task_id="torrent-retry-signature-child",
-                parent_source_job_id=parent.job_id, username="alice",
-                source_type="torrent", original_filename="retry.bin",
-                estimated_size=100, defer_admission=True,
-            )
-            item["_task_id"] = task.task_id
-            manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
-            manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            groups.sync_group_file_task(item)
-            # Simulate manager-owned retry/reset while the source's mutable row
-            # still contains its previous projection signature.
-            manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
-            self.assertTrue(groups.sync_group_file_task(item))
-            self.assertEqual(task.status, FileTaskStatus.COMPLETED)
-            task.status = FileTaskStatus.DOWNLOADING
-            # The row signature still matches, so the fast path skips this
-            # unchanged projection. A forced refresh bypasses that shortcut.
-            self.assertFalse(groups.sync_group_file_task(item))
-            forced = groups.sync_group_file_task(item, force=True)
-            self.assertTrue(forced)
-        finally:
-            groups.upload_manager = original_manager
-
-    async def test_parent_reporting_refresh_does_not_sync_children(self):
-        """Parent reporting remains separate from canonical worker synchronization."""
-        import core.ingestion.groups as groups
-
-        self.assertTrue(callable(groups.sync_group_file_task))
-        source = __import__("pathlib").Path("core/torrent/tasks.py").read_text(encoding="utf-8")
-        refresh_block = source.split("    async def wait_alert", 1)[0]
-        refresh_start = refresh_block.index("    def refresh(stage: str | None = None) -> None:")
-        refresh_function = refresh_block[refresh_start:]
-        self.assertNotIn("sync_group_file_task", refresh_function)
-
-    async def test_worker_syncs_cover_progress_ack_and_terminal_paths(self):
-        """Worker lifecycle and acknowledgement boundaries retain child synchronization."""
-        source = __import__("pathlib").Path("core/torrent/tasks.py").read_text(encoding="utf-8")
-        self.assertIn("sync_group_file_task(item)", source)
-        self.assertIn("def acknowledge_upload(uploaded_bytes: int)", source)
-        self.assertIn('status="completed"', source)
-        self.assertIn('item.update(status="cancelled", message="Cancelled")', source)
-        self.assertIn('status="error"', source)
-
     async def test_mixed_files_progressively_download_and_upload_with_different_layouts(self):
         storage = _SharedStorage(delay=0.002, fail_once={("slow.bin", 1)})
         specs = [
@@ -532,24 +274,25 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(result["references"]), math.ceil(
                 result["size"] / next(spec["chunk_size"] for spec in specs if spec["name"] == result["name"])
             ))
+            self.assertLessEqual(
+                result["max_ahead"], result["window_bytes"],
+            )
         self.assertTrue(any(result["upload_started_early"] for result in results))
         self.assertEqual(storage.attempts[("slow.bin", 1)], 2)
         self.assertLessEqual(storage.peak_scheduler_slots, 48)
         self.assertLessEqual(storage.peak_uploads, 48)
 
-    async def test_all_file_pieces_download_before_slow_upload_acknowledgements(self):
-        storage = _SharedStorage(block=True)
-        task = asyncio.create_task(_run_file(
-            storage, name="all-pieces.bin", size=4096,
+    async def test_fast_download_is_backpressured_by_slow_upload_acknowledgements(self):
+        storage = _SharedStorage(delay=0.01)
+        result = await _run_file(
+            storage, name="fast-source.bin", size=4096,
             piece_length=32, chunk_size=64, download_batch=10000,
-        ))
-        await asyncio.wait_for(storage.started.wait(), 2)
-        await asyncio.sleep(0.05)
-        self.assertFalse(task.done())
-        storage.release.set()
-        result = await asyncio.wait_for(task, 3)
-        self.assertEqual(result["downloaded"], result["size"])
-        self.assertEqual(result["uploaded"], result["size"])
+        )
+        self.assertEqual(result["uploaded"], 4096)
+        self.assertLess(result["max_ahead"], result["size"])
+        self.assertLessEqual(
+            result["max_ahead"], result["window_bytes"],
+        )
 
     async def test_slow_download_keeps_uploading_each_ready_part_without_waiting_for_eof(self):
         storage = _SharedStorage(delay=0.0)

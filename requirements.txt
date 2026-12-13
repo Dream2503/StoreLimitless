@@ -4,7 +4,6 @@ aiofiles
 asyncssh
 bcrypt==4.0.1
 discord-py
-audioop-lts; python_version >= "3.13"
 fastapi[all]
 filelock
 gdown>=6.0.0

@@ -6,7 +6,6 @@ from pathlib import Path
 from shutil import which
 from socket import AF_INET, SOCK_DGRAM, socket
 from subprocess import Popen, TimeoutExpired, run as subprocess_run
-from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request as URLRequest, build_opener
 
@@ -77,29 +76,14 @@ class _NoRegistrationRedirect(HTTPRedirectHandler):
         return None
 
 
-def _safe_registration_body(body: bytes) -> str:
-    """Return a bounded response excerpt with URLs and credentials redacted."""
-    from core.utils import sanitize_sensitive_urls
-
-    text = body.decode("utf-8", errors="replace").strip()
-    if not text:
-        return "<empty response body>"
-    return sanitize_sensitive_urls(text)[:500]
-
-
 def register_cloudflare_backend_tunnel(api_url: str) -> bool:
-    """Register and read-after-write verify the active Quick Tunnel."""
+    """Register the current Quick Tunnel using the derived signing credential."""
     from core.storage import BackEnd
-
-    expected_url = api_url.rstrip("/")
-    endpoint = "https://cdn.storelimitless.workers.dev"
-    write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-              f"New Cloudflare Quick Tunnel generated: {expected_url}")
 
     try:
         request = URLRequest(
-            endpoint + "/api/register",
-            data=json.dumps({"url": expected_url}).encode("utf-8"),
+            "https://cdn.storelimitless.workers.dev/api/register",
+            data=json.dumps({"url": api_url.rstrip("/")}).encode("utf-8"),
             headers={
                 "Authorization": f"Bearer {derive_registration_key(SECRET_KEY)}",
                 "User-Agent": "StoreLimitless-Backend/1.0",
@@ -109,68 +93,17 @@ def register_cloudflare_backend_tunnel(api_url: str) -> bool:
             method="POST",
         )
         with build_opener(_NoRegistrationRedirect()).open(request, timeout=15) as response:
-            status = response.status
-            body = response.read(4096)
-        try:
-            payload = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            payload = None
-        if status != 200 or not isinstance(payload, dict) or payload.get("registered") is not True:
-            write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                      f"Registration POST returned HTTP {status}; response={_safe_registration_body(body)}")
-            return False
-
-        # A successful authenticated POST proves the deployed Worker accepted
-        # the backend-derived credential. Never log either credential value.
+            payload = json.loads(response.read(4096))
+            if response.status != 200 or not isinstance(payload, dict) or payload.get("registered") is not True:
+                raise ValueError("Registry did not confirm registration")
         write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  "Worker accepted the derived registration credential; credential values were not logged.")
-
-        verify_request = URLRequest(
-            endpoint + "/api/current-upstream",
-            headers={"User-Agent": "StoreLimitless-Backend/1.0", "Accept": "application/json"},
-            method="GET",
-        )
-        verify_status = 0
-        verify_body = b""
-        # KV replication is eventually consistent across Cloudflare locations.
-        # Poll long enough for its documented propagation window instead of
-        # treating an immediate stale edge read as a failed write.
-        for check in range(1, 16):
-            try:
-                with build_opener(_NoRegistrationRedirect()).open(verify_request, timeout=10) as response:
-                    verify_status = response.status
-                    verify_body = response.read(4096)
-            except HTTPError as exc:
-                verify_status = exc.code
-                verify_body = exc.read(4096)
-                exc.close()
-            try:
-                registered = json.loads(verify_body)
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                registered = None
-            actual_url = registered.get("api_url") if isinstance(registered, dict) else None
-            if verify_status == 200 and actual_url == expected_url:
-                write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                          f"Verified Cloudflare registry points to the newly generated tunnel: {expected_url}")
-                return True
-            if check < 15:
-                write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                          f"Registry read-after-write check {check}/15 has not propagated yet; retrying in 5 seconds.")
-                sleep(5)
-
-        write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  f"Registry verification failed after 75 seconds: HTTP {verify_status}; "
-                  f"response={_safe_registration_body(verify_body)}")
-        return False
+                  "Current Quick Tunnel registered at https://cdn.storelimitless.workers.dev.")
+        return True
     except HTTPError as exc:
-        body = exc.read(4096)
-        write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  f"Cloudflare registration request returned HTTP {exc.code}; "
-                  f"response={_safe_registration_body(body)}")
         exc.close()
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  f"Cloudflare tunnel registration failed (HTTP {exc.code}). Check the derived key and Worker.")
     except (URLError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
-        from core.utils import sanitize_sensitive_urls
-        write_log("ERROR", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  f"Cloudflare registration failed ({type(exc).__name__}): "
-                  f"{sanitize_sensitive_urls(str(exc))[:500]}")
+        write_log("WARNING", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
+                  f"Cloudflare tunnel registration failed ({type(exc).__name__}).")
     return False

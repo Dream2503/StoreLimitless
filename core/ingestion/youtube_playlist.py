@@ -20,7 +20,6 @@ from core.utils import sanitize_sensitive_urls, write_log
 from core.discord_storage import Discord
 from core.config import TRANSFER_PATH
 from core.ingestion.queue import staging_root
-from core.media_process import media_operation, run_blocking_drained
 from core.ingestion.groups import (
     new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
     sync_group_file_task, start_group_member, group_file_slot,
@@ -98,12 +97,7 @@ def _inspect(link: str, username: str) -> dict:
 
 
 async def preview_youtube_playlist(link: str, username: str = "") -> dict:
-    async with media_operation(
-        category="youtube_playlist_metadata",
-        reservation_bytes=64 * 1024 * 1024,
-        priority=30,
-    ):
-        return await run_blocking_drained(_inspect, link, username)
+    return await to_thread(_inspect, link, username)
 
 
 def parse_playlist_selection(selected_files: str, selected_videos: str) -> dict[int, str]:
@@ -292,22 +286,11 @@ async def download_youtube_playlist(
             if phase == "YouTube download" and (isinstance(error, YoutubeAuthenticationError) or is_youtube_auth_challenge(error)):
                 skip_pending_members(group_id, "Not attempted: YouTube authentication required")
 
-    # Keep the worker population bounded even for very large selected playlists.
-    # Disk admission remains authoritative; this limit only bounds Python tasks,
-    # yt-dlp probes, and per-video orchestration state.
-    playlist_worker_limit = 2
     workers = []
-    next_item = 0
     try:
-        while next_item < len(items) or any(not worker.done() for worker in workers):
-            workers = [worker for worker in workers if not worker.done()]
-            while next_item < len(items) and len(workers) < playlist_worker_limit:
-                item = items[next_item]
-                next_item += 1
-                workers.append(
-                    start_group_member(group_id, item, lambda item=item: video_worker(item))
-                )
-
+        for item in items:
+            workers.append(start_group_member(group_id, item, lambda item=item: video_worker(item)))
+        while any(not worker.done() for worker in workers):
             if any(item["status"] == "downloading" for item in items):
                 stage = "Downloading playlist videos"
             elif any(item["status"] == "uploading" for item in items):

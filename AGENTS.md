@@ -20,20 +20,6 @@
 10. **Do not expose secrets.** Never print credentials, tokens, signed URLs, private configuration, or secret-bearing generated files in logs, responses, tests, commits, or documentation.
 11. **Branch and write authorization.** This user has explicitly requested that repository changes be committed and pushed directly to `main` by default. Treat a request to implement or fix code as authorization to commit and push the requested changes to `main` without asking again. Never create, checkout, switch to, or push any feature, fix, development, temporary, or other branch. If the user explicitly says not to commit or push for a particular task, leave the changes uncommitted. Before editing and again before committing/pushing, verify that the target is `main`. Never force-push. If direct writes to `main` are blocked by repository permissions or branch protection, stop and report the blocker; do not work around it with another branch or a pull request.
 
-## 1B. Performance and memory engineering evidence
-
-For every significant performance or memory optimization, require a recorded baseline, representative workload and environment, measured bottleneck, proposed change, regression tests, comparable before/after measurements, and explicit trade-offs. Prefer existing project benchmarks and the existing shared admission architecture; do not add a second scheduler or infer a win from a synthetic-only microbenchmark.
-
-Do not make speculative changes to concurrency, buffer sizes, cache policy, executors, garbage-collection frequency, disk staging, or background-work lifecycles. Preserve streaming and safe concurrency. Every benchmark must identify its scope: synthetic versus live integration, target host, runtime, workload, and whether it includes external services/native children.
-
-Keep memory concepts distinct:
-- Process RSS/PSS/anonymous resident pages and system/cgroup availability are observed OS-level measurements.
-- `tracemalloc` observes Python-traced allocations only; it does not attribute native library or subprocess allocations.
-- Resource Manager reservation estimates are admission/accounting signals, not actual process memory measurements. Preserve estimated and observed reservation fields separately; never claim a process memory ceiling from the reservation total.
-- When a subsystem cannot report exact native allocation, say so and use conservative estimates without presenting them as measured bytes.
-
-Every acquisition must be cancellation-safe and every owner must drain/close/reap its resource before releasing the corresponding reservation. Cleanup should be idempotent where appropriate; never release a reservation while a payload, worker, writer, subprocess or native session still owns the resource.
-
 ## 1A. Strict implementation constraints
 
 These constraints are mandatory for all implementation work. They supplement the project invariants below and take precedence over assumptions or convenience.
@@ -94,8 +80,6 @@ For every non-trivial task, use this workflow:
 
 ## 3. Product and architecture overview
 
-The Vercel frontend is a separately built static app and does not receive backend `/config.js`. Its build supplies `VITE_API_URL=https://cdn.storelimitless.workers.dev`, which the frontend uses to discover the current random Cloudflare Quick Tunnel. The backend `HOST` selector supports only `LOCAL` and `CLOUD`.
-
 StoreLimitless is a self-hosted, metadata-driven personal cloud-storage application. The tracked application combines:
 
 - **Frontend:** React with Vite, located in `frontend/`.
@@ -104,7 +88,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Database:** PostgreSQL for users, directory/file metadata, and ordered references to stored file chunks.
 - **Coordination/cache:** process-local state for cached models and upload-job/session state.
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
-- **Global part uploads:** `Discord.MAX_PARALLEL_UPLOADS` configures one process-wide Discord part-send scheduler shared by every source. The default is 24, configurable up to 48 with `STORELIMITLESS_DISCORD_UPLOAD_CONCURRENCY`. All sources must submit ready parts through the shared fair scheduler; payload factories run only after a slot is assigned. Do not add per-file/source upload pools or bypass `Discord.upload()` / `Discord.upload_part()`.
+- **Global part uploads:** `Discord.MAX_PARALLEL_UPLOADS` is one process-wide 48-part limit. All sources must submit ready parts through the shared fair scheduler; payload factories run only after a slot is assigned. Do not add per-file/source upload pools or bypass `Discord.upload()` / `Discord.upload_part()`.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
 - **Stable deployment proxy:** Cloudflare CDN Worker under `backend/cloudflare/`.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
@@ -332,95 +316,67 @@ Required maintenance procedure:
 5. Do not document speculative behavior or claim a feature exists until it is implemented and verified.
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
-- **2026-12-13:** Ordinary and progressive-torrent Discord part uploads retry transient failures at most five times, use a 180-second per-attempt deadline and bounded exponential backoff, then raise a part-specific terminal error. This prevents permanent OSError loops and stalled send coroutines from leaving file tasks active forever; successful references remain ordered by original part index.
-- **2026-12-13:** Direct HTTP import recognizes public MediaFire file/view share URLs and resolves the provider-issued `download*.mediafire.com` URL before streaming. Resolution and final transfer use the existing DNS-pinned public-only HTTP transport, reject off-provider redirects, and report inaccessible/private/CAPTCHA-protected links explicitly; no login or challenge bypass is attempted.
 ### Recent implementation notes
-- **2026-12-13:** Direct HTTP(S) and MediaFire-style resolved file imports now use a no-op async context when the caller already owns the Upload Manager slot; this avoids a missing `_empty_upload_slot` name and prevents nested admission or premature lease release.
-- **2026-12-13:** Resource Manager admission reuses OS memory samples within the configured interval and maintains the not-yet-observed reservation total incrementally across grant, observe, growth, cancellation and release. Regression coverage includes growth after observed bytes exceed the original estimate.
 
-- **2026-12-13:** Upload tray polling remains single-flight, uses a 1-second active cadence and 10-second idle cadence, and allows up to 45 seconds for status responses over slow Quick Tunnel connection setup. Failed polls use bounded exponential backoff with jitter and preserve the last valid snapshot; this mitigates client-created cancellations and reconnect bursts but does not fix underlying tunnel/VM transport latency.
+- **2026-12-10:** Bulk file metadata hydration normalizes nullable PostgreSQL `tags` values to an empty list before Pydantic validation. Keep this boundary normalization for legacy rows and schemas that permit NULL; model defaults do not replace explicitly stored NULL values. A regression test covers the bulk lookup path used by torrent and directory imports.
+- **2026-12-10:** Phase 2 ordinary upload-path audit routes direct HTTP/Google Drive byte streams through the same `core.transfer.file_upload()` entry point as browser, local, folder, YouTube, backup/restore, and file-replacement uploads. All ordinary sources therefore reach `upload_growing_file()` and the shared `Discord.upload_part()` scheduler; source modules must not add provider-specific upload pools or call storage upload methods directly. The common progress object is preserved across the direct-link adapter so acknowledged-byte accounting, rates, and ETA remain continuous.
+- **2026-12-10:** Final Global Upload Manager review verified one process-local disk-admission scheduler for browser, direct HTTP, HTTP directory, torrent, Google Drive, YouTube, clipboard, and other staged-file flows. Every staged file is an independent task; parent source jobs only group children. Queue snapshots are exposed with the legacy batch response and projected by the frontend at 500 ms active / 5 s idle cadence. Reservations include peak staging, dynamic free-space sampling, bounded unknown-size growth, per-account fairness, and cleanup-before-release. Removed a stale import of the retired module-level `queue_positions` function from the upload-batch router.
+- **2026-12-10:** HTTP directory, Google Drive, and YouTube ingestion now use one canonical file task and global disk ticket per child file. Source submissions create parent-only grouping records; child workers use the same admission queue as browser/direct HTTP uploads. HTTP directories admit individual files rather than aggregate directory size, preserve exact completed-record skipping and size-corrected retries, and clean each task's staging root before release. Google Drive folder files use guarded gdown writes that grow unknown/underestimated reservations. YouTube single videos and playlist entries use per-video roots, conservative input/merge peak estimates, scheduler-backed media reservation growth, and a final workspace-budget check before upload. Existing folder selection, authentication, media pipelines, batch progress, and cancellation remain intact; torrent ingestion now follows the per-file manager contract documented below.
+- **2026-12-10:** HTTP directory imports now allow multiple files to download, stage and upload concurrently under independent per-file leases. The global scheduler bounds their combined staging usage to currently available dynamic capacity and admits waiting members as completed members release leases. The preview still validates the maximum individual-file size. Workers prefer an HTTP header/range size probe and may use a positive listing size as a provisional reservation when that probe is unavailable; actual response headers are validated before staging, and mismatched or unknown lengths are requeued safely. A retry skips an HTTP member only when its active database record matches the exact destination directory, filename and actual size and contains every expected non-empty Discord chunk reference; missing or incomplete records restart from byte zero. Torrent and HTTP directory selection share a navigable folder-tree picker with folder-level select/deselect and individual file selection; submitted source indexes remain unchanged.
 
-- **2026-12-13:** `_ImmutableBytesReader` initializes its close-state and backing buffer before payload validation, so `IOBase` cleanup of rejected mutable payloads cannot emit an ignored destructor exception.
+- **2026-12-10:** Phase 5 integrated the complete torrent pipeline: one manager task and isolated libtorrent session per selected file; concurrent admitted downloads; hash-verified piece readiness; progressive uploads through the shared 48-part scheduler; two-chunk piece-priority backpressure advanced only by contiguous successful acknowledgements; ordered references and exact byte-count finalization; and cleanup-before-reservation-release. Native storage remains intact while libtorrent owns it. The complete private task root is reclaimed only after uploads/readers drain and the handle/session are detached. Failure and cancellation remain isolated to the affected child.
+- **2026-12-10:** Phase 6 regression review keeps the native libtorrent 2.1.3 storage-safety suite in CI and runs every discovered upload, grouped-ingestion, retry, cancellation, torrent-pipeline, and module-import test. `tests.test_upload_progress` covers the fallback `chunk_payload_slot()` memory gate; `tests.test_ordinary_upload_scheduler` exercises `upload_growing_file()`; `tests.test_upload_concurrency` verifies the shared scheduler's 48-slot bound, fairness, retry, cancellation, lazy payload loading, and reference order.
 
-- **2026-12-13:** Upload Manager and Discord scheduler regression tests now derive admission and concurrency expectations from the configured production limits instead of stale hard-coded values; the CI stress-test selector matches the renamed test.
+- **2026-12-09:** Torrent uploads use the same durable Discord `channel_id/message_id` references as ordinary uploads. CDN attachment URLs are resolved from Discord messages at read time; they are never persisted in file metadata.
 
+- **2026-12-08:** Video metadata descriptions now include encoded dimensions (for example, `1920 × 1080 px · 02:10:30`) when FFprobe can identify them. Local uploads probe the staged file; remote-only saves use the bounded Discord range reader and loopback FFprobe. The video skeleton and player initialize from the stored dimensions and share the same aspect-aware inline sizing. `scripts.tools.backfill_video_dimensions` inspects existing video records through bounded Discord ranges and updates only `files.description`; it accepts an external local `env.py`, supports `--dry-run`, and never downloads complete video files.
 
+- **2026-12-08:** Video previews now use a 16:9 player-shaped skeleton while file metadata, playback resume state, and stream URL are prepared, then keep the overlay visible until the playback engine confirms its first decoded/rendered frame. The standalone skeleton uses the same full-width aspect ratio, inline-height rule, and top-aligned placement as the real player so the preview does not jump when the player mounts. Browser playback uses `requestVideoFrameCallback` when available, Movi uses its decoded `frame` event, and Android Media3 exposes its existing `onRenderedFirstFrame` callback through the native state event. Existing stream URLs, range requests, player controls, playback, and resume behavior remain unchanged.
 
-- **2026-12-13:** The Discord storage module explicitly imports `os` for its configurable upload scheduler. The desktop/server dependency list installs `audioop-lts` on Python 3.13+, and backend CI exercises Python 3.13 so discord.py no longer triggers Python 3.12's stdlib `audioop` deprecation warning. The native libtorrent regression job remains on Python 3.12.
+- **2026-12-08:** Refined text-preview skeleton line lengths to use smooth, layered variation rather than a repeating narrow range or abrupt random jumps, keeping the placeholder visually varied but more like natural source text.
 
 
 
+## Upload Manager implementation constraints
 
+- `core/ingestion/queue.py` owns the single process-wide disk admission scheduler and reservation registry. Use its public `upload_manager` instance for new task registration, admission, cancellation, queue snapshots, and reservation growth.
+- The `UploadManager` facade and legacy module-level ticket functions must share the same scheduler and lease registry. Never introduce a second queue, scheduler, disk budget, or source-specific admission authority.
+- A staging reservation represents peak simultaneous disk usage, including temporary copies and mux/merge workspace. Producers must request reservation growth before writing beyond the granted budget; guarded writers remain the final fail-closed safety check.
+- Keep task admission process-local and within the single-backend-process/shared-transfer-filesystem boundary. The filesystem ownership lock and scheduler lifecycle remain authoritative.
+- Admission fairness is size-aware. The three-active-lease per-account cap is soft and applies only while multiple accounts have waiting work; when a single account is the only contender, it may use every lease that fits the global byte budget. Smaller fitting tasks may bypass a blocked head for at most 30 seconds, after which the aged head is prioritized. Changes to this policy require deterministic unit tests and matching README updates.
+- All ingestion sources have been migrated to canonical `upload_manager` file tasks. Do not add source-specific admission queues or new call sites for the legacy module-level ticket adapters. The remaining adapter functions are retained only for auxiliary single-file staging entry points and must continue to register/admit/cancel canonical manager tasks through the same scheduler; remove them only after every remaining caller is migrated to the direct manager API.
 
-- **2026-12-13:** Native torrent metadata now uses `torrent_info.layout()` and fixtures use the `create_file_entry` constructor instead of deprecated libtorrent APIs. Media admission tests scope local-only environment/database stubs to module imports. The custom application log stream is closed at process exit to avoid an unclosed-file warning.
 
 
 
+## Grouped source task migration constraints
 
+- HTTP directory, Google Drive folder, and YouTube playlist submissions have one `ParentSourceJob` per source submission and one independent canonical `FileTask` per selected child. The parent is aggregation only and never owns a disk ticket.
+- Single-file Google Drive and YouTube imports also register one parent and one child task. Existing HTTP directory/folder selection, YouTube selection, authentication, progress payloads, and upload-batch compatibility must remain unchanged.
+- `core/ingestion/groups.py` owns grouped child registration and the `group_file_slot` adapter. It must delegate all disk admission, reservation growth, queue positions, and release to `upload_manager`; `start_group_member` is only a worker/cancellation registry, not a disk scheduler.
+- Give every child a unique staging root inside `TRANSFER_PATH`. Keep that root inside the manager's admission lifetime and remove staged files before the context exits. Individual cancellation stops the matching worker; parent-batch cancellation must cancel every nonterminal child. Cancellation must drain native/threaded writers before releasing the lease.
+- HTTP directory retries skip only a complete active database record matching exact destination directory, filename, actual source size, and all expected non-empty Discord references. Incomplete/missing records restart at byte zero. Size mismatches must requeue the same child task before payload writes; directory aggregate size must never be used for admission.
+- Google Drive folder/single-file imports preserve the public-link authentication policy and gdown progress behavior. Use `GuardedWriter` for staged bytes; guarded writes must grow the active task reservation through the global scheduler before writing beyond its current budget.
+- YouTube single videos and playlist entries remain separate tasks. Peak staging includes coexisting media inputs and merge output. The yt-dlp/FFmpeg/Android mux pipeline must remain unchanged; media hooks use scheduler-backed reservation growth and generated workspace is checked against the task budget before remote upload. Unknown sizes must fail closed or grow safely, never bypass the manager.
+- Torrent files use `group_file_slot` and the same process-wide Upload Manager as every other source. Never restore aggregate/exclusive torrent admission, a torrent-specific disk window, or a second per-file reservation system. Every selected file has its own task ID, isolated libtorrent session, native handle, staging root, peak requirement, progress, cancellation, and cleanup lifecycle. Multiple files from the same info-hash may run concurrently because each has a distinct session and save path; do not add a torrent-file-count semaphore or a shared-session native lock. Only the admitted file receives priority 4 in its own session, and all other files stay at priority 0. Wait for `file_prio_alert` after priority changes. Shared boundary pieces may still write neighbor bytes into that session's part-file, which must remain inside the admitted task root. Reserve the selected file size plus two piece lengths, then let the Upload Manager apply its allocation margin. Keep the lease until every upload/read worker has drained, the native handle is detached, the private session has no remaining handles, and the complete task root has been removed. The native libtorrent parallel-session/storage-safety regression tests are required; never assume file priorities alone prevent boundary-piece writes.
 
+## Standardized upload file-task constraints
 
+- `core/ingestion/task_models.py` defines the canonical transient `FileTask`, `FileTaskStatus`, transition table, and `ParentSourceJob` models. Keep task state in the process-wide `upload_manager`; do not persist scheduler/task/parent transient state in Redis or SQLite.
+- Every file is an independent admission task. Parent source jobs are grouping and aggregate-progress records only; never admit or reserve disk for a parent as a substitute for its child files.
+- Keep source-specific execution fields in the extensible task `metadata` mapping. Do not add one-off source columns to the common model unless multiple sources genuinely share the field.
+- Use the documented lifecycle transition table. Terminal states are immutable; invalid transitions must fail explicitly. A cancelled active task's reservation remains held and visible until its writer and cleanup leave the admission context.
+- Use `upload_manager.snapshot()` for the canonical in-memory queue snapshot. Queue positions are dynamic ranks, not ETAs. Preserve account ownership filtering and do not expose one user's tasks in another user's snapshot.
+- `GET /auth/upload-batches` preserves the legacy `batches` shape and adds an account-scoped `queue_snapshot` containing canonical tasks and parent jobs. The frontend maps that snapshot into the existing tray model; keep ownership filtering and avoid duplicate parent/child entries.
+- PostgreSQL remains authoritative for durable file metadata and ordered Discord references. The in-memory task model is orchestration state only.
 
-- **2026-12-13:** Frontend lint now cleans up captured DOM refs and tracks the resume-state/Shaka dependencies explicitly. Google Drive API credentials are imported only inside Drive metadata probes, so importing unrelated HTTP/YouTube estimation code does not require local secrets. Regression CI uses Node 24-native GitHub Actions releases and Node 24/npm 11, and configures Git's initial branch as `main` to avoid runner deprecation and default-branch hints.
 
+## Browser and direct HTTP task migration constraints
 
-
-
-
-
-
-
-
-- **2026-12-13:** Resource Manager regression tests use standard `unittest` fixtures and must remain read-only: test execution must never rewrite source test files. Preserve method-level indentation and blank-line separation when adding cases. The root `./test.sh` runs Python `unittest` discovery and every Node.js `*.test.mjs` / `*.spec.mjs` suite under `tests/`; it fails fast, reports missing runtimes, and does not install dependencies or activate a virtual environment.
-
-
-
-
-
-
-
-
-
-
-- **2026-12-12:** Transfer throughput tuning raises the default shared Discord send scheduler to 24 (bounded/configurable to 48 by `STORELIMITLESS_DISCORD_UPLOAD_CONCURRENCY`), raises the multi-account soft active-file fairness ceiling to 16 (bounded/configurable to 32 by `STORELIMITLESS_MAX_ACTIVE_PER_USER`), and increases isolated libtorrent `parallel_file` peer/request depth. Disk leases and Resource Manager admission remain authoritative; actual VM throughput, Discord 429 behavior, native memory and disk headroom must be measured before raising these limits further.
-
-
-
-
-
-
-
-
-
-
-- **2026-12-12:** Torrent tray rows distinguish zero acknowledged bytes from an active submitted upload: when the backend marks `upload_active` and no part acknowledgement has arrived, the upload bar animates and explicitly says confirmation is pending. Confirmed byte counts and measured rates remain unchanged; the UI does not invent in-flight byte or speed estimates.
-
-
-
-
-
-
-
-
-
-
-- **2026-12-12:** The shared Discord scheduler now separates Resource Manager admission waiters from active send slots. Jobs blocked waiting for payload RAM no longer consume/report a network slot; bounded admission and send counts still share the same process-wide limit. The opt-in memory profiler reports waiting upload admissions separately, with regression coverage for admission blocking and cancellation cleanup.
-
-
-
-
-
-
-
-
-
-
-- **2026-12-12:** Progressive torrent parts now use libtorrent's asynchronous `read_piece()` / `read_piece_alert` path directly after hash-verified piece readiness; they no longer call `flush_cache()` for every ready batch. A cache flush is a torrent-wide disk barrier that closes file handles, so it remains only at final native-handle shutdown before the staged file is verified. The session factory still enables storage/error/status alerts before handle creation. Regression coverage proves progressive reads complete without a cache-flush alert; native final-flush/storage-safety coverage remains separate.
-
-
-
-
-
-
-
-
-
+- Normal browser uploads and single-file direct HTTP imports must create one canonical `FileTask` per file through `upload_manager`. Use the existing upload job ID as the stable file-task ID so the existing status and queue-position endpoints continue to line up with global disk tickets.
+- Browser batch IDs are parent source-job IDs only. Never register a browser batch as one disk reservation; pre-register every selected/appended browser file as its own manager task and individual ticket at batch creation/append. Keep the existing browser endpoints, chunk protocol, batch payloads, and frontend tray response compatible.
+- Direct HTTP file imports must first identify and exclude HTTP directory listings, then create a deferred file-task record while the source size is probed. Enqueue the task individually once its size/peak requirement is known; unknown sizes must use the manager's guarded shared-unknown reservation.
+- If a direct HTTP source reveals a larger size before payload writing, release the old lease and requeue the same logical task through `upload_manager.retry_file_task`. Preserve the bounded retry count and do not stage payload bytes before the corrected reservation is granted.
+- Keep browser chunk ingress and staging cleanup inside the manager admission lifetime. Drain in-flight writes, stop the producer, and remove temporary artifacts before the reservation context exits.
+- Route cancellation through `upload_manager.cancel_file_task` as well as the existing upload-worker cancellation path. A scheduler-granted lease that has not entered a writer context can be released immediately; an entered writer's reservation must remain held until its heartbeat/worker and cleanup drain.
+- Torrent ingestion uses one canonical child FileTask per selected file and one parent-only torrent source job. Every admitted child creates an independent libtorrent session for the same immutable torrent metadata and a unique manager-reserved root; this is the supported way to run the same info-hash concurrently without duplicate handles in one session. Each session prioritizes only its selected file at priority 4 and all others at zero; await `file_prio_alert` after priority changes. Do not add a shared-session native lock or fixed active-torrent-file semaphore. The Upload Manager's byte reservations are the concurrency authority. Each reservation covers the selected file plus two boundary-piece allowances and the manager's allocation margin; the native part-file stays inside that child's root. A Discord part is eligible only after `have_piece()` confirms every absolute torrent piece intersecting its file-relative range; read payloads through libtorrent `read_piece()` / `read_piece_alert`, never from a file range that may still be changing. Use `prioritize_pieces()` to request only the pieces intersecting the next two not-yet-contiguously-acknowledged upload chunks plus piece-boundary allowance; out-of-order CDN acknowledgements must not skip an earlier unacknowledged chunk. Advance the window only after successful Discord acknowledgements, and reset piece priorities on cancellation before native cleanup. Continue downloading while ready parts use the shared global 48-part scheduler. Index acknowledgements by original part number and count bytes only after successful responses. Do not unlink or truncate native file/part-file ranges while the handle remains active; uploaded bytes remain in the native root until all reads/uploads drain and the handle is detached, then remove the complete root before releasing its reservation. Drain upload/read workers, detach the handle, close the private session, and remove the complete task root before releasing the lease. Failure/cancellation of one child must not cancel or delete sibling children. Finalize metadata only after verified download size, expected part count, ordered references, and total acknowledged bytes all match. Never use aggregate torrent size or a torrent-specific disk scheduler.

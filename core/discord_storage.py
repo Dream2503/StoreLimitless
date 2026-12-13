@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
-
 from asyncio import AbstractEventLoop, TimeoutError as AsyncTimeoutError, get_running_loop, run_coroutine_threadsafe, sleep, wrap_future
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from io import IOBase
+from io import BytesIO
 from logging import Filter, LogRecord, getLogger
 from math import isfinite
 import re
@@ -24,7 +22,6 @@ from discord import Intents, Message, TextChannel
 from discord.ext.commands import Bot
 
 from core.storage import ConfigMeta, Storage
-from core.resources.manager import resource_manager
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.env import DISCORD_FILE_DUMP_IDS, DISCORD_TOKEN
 from core.transfers.progress import Progress
@@ -161,83 +158,6 @@ class _RateLimitRetryLog(Filter):
         return True
 
 
-class _ImmutableBytesReader(IOBase):
-    """Seekable read-only IOBase view over immutable bytes or a read-only view.
-
-    discord.File requires a readable and seekable IOBase. BytesIO(bytes) copies
-    the complete chunk, so this adapter serves the small interface aiohttp
-    consumes while retaining the scheduler-owned payload/view.
-    """
-
-    __slots__ = ("_data", "_position", "_closed")
-
-    def __init__(self, data: bytes | memoryview) -> None:
-        # Initialize every field before validation: IOBase may call close() on
-        # a partially constructed instance when the payload type is rejected.
-        super().__init__()
-        self._data = b""
-        self._position = 0
-        self._closed = False
-        if isinstance(data, bytes):
-            self._data = data
-        elif isinstance(data, memoryview) and data.readonly:
-            # Own an independent view: discord.py closes this reader between
-            # send attempts, while the scheduler retains the original view
-            # until the whole upload worker has finished.
-            self._data = memoryview(data)
-        else:
-            raise TypeError("Discord upload payload must be immutable bytes or a read-only memoryview")
-    def readable(self) -> bool:
-        return not self._closed
-
-    def seekable(self) -> bool:
-        return not self._closed
-
-    def writable(self) -> bool:
-        return False
-
-    def tell(self) -> int:
-        self._checkClosed()
-        return self._position
-
-    def seek(self, offset: int, whence: int = 0) -> int:
-        self._checkClosed()
-        if whence == 0:
-            position = offset
-        elif whence == 1:
-            position = self._position + offset
-        elif whence == 2:
-            position = len(self._data) + offset
-        else:
-            raise ValueError("Invalid seek whence")
-        if position < 0:
-            raise ValueError("Negative seek position")
-        self._position = position
-        return self._position
-
-    def read(self, size: int = -1) -> bytes:
-        self._checkClosed()
-        if size is None or size < 0:
-            end = len(self._data)
-        else:
-            end = min(len(self._data), self._position + size)
-        start = self._position
-        self._position = end
-        return bytes(self._data[start:end])
-
-    def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            if isinstance(self._data, memoryview):
-                self._data.release()
-            self._data = b""
-            self._position = 0
-        super().close()
-
-    def _checkClosed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed upload payload")
-
 class Discord(Storage, metaclass=ConfigMeta):
     """Send and retrieve storage chunks through configured Discord text channels."""
 
@@ -245,9 +165,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     # Start moderately high; tune further only after measuring attachment-download throughput.
     MAX_PARALLEL_DOWNLOADS: int = 4
     # Total concurrent chunk sends, independent of the number of dump channels.
-    MAX_PARALLEL_UPLOADS: int = max(
-        1, min(48, int(os.environ.get("STORELIMITLESS_DISCORD_UPLOAD_CONCURRENCY", "24")))
-    )
+    MAX_PARALLEL_UPLOADS: int = 48
     DOWNLOAD_CONNECTION_LIMIT: ClassVar[int] = 16
     DOWNLOAD_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     DOWNLOAD_DNS_CACHE_TTL: ClassVar[int] = 300
@@ -259,7 +177,7 @@ class Discord(Storage, metaclass=ConfigMeta):
     FILE_DUMPS: ClassVar[dict[int, TextChannel]] = {}
     # Only for unqualified references created before the multi-channel migration.
     LEGACY_CHANNEL_ID: ClassVar[int] = 1399311590616203284
-    _upload_scheduler: ClassVar[FairUploadScheduler[bytes | memoryview, str] | None] = None
+    _upload_scheduler: ClassVar[FairUploadScheduler[bytes, str] | None] = None
     _upload_scheduler_loop: ClassVar[AbstractEventLoop | None] = None
     _active_uploads: ClassVar[dict[int, int]] = {}
     _upload_cursor: ClassVar[int] = 0
@@ -330,19 +248,17 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @classmethod
     async def close_download_session(cls) -> None:
-        """Close the shared attachment HTTP pool on its owner loop; idempotent."""
+        """Close the shared attachment HTTP connection pool during application shutdown."""
+
         session = cls._download_session
         session_loop = cls._download_session_loop
-        if session is None:
-            cls._download_session_loop = None
-            return
-        if session_loop is not get_running_loop():
-            raise RuntimeError("Discord attachment HTTP session must be closed on its owning event loop")
-        if not session.closed:
+        cls._download_session = None
+        cls._download_session_loop = None
+
+        if session is not None and not session.closed:
+            if session_loop is not get_running_loop():
+                raise RuntimeError("Discord attachment HTTP session must be closed on its owning event loop")
             await session.close()
-        if session.closed and cls._download_session is session:
-            cls._download_session = None
-            cls._download_session_loop = None
 
     @classmethod
     def _select_upload_channel(cls) -> TextChannel:
@@ -361,7 +277,7 @@ class Discord(Storage, metaclass=ConfigMeta):
         return cls.FILE_DUMPS[channel_id]
 
     @classmethod
-    def _get_upload_scheduler(cls) -> FairUploadScheduler[bytes | memoryview, str]:
+    def _get_upload_scheduler(cls) -> FairUploadScheduler[bytes, str]:
         """Return the single process-wide ready-part scheduler on the API loop."""
 
         loop = get_running_loop()
@@ -371,21 +287,14 @@ class Discord(Storage, metaclass=ConfigMeta):
                 current.active_count or current.pending_count
             ) and cls._upload_scheduler_loop is not None and not cls._upload_scheduler_loop.is_closed():
                 raise RuntimeError("Discord upload scheduler is already active on another event loop")
-            cls._upload_scheduler = FairUploadScheduler(
-                max(1, int(cls.MAX_PARALLEL_UPLOADS)),
-                memory_manager=resource_manager,
-                payload_reservation_bytes=int(cls.MAX_SIZE),
-                resource_category="discord_upload_payload",
-                resource_priority=90,
-                resource_continuation=True,
-            )
+            cls._upload_scheduler = FairUploadScheduler(max(1, int(cls.MAX_PARALLEL_UPLOADS)))
             cls._upload_scheduler_loop = loop
         return cls._upload_scheduler
 
     @classmethod
     async def upload_part(
         cls,
-        payload_factory: Callable[[], Awaitable[bytes | memoryview] | bytes | memoryview],
+        payload_factory: Callable[[], Awaitable[bytes] | bytes],
         filename: str,
         progress: Progress,
         *,
@@ -393,18 +302,15 @@ class Discord(Storage, metaclass=ConfigMeta):
     ) -> str:
         """Schedule a ready part fairly; load its bytes only after a global slot is assigned."""
 
-        async def load_payload() -> bytes | memoryview:
+        async def load_payload() -> bytes:
             payload = payload_factory()
             if hasattr(payload, "__await__"):
                 payload = await payload
-            if not (
-                isinstance(payload, bytes)
-                or (isinstance(payload, memoryview) and payload.readonly)
-            ):
-                raise TypeError("Discord part payload factory must return immutable bytes or a read-only memoryview")
+            if not isinstance(payload, bytes):
+                raise TypeError("Discord part payload factory must return bytes")
             return payload
 
-        async def send_payload(chunk: bytes | memoryview) -> str:
+        async def send_payload(chunk: bytes) -> str:
             channel = cls._select_upload_channel()
             try:
                 return await cls._upload_to_channel(channel, chunk, filename, progress)
@@ -456,7 +362,7 @@ class Discord(Storage, metaclass=ConfigMeta):
 
     @staticmethod
     async def _upload_to_channel(
-            channel: TextChannel, chunk: bytes | memoryview, filename: str, progress: Progress,
+            channel: TextChannel, chunk: bytes, filename: str, progress: Progress,
     ) -> str:
         """Upload an opaque attachment and return its durable channel/message reference."""
 
@@ -467,17 +373,16 @@ class Discord(Storage, metaclass=ConfigMeta):
         max_attempts: int = 5
 
         for attempt in range(1, max_attempts + 1):
-            upload_file = discord.File(_ImmutableBytesReader(chunk), filename=attachment_name)
-            send_future = None
-            log_token = _upload_log_context.set(progress)
             try:
-                # discord.py File instances are single-use. Construct a fresh
-                # lightweight file view for every retry and let discord.py reset
-                # it between its own internal HTTP attempts.
-                send_future = run_coroutine_threadsafe(
-                    channel.send(file=upload_file),
-                    Discord.LOOP,
-                )
+                # The scheduled bot task inherits this context across event loops.
+                log_token = _upload_log_context.set(progress)
+                try:
+                    send_future = run_coroutine_threadsafe(
+                        channel.send(file=discord.File(BytesIO(chunk), filename=attachment_name)),
+                        Discord.LOOP,
+                    )
+                finally:
+                    _upload_log_context.reset(log_token)
                 message: Message = await wrap_future(send_future)
                 if not message.attachments:
                     raise RuntimeError(f"Discord upload returned message {message.id} without an attachment")
@@ -489,8 +394,12 @@ class Discord(Storage, metaclass=ConfigMeta):
             except (ClientPayloadError, ClientConnectionError, TimeoutError) as error:
                 if attempt >= max_attempts:
                     raise
+
                 write_log(
-                    "WARNING", Discord, "UPLOAD", "",
+                    "WARNING",
+                    Discord,
+                    "UPLOAD",
+                    "",
                     f"Transient Discord connection error uploading {filename} "
                     f"(attempt {attempt}/{max_attempts}): {error}",
                 )
@@ -498,17 +407,16 @@ class Discord(Storage, metaclass=ConfigMeta):
             except discord.HTTPException as error:
                 if not 500 <= error.status < 600 or attempt >= max_attempts:
                     raise
+
                 write_log(
-                    "WARNING", Discord, "UPLOAD", "",
-                    f"Transient Discord HTTP {error.status} uploading {filename} "
-                    f"(attempt {attempt}/{max_attempts})",
+                    "WARNING",
+                    Discord,
+                    "UPLOAD",
+                    "",
+                    f"Transient Discord HTTP {error.status} uploading {filename} (attempt {attempt}/{max_attempts})",
                 )
-            finally:
-                # discord.py normally closes File after multipart handling;
-                # explicitly close on every completion/error/cancellation path too.
-                upload_file.close()
-                _upload_log_context.reset(log_token)
             await sleep(min(2 ** (attempt - 1), 8))
+
         raise RuntimeError(f"Discord upload loop ended without a result for {filename}")
 
     @staticmethod
@@ -522,80 +430,34 @@ class Discord(Storage, metaclass=ConfigMeta):
     ) -> bytes:
         """Read a complete attachment, optionally reporting network byte offsets."""
 
-        estimate = max(1, int(expected_size or Discord.MAX_SIZE))
-        reservation_bytes = estimate * 2 + 256 * 1024
-        async with resource_manager.reservation(
-            reservation_bytes,
-            category="discord_attachment_download",
-            priority=55,
-        ):
-            session = await Discord._get_download_session()
-            if on_request_started is not None:
-                on_request_started()
-            async with session.get(url, timeout=timeout) as response:
-                    if response.status != 200:
-                        raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
+        session = await Discord._get_download_session()
+        if on_request_started is not None:
+            on_request_started()
+        async with session.get(url, timeout=timeout) as response:
+                if response.status != 200:
+                    raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
 
-                    expected_length = int(expected_size) if expected_size is not None else getattr(response, "content_length", None)
-                    if expected_length is not None and expected_length < 0:
-                        raise OSError("Discord attachment delivery returned an invalid content length")
-                    # The caller explicitly requested one complete part. Reserve for the
-                    # final immutable bytes plus one bounded incoming network chunk, not
-                    # for a retained list of chunks and a second joined full-size copy.
-                    buffer = bytearray()
-                    remote_offset = 0
-                    async for chunk in response.content.iter_chunked(256 * 1024):
-                        if not chunk:
-                            continue
-                        next_size = len(buffer) + len(chunk)
-                        if expected_length is not None and next_size > expected_length:
-                            raise OSError(
-                                f"Discord attachment delivery exceeded expected length {expected_length}"
-                            )
+                chunks: list[bytes] = []
+                remote_offset = 0
+                async for chunk in response.content.iter_chunked(256 * 1024):
+                    if chunk:
                         if on_bytes_received is not None:
                             on_bytes_received(remote_offset, len(chunk))
-                        remote_offset = next_size
-                        buffer.extend(chunk)
+                        remote_offset += len(chunk)
+                        chunks.append(chunk)
 
-                    if not buffer:
-                        raise OSError("Discord attachment delivery returned an empty attachment")
-                    if expected_length is not None and len(buffer) != expected_length:
-                        raise OSError(
-                            f"Discord attachment delivery returned {len(buffer)} bytes; expected {expected_length}"
-                        )
+                data = b"".join(chunks)
+                if not data:
+                    raise OSError("Discord attachment delivery returned an empty attachment")
+                if expected_size is not None and len(data) != expected_size:
+                    raise OSError(
+                        f"Discord attachment delivery returned {len(data)} bytes; expected {expected_size}"
+                    )
 
-                    # bytes(bytearray) is the sole final immutable conversion. The
-                    # temporary mutable buffer is dropped before returning to callers.
-                    return bytes(buffer)
-
-
+                return data
 
     @staticmethod
     async def stream_download(
-            message_reference: str,
-            expected_size: int,
-            range_start: int = 0,
-            range_end: int | None = None,
-            *,
-            on_request_started: Callable[[], None] | None = None,
-            on_bytes_received: Callable[[int, int], None] | None = None,
-    ) -> AsyncGenerator[bytes]:
-        """Stream a Discord range under a small bounded process-memory reservation."""
-        async with resource_manager.reservation(
-            512 * 1024,
-            category="discord_attachment_stream",
-            priority=90,
-            continuation=True,
-        ):
-            async for chunk in Discord._stream_download_impl(
-                message_reference, expected_size, range_start, range_end,
-                on_request_started=on_request_started,
-                on_bytes_received=on_bytes_received,
-            ):
-                yield chunk
-
-    @staticmethod
-    async def _stream_download_impl(
             message_reference: str,
             expected_size: int,
             range_start: int = 0,

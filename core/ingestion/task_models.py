@@ -5,8 +5,7 @@ authority for completed file records; this module intentionally performs no I/O.
 """
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
@@ -159,34 +158,13 @@ class FileTask:
         if message:
             self.message = message[:300]
 
-    def to_dict(self, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Build the public snapshot; callers may provide a separately cached metadata copy."""
-        return {
-            "task_id": self.task_id,
-            "parent_source_job_id": self.parent_source_job_id,
-            "user_id": self.user_id,
-            "username": self.username,
-            "source_type": self.source_type,
-            "original_filename": self.original_filename,
-            "destination_directory": self.destination_directory,
-            "estimated_size": self.estimated_size,
-            "peak_staging_requirement": self.peak_staging_requirement,
-            "current_reserved_bytes": self.current_reserved_bytes,
-            "status": self.status.value,
-            "queue_position": self.queue_position,
-            "created_at": self.created_at.isoformat(),
-            "started_at": self.started_at.isoformat() if self.started_at is not None else None,
-            "completed_at": self.completed_at.isoformat() if self.completed_at is not None else None,
-            "cancellation_requested": self.cancellation_requested,
-            "error": self.error,
-            "error_type": self.error_type,
-            # A caller caching snapshots can pass one detached metadata copy per task.
-            "metadata": deepcopy(self.metadata) if metadata is None else metadata,
-            "progress_bytes": self.progress_bytes,
-            "progress_total": self.progress_total,
-            "progress_percent": self.progress_percent,
-            "message": self.message,
-        }
+    def to_dict(self) -> dict[str, Any]:
+        value = asdict(self)
+        value["status"] = self.status.value
+        for key in ("created_at", "started_at", "completed_at"):
+            if value[key] is not None:
+                value[key] = value[key].isoformat()
+        return value
 
 
 @dataclass(slots=True)
@@ -211,32 +189,10 @@ class ParentSourceJob:
     progress_total: int = 0
     progress_percent: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
-    # Internal aggregate buckets; these are excluded from to_dict().
-    _child_count: int = field(default=0, repr=False)
-    _active_tasks: int = field(default=0, repr=False)
-    _pending_tasks: int = field(default=0, repr=False)
 
-    def to_dict(self, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Serialize public fields without copying internal counters or task records."""
-        return {
-            "job_id": self.job_id,
-            "user_id": self.user_id,
-            "username": self.username,
-            "source_type": self.source_type,
-            "name": self.name,
-            "destination_directory": self.destination_directory,
-            "task_ids": list(self.task_ids),
-            "status": self.status,
-            "created_at": self.created_at.isoformat(),
-            "started_at": self.started_at.isoformat() if self.started_at is not None else None,
-            "completed_at": self.completed_at.isoformat() if self.completed_at is not None else None,
-            "total_tasks": self.total_tasks,
-            "completed_tasks": self.completed_tasks,
-            "failed_tasks": self.failed_tasks,
-            "cancelled_tasks": self.cancelled_tasks,
-            "skipped_tasks": self.skipped_tasks,
-            "progress_bytes": self.progress_bytes,
-            "progress_total": self.progress_total,
-            "progress_percent": self.progress_percent,
-            "metadata": deepcopy(self.metadata) if metadata is None else metadata,
-        }
+    def to_dict(self) -> dict[str, Any]:
+        value = asdict(self)
+        for key in ("created_at", "started_at", "completed_at"):
+            if value[key] is not None:
+                value[key] = value[key].isoformat()
+        return value

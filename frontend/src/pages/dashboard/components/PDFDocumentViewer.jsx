@@ -575,7 +575,6 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     useEffect(() => {
         const container = containerRef.current;
         if (!container) return undefined;
-        const cleanupLayer = pageLayerRef.current;
         const geometry = touches => ({
             distance: Math.max(1, Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)),
             x: (touches[0].clientX + touches[1].clientX) / 2,
@@ -680,7 +679,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             zoomFrameRef.current = null;
             pinchRef.current = null;
             anchorRef.current = null;
-            const layer = cleanupLayer;
+            const layer = pageLayerRef.current;
             if (layer) {
                 layer.style.transform = "";
                 layer.style.transformOrigin = "";

@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 
-const ACTIVE_POLL_INTERVAL_MS = 1000;
-const IDLE_POLL_INTERVAL_MS = 10000;
+const ACTIVE_POLL_INTERVAL_MS = 500;
+const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 
 function shallowRecordEqual(left, right) {
@@ -109,18 +109,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             }
         };
 
-        // Keep active status polling to one request per second, even when
-        // focus/online/optimistic events request an immediate refresh. The poller
-        // remains single-flight and explicit state-change events can refresh sooner.
+        // Keep active polling at no more than two requests per second, even when
+        // focus/online/optimistic events request an immediate refresh.
         let nextPollAllowedAt = 0;
         let pollFailures = 0;
         const deferFailedPoll = (error) => {
             pollFailures += 1;
             setConnectionUnavailable(true);
-            const baseDelay = Math.min(MAX_FAILURE_POLL_INTERVAL_MS, 1000 * 2 ** Math.min(pollFailures, 5));
-            // Small bounded jitter prevents browser sessions reconnecting to a
-            // recovering Quick Tunnel at exactly the same instant.
-            const delay = Math.round(baseDelay * (0.9 + Math.random() * 0.2));
+            const delay = Math.min(MAX_FAILURE_POLL_INTERVAL_MS, 1000 * 2 ** Math.min(pollFailures, 5));
             nextPollAllowedAt = Math.max(nextPollAllowedAt, Date.now() + delay);
             // Preserve the last server snapshot; a connection failure does not
             // establish that a transfer stopped or was cancelled.
@@ -181,12 +177,11 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             const token = getToken();
             if (!token) return null;
 
-            // Quick Tunnel connection setup can be slow on constrained hosts.
-            // A 10-second cutoff turns otherwise recoverable status requests into
-            // cancelled requests. Keep a finite ceiling to release the single-flight
-            // guard when the transport is genuinely stuck; this never aborts uploads.
+            // A stalled tunnel/proxy response must not leave the single-flight
+            // polling guard locked forever. This is only the status request, not
+            // the underlying upload, so aborting it never cancels the transfer.
             const controller = new AbortController();
-            const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+            const timeoutId = window.setTimeout(() => controller.abort(), 10000);
             try {
                 return await fetch(url, {
                     ...options,
@@ -366,8 +361,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 // one with its row action or clears terminal history from the tray.
                 const visibleBatches = batches;
 
-                // Active batches remain near-real-time at one snapshot per second;
-                // while idle, the longer interval discovers work started elsewhere.
+                // Active batches stay near-real-time; while idle, the longer interval
+                // still discovers work started by another device without constant empty polls.
                 const activeBatches = visibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
                 hasActiveUploads.current = activeBatches.length > 0;
                 const bridge = window.AndroidTransfers;

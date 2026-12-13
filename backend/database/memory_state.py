@@ -21,42 +21,29 @@ class StateLockNotOwnedError(StateLockError):
 
 
 class _StateLock:
-    """Async context manager for one referenced process-local keyed lock."""
+    """Async context manager for one process-local keyed lock."""
 
-    def __init__(
-        self,
-        owner: "ProcessMemory",
-        key: str,
-        lock: asyncio.Lock,
-        blocking_timeout: float | None = None,
-    ) -> None:
-        self._owner = owner
-        self._key = key
+    def __init__(self, lock: asyncio.Lock, blocking_timeout: float | None = None) -> None:
         self._lock = lock
         self._blocking_timeout = blocking_timeout
         self._acquired = False
-        self._released_handle = False
 
     async def acquire(self, blocking: bool = True, blocking_timeout: float | None = None, **kwargs: object) -> bool:
         del kwargs
-        if self._released_handle:
-            raise StateLockError("Lock handle is already released")
         timeout = self._blocking_timeout if blocking_timeout is None else blocking_timeout
-        try:
-            if not blocking:
-                if self._lock.locked():
-                    return False
-                await self._lock.acquire()
-            elif timeout is None:
-                await self._lock.acquire()
-            else:
+        if not blocking:
+            if self._lock.locked():
+                return False
+            await self._lock.acquire()
+            self._acquired = True
+            return True
+        if timeout is None:
+            await self._lock.acquire()
+        else:
+            try:
                 await asyncio.wait_for(self._lock.acquire(), timeout=max(0.0, float(timeout)))
-        except asyncio.TimeoutError:
-            await self._drop_handle()
-            return False
-        except BaseException:
-            await self._drop_handle()
-            raise
+            except asyncio.TimeoutError:
+                return False
         self._acquired = True
         return True
 
@@ -65,13 +52,6 @@ class _StateLock:
             raise StateLockNotOwnedError("Cannot release an unowned lock")
         self._acquired = False
         self._lock.release()
-        await self._drop_handle()
-
-    async def _drop_handle(self) -> None:
-        if self._released_handle:
-            return
-        self._released_handle = True
-        await self._owner._release_lock_handle(self._key, self._lock)
 
     async def __aenter__(self) -> "_StateLock":
         if not await self.acquire():
@@ -80,12 +60,6 @@ class _StateLock:
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         await self.release()
-
-    def __del__(self) -> None:
-        if self._released_handle:
-            return
-        self._released_handle = True
-        self._owner._release_lock_handle_nowait(self._key, self._lock)
 
 
 class ProcessMemory:
@@ -96,7 +70,6 @@ class ProcessMemory:
         self._expires_at: dict[str, float] = {}
         self._guard = asyncio.Lock()
         self._locks: dict[str, asyncio.Lock] = {}
-        self._lock_handles: dict[str, int] = {}
         self._closed = False
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_interval = 30.0
@@ -132,23 +105,6 @@ class ProcessMemory:
             self._ensure_open()
             return True
 
-    async def _sweep_expired_locked(self, now: float, limit: int = 256) -> int:
-        """Remove at most a bounded number of expired records."""
-        if limit <= 0:
-            return 0
-        removed = 0
-        # Iterate over a bounded snapshot so deleting an expired entry cannot
-        # invalidate the dictionary iterator. Only the requested batch is
-        # copied, keeping cleanup work and temporary memory bounded.
-        candidates = list(self._expires_at.items())[:limit]
-        for key, expiry in candidates:
-            if expiry > now:
-                continue
-            self._values.pop(key, None)
-            self._expires_at.pop(key, None)
-            removed += 1
-        return removed
-
     async def _cleanup_loop(self) -> None:
         try:
             while True:
@@ -156,33 +112,34 @@ class ProcessMemory:
                 async with self._guard:
                     if self._closed:
                         return
-                    await self._sweep_expired_locked(time(), limit=256)
+                    now = time()
+                    expired = [key for key, expiry in self._expires_at.items() if expiry <= now]
+                    for key in expired:
+                        self._values.pop(key, None)
+                        self._expires_at.pop(key, None)
+                    unused = []
+                    for key, lock in self._locks.items():
+                        waiters = getattr(lock, "_waiters", None)
+                        if not lock.locked() and not waiters:
+                            unused.append(key)
+                    for key in unused:
+                        self._locks.pop(key, None)
         except asyncio.CancelledError:
             raise
 
-
-
-
     async def aclose(self) -> None:
-        """Stop expiry cleanup and release volatile state; safe to call repeatedly."""
-        task = self._cleanup_task
+        task, self._cleanup_task = self._cleanup_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
-            finally:
-                if self._cleanup_task is task:
-                    self._cleanup_task = None
         async with self._guard:
-            if self._closed:
-                return
             self._closed = True
             self._values.clear()
             self._expires_at.clear()
             self._locks.clear()
-            self._lock_handles.clear()
 
     async def get_value(self, key: str) -> str | None:
         async with self._guard:
@@ -358,38 +315,6 @@ class ProcessMemory:
             return removed
 
     def lock(self, key: str, timeout: float | None = None, blocking_timeout: float | None = None, **kwargs: object) -> _StateLock:
-        """Return a lock handle tracked until its holder/waiter releases it."""
         del timeout, kwargs
         name = str(key)
-        lock = self._locks.setdefault(name, asyncio.Lock())
-        self._lock_handles[name] = self._lock_handles.get(name, 0) + 1
-        return _StateLock(self, name, lock, blocking_timeout)
-
-    async def _release_lock_handle(self, key: str, lock: asyncio.Lock) -> None:
-        async with self._guard:
-            self._release_lock_handle_locked(key, lock)
-
-    def _release_lock_handle_locked(self, key: str, lock: asyncio.Lock) -> None:
-        if self._locks.get(key) is not lock:
-            return
-        references = self._lock_handles.get(key, 0) - 1
-        if references <= 0:
-            self._lock_handles.pop(key, None)
-            if not lock.locked():
-                self._locks.pop(key, None)
-        else:
-            self._lock_handles[key] = references
-
-    def _release_lock_handle_nowait(self, key: str, lock: asyncio.Lock) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        if loop.is_closed():
-            return
-
-        async def release() -> None:
-            await self._release_lock_handle(key, lock)
-
-        loop.create_task(release(), name="storelimitless-release-lock-handle")
-
+        return _StateLock(self._locks.setdefault(name, asyncio.Lock()), blocking_timeout)

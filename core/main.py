@@ -8,7 +8,7 @@ from ipaddress import IPv4Address
 from asyncio import CancelledError, Task, create_task, gather, run, shield, sleep, to_thread, wait_for
 from os import environ, execv, kill, replace
 from pathlib import Path
-from shutil import rmtree, which
+from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
@@ -23,7 +23,7 @@ from uvicorn import Config, Server
 from backend.database.connection import POOL
 from backend.server.app import app
 from backend.server.frontend import frontend_app
-from core.config import BACKUP_DIR, HOST, TRANSFER_PATH
+from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
@@ -108,49 +108,6 @@ def _read_startup_log(path: Path, line_count: int = 30) -> str:
         return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-line_count:])
     except OSError:
         return "No startup log was available."
-
-
-
-def _clear_transfer_folder() -> None:
-    """Remove stale transfer staging before any server service starts.
-
-    Preserve the Android backup directory when it is nested inside TRANSFER_PATH.
-    Symlinks are unlinked rather than followed. Startup fails if stale data cannot
-    be removed, preventing new transfers from sharing an unverified staging area.
-    """
-    TRANSFER_PATH.mkdir(parents=True, exist_ok=True)
-    transfer_root = TRANSFER_PATH.resolve()
-    backup_path = BACKUP_DIR.resolve() if BACKUP_DIR.is_relative_to(TRANSFER_PATH) else None
-    removed = 0
-
-    for path in TRANSFER_PATH.iterdir():
-        if backup_path is not None and path.resolve() == backup_path:
-            continue
-        try:
-            if path.is_symlink() or not path.is_dir():
-                path.unlink()
-            else:
-                rmtree(path)
-            removed += 1
-        except OSError as error:
-            raise RuntimeError(
-                f"Could not clear stale transfer data before startup: {path.name}: {error}"
-            ) from error
-
-    remaining = [
-        path.name for path in TRANSFER_PATH.iterdir()
-        if backup_path is None or path.resolve() != backup_path
-    ]
-    if remaining:
-        raise RuntimeError(
-            "Transfer folder cleanup was incomplete; refusing to start with stale staging data: "
-            + ", ".join(remaining[:10])
-        )
-
-    write_log(
-        "INFO", Database, "LIFECYCLE", "server",
-        f"Startup transfer-folder check completed; removed {removed} stale entr(y/ies).",
-    )
 
 
 def _schedule_transfer_cleanup() -> None:
@@ -244,25 +201,23 @@ async def main() -> None:
         elif environ.get("TERM", "") not in {"", "dumb"}:
             print("\x1b[2J\x1b[H", end="", flush=True)
     write_log("INFO", Database, "LIFECYCLE", "server", f"Starting StoreLimitless services host={HOST}")
-    # Start with a clean staging area before initializing caches, sessions, or servers.
-    _clear_transfer_folder()
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
-    # This handle is also inspected during unconditional shutdown cleanup.
-    frontend_process: Popen[bytes] | None = None
 
-    if not frozen and HOST == "LOCAL":
+    if not frozen and HOST != "CLOUD":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
+
+        frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"
     frontend_server: Server | None = None
     frontend_task: Task[None] | None = None
     server: Server | None = None
     server_task: Task[None] | None = None
+    registration_task: Task[None] | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
-    discord_session_started: bool = False
     discord_started: bool = False
     restart_requested: bool = False
 
@@ -281,15 +236,12 @@ async def main() -> None:
         # The CDN session belongs to this API event loop, not Discord's bot thread.
         # Keep it alive for all streamed downloads and close it after the API stops.
         await Discord.initialize_download_session()
-        discord_session_started = True
         discord_thread = Thread(target=Discord.main, daemon=True, name="storelimitless-discord")
-        ip = "127.0.0.1"
-        if HOST == "LOCAL":
-            configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
-            try:
-                ip = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
-            except ValueError as error:
-                raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
+        configured_local_ip = environ.get("STORELIMITLESS_LOCAL_IP", "").strip()
+        try:
+            ip: str = str(IPv4Address(configured_local_ip)) if configured_local_ip else get_local_ip()
+        except ValueError as error:
+            raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
             tunnel_stop = Event()
@@ -383,22 +335,10 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            # Do not let the application announce readiness while the CDN still
-            # points at an older Quick Tunnel. A successful POST must be followed
-            # by a read-after-write check against the public registry.
-            for attempt in range(1, 4):
-                if await to_thread(register_cloudflare_backend_tunnel, api_url):
-                    break
-                if attempt == 3:
-                    raise RuntimeError(
-                        "Cloudflare Quick Tunnel registration could not be verified after 3 attempts. "
-                        "Startup has been aborted to prevent serving through a stale tunnel registry."
-                    )
-                write_log(
-                    "WARNING", Database, "LIFECYCLE", "server",
-                    f"Cloudflare Quick Tunnel registration attempt {attempt}/3 failed; retrying in 5 seconds.",
-                )
-                await sleep(5)
+            async def publish_tunnel() -> None:
+                while not await to_thread(register_cloudflare_backend_tunnel, api_url):
+                    await sleep(5)
+            registration_task = create_task(publish_tunnel(), name="storelimitless-tunnel-registration")
 
         if HOST == "LOCAL":
             if frozen:
@@ -476,11 +416,11 @@ async def main() -> None:
 
                 await sleep(0.1)
 
-            write_log("INFO", Database, "LIFECYCLE", "server", "API, optional frontend, Cloudflare tunnel, and Discord startup completed")
+            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, and Discord startup completed")
             endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
-            elif HOST == "CLOUD":
+            if HOST == "CLOUD":
                 endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
 
             endpoints.append(("Website", website_url))
@@ -536,6 +476,10 @@ async def main() -> None:
 
         if frontend_server is not None:
             frontend_server.should_exit = True
+
+        if registration_task is not None:
+            registration_task.cancel()
+            await gather(registration_task, return_exceptions=True)
 
         background_tasks: list[Task[None]] = [task for task in (server_task, frontend_task) if task is not None]
 

@@ -48,7 +48,6 @@ async def probe_size(func, *args):
 
 @dataclass
 class Member:
-    key: tuple[str, int]
     item: dict
     task: Task | None = None
     cancel_status: str | None = None
@@ -56,7 +55,6 @@ class Member:
 
 
 _members: dict[tuple[str, int], Member] = {}
-_members_by_task: dict[Task, Member] = {}
 _TERMINAL = {"completed", "error", "failed", "cancelled", "skipped"}
 
 
@@ -72,7 +70,7 @@ def start_group_member(group_id: str, item: dict, run) -> Task:
     key = (group_id, int(item["file_index"]))
     if key in _members:
         raise RuntimeError("Duplicate group member")
-    member = Member(key=key, item=item)
+    member = Member(item)
     _members[key] = member
 
     async def worker():
@@ -90,13 +88,11 @@ def start_group_member(group_id: str, item: dict, run) -> Task:
 
     task = create_task(worker(), name=f"import-{group_id}-{key[1]}")
     member.task = task
-    _members_by_task[task] = member
 
     def finished(done):
         if done.cancelled():
             _finish_cancel(member)
         _members.pop(key, None)
-        _members_by_task.pop(done, None)
     task.add_done_callback(finished)
     return task
 
@@ -169,7 +165,7 @@ async def drain_group_members(tasks: list[Task]) -> None:
     for task in tasks:
         if task.done() or getattr(task, "cancelling", lambda: 0)():
             continue
-        member = _members_by_task.get(task)
+        member = next((entry for entry in _members.values() if entry.task is task), None)
         if member is not None and member.item.get("_finalizing"):
             # A database save already in progress is not cancellable. Keep the
             # manager lease until it commits and the worker performs staging cleanup.
@@ -177,11 +173,6 @@ async def drain_group_members(tasks: list[Task]) -> None:
         task.cancel()
     for task in tasks:
         await drain_task(task)
-        # The done callback normally performs this removal on the next loop
-        # turn. Make drain's ownership boundary explicit and idempotent.
-        member = _members_by_task.pop(task, None)
-        if member is not None:
-            _members.pop(member.key, None)
 
 
 def ensure_group_parent(group_id: str, *, username: str, source_type: str,
@@ -223,21 +214,12 @@ async def register_group_file_task(
     return task
 
 
-def sync_group_file_task(item: dict, *, refresh_parent: bool = True,
-                         force: bool = False) -> bool:
-    """Project a per-file progress row into canonical task/parent state.
-
-    Callers batching siblings can suppress immediate parent aggregation and
-    refresh once after the complete child set has been synchronized.
-    """
-    if not refresh_parent and not upload_manager.parent_refresh_batch_active():
-        raise RuntimeError(
-            "refresh_parent=False requires an active batch_parent_refreshes() scope"
-        )
+def sync_group_file_task(item: dict) -> None:
+    """Project the existing per-file progress row into canonical task/parent state."""
     task_id = str(item.get("_task_id") or "")
     task = upload_manager.get_file_task(task_id) if task_id else None
     if task is None:
-        return False
+        return
     resolved_name = str(item.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     if resolved_name:
         task.original_filename = resolved_name[:500]
@@ -259,6 +241,13 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True,
         "cancelled": FileTaskStatus.CANCELLED,
         "skipped": FileTaskStatus.SKIPPED,
     }.get(item_status)
+    if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
+        task.transition(
+            target,
+            error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
+            error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
+            message=str(item.get("message") or ""),
+        )
     transferred = max(
         0,
         int(item.get("progress_transfer") if item.get("progress_transfer") is not None else max(
@@ -270,34 +259,9 @@ def sync_group_file_task(item: dict, *, refresh_parent: bool = True,
         0, int(item.get("download_total") or 0),
         int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
     )
-    signature = (resolved_name[:500], target, transferred, total, str(item.get("message") or "")[:300])
-    if not force and item.get("_manager_sync_signature") == signature and (
-        task.original_filename == signature[0]
-        and task.status == (target or task.status)
-        and task.progress_bytes == transferred
-        and task.progress_total == total
-        and task.message == signature[4]
-    ):
-        return False
-    # Lifecycle changes are structural. Apply a legal transition only when the
-    # effective state changes; repeated snapshots are progress-only.
-    if target is not None and target != task.status and target in TASK_TRANSITIONS[task.status]:
-        upload_manager.transition_task(
-            task_id,
-            target,
-            error=str(item.get("message") or "") if target == FileTaskStatus.FAILED else "",
-            error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
-            message=str(item.get("message") or ""),
-        )
-    # Transfer counters/message are progress-only. The manager applies their
-    # deltas without enumerating siblings; lifecycle transitions above remain
-    # immediate even inside a deferred parent-refresh batch.
     upload_manager.update_task_progress(
         task_id, transferred, total, str(item.get("message") or ""),
-        refresh_parent=refresh_parent,
     )
-    item["_manager_sync_signature"] = signature
-    return True
 
 
 @asynccontextmanager
@@ -340,24 +304,24 @@ async def group_file_slot(
     try:
         async with upload_manager.admit_file_task(task_id) as managed_task:
             item.update(status="connecting", message="Preparing to download")
-            upload_manager.transition_task(task_id, FileTaskStatus.DOWNLOADING, message="Preparing source download")
+            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Preparing source download")
             yield managed_task
             sync_group_file_task(item)
             if managed_task.status not in TERMINAL_TASK_STATUSES:
                 current = str(item.get("status") or "")
                 if current in {"completed"}:
-                    upload_manager.transition_task(task_id, FileTaskStatus.COMPLETED, message="Completed")
+                    managed_task.transition(FileTaskStatus.COMPLETED, message="Completed")
                 elif current in {"skipped"}:
-                    upload_manager.transition_task(task_id, FileTaskStatus.SKIPPED, message=str(item.get("message") or "Skipped"))
+                    managed_task.transition(FileTaskStatus.SKIPPED, message=str(item.get("message") or "Skipped"))
                 elif current in {"cancelled"}:
-                    upload_manager.transition_task(task_id, FileTaskStatus.CANCELLED, message=str(item.get("message") or "Cancelled"))
+                    managed_task.transition(FileTaskStatus.CANCELLED, message=str(item.get("message") or "Cancelled"))
                 elif current in {"error", "failed"}:
-                    upload_manager.transition_task(task_id, 
+                    managed_task.transition(
                         FileTaskStatus.FAILED, error=str(item.get("message") or "Import failed"),
                         error_type="GroupedImportFailed", message=str(item.get("message") or "Import failed"),
                     )
                 else:
-                    upload_manager.transition_task(task_id, 
+                    managed_task.transition(
                         FileTaskStatus.FAILED, error="Grouped worker exited without a terminal state",
                         error_type="IncompleteTask", message="Import failed",
                     )
