@@ -414,7 +414,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await uploader.close()
 
-    async def test_disk_backed_torrent_uploader_uses_eight_in_flight_parts(self):
+    async def test_disk_backed_torrent_uploader_uses_four_in_flight_parts(self):
         session = _Session()
         payload = bytes(range(32))
         handle = _Handle(session, payload, 1, ready=set(range(32)))
@@ -426,17 +426,17 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
             uploader = ProgressiveTorrentUploader(
                 handle=handle, session=session, layout=layout, storage=storage,
                 filename="memory-bound.mkv", progress=SimpleNamespace(),
-                producer=object(), staged_path=staged, max_in_flight_parts=8,
+                producer=object(), staged_path=staged, max_in_flight_parts=4,
             )
             try:
-                self.assertEqual(await uploader.submit_ready_parts(), 8)
+                self.assertEqual(await uploader.submit_ready_parts(), 4)
                 deadline = asyncio.get_running_loop().time() + 1
-                while storage.active < 8 and asyncio.get_running_loop().time() < deadline:
+                while storage.active < 4 and asyncio.get_running_loop().time() < deadline:
                     await asyncio.sleep(0.001)
-                self.assertEqual(len(uploader._tasks), 8)
-                self.assertEqual(storage.active, 8)
-                self.assertEqual(storage.peak, 8)
-                self.assertEqual(set(storage.payloads), set(range(8)))
+                self.assertEqual(len(uploader._tasks), 4)
+                self.assertEqual(storage.active, 4)
+                self.assertEqual(storage.peak, 4)
+                self.assertEqual(set(storage.payloads), set(range(4)))
                 self.assertEqual(await uploader.submit_ready_parts(), 0)
                 storage.release.set()
                 self.assertTrue(await _drain(uploader))
