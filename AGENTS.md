@@ -2,7 +2,7 @@
 
 > **Purpose:** Give every coding agent a reliable starting point for understanding, changing, testing, and documenting StoreLimitless.
 >
-> **Last reviewed:** 2026-12-10 against the repository's `main` branch.
+> **Last reviewed:** 2026-12-13 against the repository's `main` branch.
 >
 > These instructions apply to the whole repository. Read this file before making changes. Then inspect the current source code and the relevant parts of `README.md`; this file is a map and a set of rules, not a substitute for investigating the implementation.
 
@@ -379,7 +379,7 @@ Required maintenance procedure:
 - Keep source-specific execution fields in the extensible task `metadata` mapping. Do not add one-off source columns to the common model unless multiple sources genuinely share the field.
 - Use the documented lifecycle transition table. Terminal states are immutable; invalid transitions must fail explicitly. A cancelled active task's reservation remains held and visible until its writer and cleanup leave the admission context.
 - Use `upload_manager.snapshot()` for the canonical in-memory queue snapshot. Queue positions are dynamic ranks, not ETAs. Preserve account ownership filtering and do not expose one user's tasks in another user's snapshot.
-- `GET /auth/upload-batches` preserves the legacy `batches` shape and adds an account-scoped `queue_snapshot` containing canonical tasks and parent jobs. The frontend maps that snapshot into the existing tray model; keep ownership filtering and avoid duplicate parent/child entries.
+- `GET /auth/upload-batches/full` returns the complete account-scoped upload tray and canonical `queue_snapshot` for initial load/recovery. `GET /auth/upload-batches?since=REVISION` returns revisioned deltas only. Keep bounded delta history account-scoped; revision gaps force a full snapshot. The frontend stores its own tray snapshot, applies only upserts/deletions/changed queue fields, and falls back to the full endpoint after a base-revision mismatch. Preserve ownership filtering and avoid duplicate parent/child entries.
 - PostgreSQL remains authoritative for durable file metadata and ordered Discord references. The in-memory task model is orchestration state only.
 
 
