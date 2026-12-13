@@ -489,7 +489,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!cancelled) {
                     if (String(error?.message || "").includes("revision mismatch")) {
                         traySnapshot = null;
-                        deferFailedPoll("Upload tray revision mismatch; fetching a full snapshot");
+                        scheduleNextPoll(true);
                     } else {
                         deferFailedPoll(error);
                     }
