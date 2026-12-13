@@ -474,7 +474,13 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
         if lock is None:
             lock = __import__("asyncio").Lock()
             UPLOAD_TRAY_DELTA_LOCKS[username] = lock
-    async with lock:
+        async with lock:
+            return await _build_upload_tray_delta_locked(username, batches, queue_snapshot, since_revision)
+
+
+async def _build_upload_tray_delta_locked(username: str, batches: list[dict[str, object]],
+                                          queue_snapshot: dict[str, object],
+                                          since_revision: int | None) -> dict[str, object]:
         current = {"batches": batches, "queue_snapshot": queue_snapshot}
         fingerprint = _upload_tray_fingerprint(current)
         previous = UPLOAD_TRAY_DELTA_STATE.get(username)

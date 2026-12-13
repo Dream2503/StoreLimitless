@@ -272,7 +272,12 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 if (!response.ok) {
-                    deferFailedPoll(`HTTP ${response.status}`);
+                    if (response.status === 404 && traySnapshot) {
+                        traySnapshot = null;
+                        deferFailedPoll("Upload tray endpoint changed; fetching a full snapshot");
+                    } else {
+                        deferFailedPoll(`HTTP ${response.status}`);
+                    }
                     return;
                 }
                 const payload = await response.json();
@@ -484,7 +489,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!cancelled) {
                     if (String(error?.message || "").includes("revision mismatch")) {
                         traySnapshot = null;
-                        scheduleNextPoll(true);
+                        deferFailedPoll("Upload tray revision mismatch; fetching a full snapshot");
                     } else {
                         deferFailedPoll(error);
                     }
