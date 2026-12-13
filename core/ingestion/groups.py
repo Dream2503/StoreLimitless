@@ -345,17 +345,26 @@ def sync_group_file_task(item: dict) -> None:
             error_type="GroupedImportFailed" if target == FileTaskStatus.FAILED else "",
             message=str(item.get("message") or ""),
         )
-    transferred = max(
-        0,
-        int(item.get("progress_transfer") if item.get("progress_transfer") is not None else max(
-            int(item.get("download_transfer") or 0),
-            int(item.get("upload_transfer") or item.get("transfer") or 0),
-        )),
+    download_total = max(0, int(item.get("download_total") or 0))
+    upload_total = max(
+        0, int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
     )
-    total = max(
-        0, int(item.get("download_total") or 0),
-        int(item.get("upload_total") or item.get("total") or item.get("size") or 0),
-    )
+    download_bytes = max(0, int(item.get("download_transfer") or 0))
+    upload_bytes = max(0, int(item.get("upload_transfer") or item.get("transfer") or 0))
+    if item.get("progress_transfer") is not None:
+        # Sources with a custom composite metric (for example torrent's
+        # download/upload midpoint) remain authoritative.
+        transferred = max(0, int(item["progress_transfer"]))
+    elif download_total > 0 and upload_total > 0:
+        # A download-backed import has two distinct phases. Averaging their
+        # completion avoids reporting 100% when only downloading or uploading
+        # has finished, while the tray still displays each phase separately.
+        download_percent_bytes = min(download_bytes, download_total)
+        upload_percent_bytes = min(upload_bytes, upload_total)
+        transferred = (download_percent_bytes + upload_percent_bytes) // 2
+    else:
+        transferred = max(download_bytes, upload_bytes)
+    total = max(download_total, upload_total)
     upload_manager.update_task_progress(
         task_id, transferred, total, str(item.get("message") or ""),
     )
