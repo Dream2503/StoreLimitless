@@ -60,7 +60,12 @@ async def resolve_mediafire_download(link: str) -> MediaFireDownload:
     browser = None
     playwright = await async_playwright().start()
     try:
-        args = ["--disable-dev-shm-usage", "--disable-background-networking"]
+        args = [
+            "--disable-dev-shm-usage",
+            "--disable-background-networking",
+            "--disable-quic",
+            "--disable-features=UseDnsHttpsSvc,EnableHttp3",
+        ]
         if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
             args.append("--no-sandbox")
         browser = await playwright.chromium.launch(
