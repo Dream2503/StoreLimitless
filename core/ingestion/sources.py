@@ -886,7 +886,7 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
         index, file_id, relative_parts, target_directory, item = entry
         try:
             relative_path = "/".join((root_name, *relative_parts))
-            item.update(status="connecting", message="Checking required disk space")
+            item.update(status="connecting", message="Preparing download")
             size = await probe_size(_drive_size, "https://drive.google.com/open?id=" + file_id)
             if size is not None:
                 item.update(size=size, total=size, download_total=size, upload_total=size)
@@ -1083,7 +1083,7 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
             elif uploading:
                 stage = "Uploading files"
             elif waiting:
-                stage = "Waiting for disk space"
+                stage = "Waiting for transfer slot"
             else:
                 stage = "Processing folder queue"
             refresh_snapshot(stage)

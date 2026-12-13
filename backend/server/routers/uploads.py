@@ -199,7 +199,7 @@ async def upload_file(
         pending_upload_key(job_id),
         {"file": file.model_dump(mode="json"), "file_path": str(file_path), "username": user.username},
     )
-    await MemoryManager.set(job_id, Progress(file_name, "Waiting for disk space", 0))
+    await MemoryManager.set(job_id, Progress(file_name, "Queued · waiting for transfer slot", 0))
     await register_upload_job(
         job_id,
         username=user.username,

@@ -220,7 +220,7 @@ async def download_youtube_playlist(
         write_log("INFO", Discord, "YOUTUBE PLAYLIST", file.username,
                   f"Starting video {video_id}, playlist index={item['file_index']}")
         try:
-            item.update(status="connecting", message="Checking required disk space")
+            item.update(status="connecting", message="Preparing download")
             size = await probe_size(_youtube_size, url, file.username, None)
             task_root = task_roots[int(item["file_index"])]
             async with group_file_slot(

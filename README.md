@@ -431,11 +431,11 @@ The lifecycle transition contract is explicit:
 | Current state | Allowed next states |
 |---|---|
 | `pending` | `pending`, `admitted`, `failed`, `cancelled`, `skipped` |
-| `waiting_for_disk_capacity` | `admitted`, `failed`, `cancelled`, `skipped` |
-| `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
-| `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
-| `processing` | `downloading`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
-| `uploading` | `processing`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
+| `pending` | `admitted`, `failed`, `cancelled`, `skipped` |
+| `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled`, `pending` |
+| `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled`, `pending` |
+| `processing` | `downloading`, `uploading`, `completed`, `failed`, `cancelled`, `pending` |
+| `uploading` | `processing`, `completed`, `failed`, `cancelled`, `pending` |
 | `completed`, `failed`, `cancelled`, `skipped` | No further transitions (terminal) |
 
 Sources may move between the downloading, processing, and uploading stages as appropriate. Terminal tasks cannot be restarted
@@ -480,7 +480,7 @@ For a direct HTTP URL, the backend first checks whether a trailing-slash URL is 
 listing. A direct file URL receives a deferred `FileTask` before the source-size probe; after probing,
 its individual ticket is enqueued with the estimated peak staging requirement. Unknown sizes use the
 manager's guarded shared-unknown reservation. If the response reveals a larger size before payload
-writing, the same task is returned to `waiting_for_disk_capacity` and requeued with the corrected
+writing, the same task is returned to `pending` and requeued with the corrected
 reservation, retaining the existing bounded retry behavior. Directory listings are handed to the
 grouped HTTP directory pipeline, which registers each selected file as its own manager task rather
 than reserving the directory as a whole; see the grouped-source section below.

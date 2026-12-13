@@ -270,7 +270,7 @@ async def download_http_directory(
         )
 
         try:
-            item.update(status="connecting", message="Checking required disk space")
+            item.update(status="connecting", message="Preparing download")
             # Listing badges are estimates, sometimes rounded or stale. Only
             # source metadata can establish a bounded disk reservation.
             probed_size = await probe_size(_http_size, entry.url, entry.referer)
