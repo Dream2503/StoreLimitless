@@ -398,3 +398,6 @@ Required maintenance procedure:
 
 - **2026-12-13:** Production progressive torrent uploads may keep up to four ready Discord part uploads in flight per active torrent child. Every send still passes through the shared process-wide fair Discord upload scheduler, whose global cap is `Discord.MAX_PARALLEL_UPLOADS` (8); no torrent-specific network pool is created. Staged part payloads are created only after a shared scheduler slot is granted, and every upload task is drained before native staging cleanup.
 
+
+- **2026-12-14:** Public MediaFire single-file share URLs are resolved only after the task owns the global transfer slot. The resolver accepts HTTPS MediaFire file pages, validates every destination with the public-only HTTP transport, rejects CAPTCHA/login/private responses, and probes the temporary CDN target for filename and size. Never persist or log the temporary URL; send it directly into the existing resumable HTTP streaming and Discord upload path.
+
