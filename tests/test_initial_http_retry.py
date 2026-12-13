@@ -74,11 +74,11 @@ class InitialHTTPConnectionRetryTests(unittest.TestCase):
                      patch("core.transfer.file_upload", return_value=FakeStream()), \
                      patch("core.ingestion.download.run_staging_thread"), \
                      patch("core.ingestion.download.rmtree"):
-                async for _ in download_unprocessed_link(
-                    file, "https://download.example/file.bin",
-                    queue_slot_held=True, staging_directory=Path(directory),
-                ):
-                    pass
+                    async for _ in download_unprocessed_link(
+                        file, "https://download.example/file.bin",
+                        queue_slot_held=True, staging_directory=Path(directory),
+                    ):
+                        pass
             self.assertEqual(len(calls), 3)
 
         asyncio.run(exercise())
