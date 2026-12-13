@@ -28,7 +28,7 @@ from core.storage import Database
 from core.transfer import file_upload, link_upload
 from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url
-from core.ingestion.groups import request_group_cancel
+from core.ingestion.groups import request_group_cancel, global_transfer_slot
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
@@ -289,7 +289,7 @@ async def upload_file(
     async def run_browser_job():
         producer = None
         try:
-            async with upload_manager.admit_file_task(job_id) as managed_task:
+            async with global_transfer_slot(job_id), upload_manager.admit_file_task(job_id) as managed_task:
                 latest = await get_upload_job_metadata(job_id)
                 if not latest or latest.get("cancelled") or latest.get("failed"):
                     if latest and latest.get("cancelled"):
