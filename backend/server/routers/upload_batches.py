@@ -38,6 +38,7 @@ from core.ingestion.queue import upload_manager
 from core.ingestion.groups import global_transfer_scheduler
 from core.ingestion.task_models import TERMINAL_TASK_STATUSES
 from backend.server.services.upload_state import (
+    build_upload_tray_delta,
     cancel_upload_task,
     cancel_upload_job_state,
     browser_ingress,
