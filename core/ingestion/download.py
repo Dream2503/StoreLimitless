@@ -300,7 +300,7 @@ async def download_unprocessed_link(
                 # cannot yet be sampled by upload_growing_file().
                 if response is None:
                     # A CDN may reset the TCP/TLS connection while Requests follows
-                    # MediaFire's redirect chain. This happens before a Response
+                    # a redirect chain. This happens before a Response
                     # exists, so stream_response() cannot perform its Range retry.
                     # Retry the complete redirect chain; the public HTTP adapter
                     # revalidates DNS and destination safety on every new connection.
