@@ -35,6 +35,7 @@ from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upl
                                   is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from core.ingestion.queue import upload_manager
+from core.ingestion.groups import global_transfer_scheduler
 from core.ingestion.task_models import TERMINAL_TASK_STATUSES
 from backend.server.services.upload_state import (
     cancel_upload_task,
@@ -326,6 +327,7 @@ async def get_upload_batches(user: User = Depends(get_current_user)) -> JSONResp
     # and publish the account-scoped manager snapshot alongside it.
     batches = await list_user_upload_batches(user.username)
     queue_snapshot = await upload_manager.snapshot(username=user.username)
+    queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
     return JSONResponse({"batches": batches, "queue_snapshot": queue_snapshot})
 
 
