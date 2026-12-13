@@ -257,7 +257,7 @@ def stream_response(
 
                 return
 
-            except (RequestException, IncompleteDownloadResponseError) as error:
+            except (RequestException, IncompleteDownloadResponseError, ConnectionResetError, TimeoutError, BrokenPipeError) as error:
                 if current_response is not None:
                     current_response.close()
                     current_response = None
