@@ -414,29 +414,34 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await uploader.close()
 
-    async def test_disk_backed_torrent_uploader_keeps_only_one_part_payload_in_flight(self):
+    async def test_disk_backed_torrent_uploader_uses_eight_in_flight_parts(self):
         session = _Session()
-        handle = _Handle(session, b"abcdefghijkl", 4, ready={0, 1, 2})
-        layout = TorrentPieceLayout(0, 12, 4, 4)
+        payload = bytes(range(32))
+        handle = _Handle(session, payload, 1, ready=set(range(32)))
+        layout = TorrentPieceLayout(0, len(payload), 1, 1)
         storage = _Storage(block=True)
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory) / "selected.bin"
-            staged.write_bytes(b"abcdefghijkl")
+            staged.write_bytes(payload)
             uploader = ProgressiveTorrentUploader(
                 handle=handle, session=session, layout=layout, storage=storage,
                 filename="memory-bound.mkv", progress=SimpleNamespace(),
-                producer=object(), staged_path=staged, max_in_flight_parts=1,
+                producer=object(), staged_path=staged, max_in_flight_parts=8,
             )
             try:
-                self.assertEqual(await uploader.submit_ready_parts(), 1)
-                await asyncio.wait_for(storage.started.wait(), 1)
-                self.assertEqual(len(uploader._tasks), 1)
-                self.assertEqual(storage.active, 1)
-                self.assertEqual(storage.payloads[0], b"abcd")
+                self.assertEqual(await uploader.submit_ready_parts(), 8)
+                deadline = asyncio.get_running_loop().time() + 1
+                while storage.active < 8 and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.001)
+                self.assertEqual(len(uploader._tasks), 8)
+                self.assertEqual(storage.active, 8)
+                self.assertEqual(storage.peak, 8)
+                self.assertEqual(set(storage.payloads), set(range(8)))
                 self.assertEqual(await uploader.submit_ready_parts(), 0)
                 storage.release.set()
                 self.assertTrue(await _drain(uploader))
-                self.assertEqual(uploader.uploaded_bytes, 12)
+                self.assertEqual(uploader.uploaded_bytes, len(payload))
+                self.assertEqual(len(uploader.ordered_references()), len(payload))
             finally:
                 await uploader.close()
 
