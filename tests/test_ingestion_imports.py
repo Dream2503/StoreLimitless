@@ -116,6 +116,100 @@ class IngestionImportRegressionTests(_IngestionEnvSetup, unittest.TestCase):
         self.assertTrue(callable(ensure_torrent_directory))
 
 
+class MediaFireResolutionTests(_IngestionEnvSetup, unittest.TestCase):
+    def test_mediafire_share_url_recognition_is_host_and_path_scoped(self):
+        from core.ingestion.download import _is_mediafire_share_url
+
+        self.assertTrue(_is_mediafire_share_url(
+            "https://www.mediafire.com/file/abcdefgh/example.zip/file"
+        ))
+        self.assertTrue(_is_mediafire_share_url(
+            "https://mediafire.com/view/abcdefgh"
+        ))
+        self.assertFalse(_is_mediafire_share_url(
+            "https://evil.example/file/abcdefgh/example.zip"
+        ))
+        self.assertFalse(_is_mediafire_share_url(
+            "https://www.mediafire.com/folder/abcdefgh"
+        ))
+
+    def test_mediafire_download_button_url_is_extracted_and_validated(self):
+        from core.ingestion import download as module
+
+        class Page:
+            status_code = 200
+            url = "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+            text = ('<a id="downloadButton" href="https://download1234.mediafire.com/'
+                    'token/abcdefgh/sample.zip">Download</a>')
+            def raise_for_status(self):
+                return None
+            def close(self):
+                self.closed = True
+
+        class Response:
+            status_code = 200
+            url = "https://download1234.mediafire.com/token/abcdefgh/sample.zip"
+            ok = True
+            def close(self):
+                self.closed = True
+
+        page, response = Page(), Response()
+        with patch.object(module, "get", side_effect=[page, response]), patch(
+            "core.ingestion.public_http.validate_public_url"
+        ) as validate:
+            direct, result = module._resolve_mediafire_download_url(
+                "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+            )
+        self.assertIs(result, response)
+        self.assertEqual(direct, response.url)
+        validate.assert_called_once_with(response.url)
+        self.assertTrue(page.closed)
+
+    def test_mediafire_page_without_public_download_link_fails_explicitly(self):
+        from core.ingestion import download as module
+
+        class Page:
+            status_code = 200
+            url = "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+            text = "<html><body>Access denied / CAPTCHA</body></html>"
+            def raise_for_status(self):
+                return None
+            def close(self):
+                self.closed = True
+
+        with patch.object(module, "get", return_value=Page()):
+            with self.assertRaisesRegex(OSError, "did not provide a public direct-download URL"):
+                module._resolve_mediafire_download_url(
+                    "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+                )
+
+    def test_mediafire_download_redirect_must_stay_on_delivery_host(self):
+        from core.ingestion import download as module
+
+        class Page:
+            status_code = 200
+            url = "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+            text = ('<a href="https://download1234.mediafire.com/token/file.zip">Download</a>')
+            def raise_for_status(self):
+                return None
+            def close(self):
+                self.closed = True
+
+        class Response:
+            status_code = 200
+            url = "https://attacker.example/file.zip"
+            ok = True
+            def close(self):
+                self.closed = True
+
+        with patch.object(module, "get", side_effect=[Page(), Response()]):
+            with self.assertRaisesRegex(ValueError, "redirected outside"):
+                module._resolve_mediafire_download_url(
+                    "https://www.mediafire.com/file/abcdefgh/sample.zip/file"
+                )
+
+
+
 class BoundedListingReadTests(_IngestionEnvSetup, unittest.TestCase):
     def test_streaming_decoder_handles_multibyte_characters_across_chunks(self):
         from core.ingestion.http_directory_listing import _read_html
