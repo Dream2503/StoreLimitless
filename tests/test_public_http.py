@@ -57,7 +57,7 @@ class PublicHTTPTransportTests(unittest.TestCase):
     def test_redirect_to_private_address_is_blocked(self):
         class RedirectAdapter(_PublicAdapter):
             def send(self, request, **kwargs):
-                if request.url == "https://mediafire.example/file.zip":
+                if request.url == "https://source.example/file.zip":
                     response = Response()
                     response.status_code = 302
                     response.headers["Location"] = "http://127.0.0.1:9/private"
@@ -76,7 +76,7 @@ class PublicHTTPTransportTests(unittest.TestCase):
             session.mount("http://", adapter)
             session.mount("https://", adapter)
             with self.assertRaises(ConnectionError):
-                session.get("https://mediafire.example/file.zip", timeout=1)
+                session.get("https://source.example/file.zip", timeout=1)
             connect.assert_not_called()
 
 
