@@ -1,6 +1,3 @@
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
 """Upload initiation, chunk reception, and link-based upload endpoints."""
 
 from __future__ import annotations
@@ -32,7 +29,6 @@ from core.utils import get_file_mime_type, sanitize_sensitive_urls, write_log
 from core.ingestion.sources import preview_torrent_files, is_google_drive_folder_url, preview_google_drive_folder
 from core.ingestion.groups import cancel_group_file_tasks, global_transfer_slot
 from core.ingestion.http_directory import inspect_http_directory
-from core.ingestion.mediafire import is_mediafire_url
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
@@ -395,8 +391,7 @@ async def upload_link(
     )
     import_kind: str = (
         "torrent" if is_magnet else "youtube-playlist" if is_playlist
-        else "youtube" if is_youtube else "mediafire" if is_mediafire_url(link)
-        else "http-link"
+        else "youtube" if is_youtube else "http-link"
     )
     write_log(
         "INFO",
@@ -461,7 +456,7 @@ async def upload_link(
             if is_direct_http_file:
                 await upload_manager.register_file_task(
                     task_id=job_id, username=user.username,
-                    source_type="mediafire" if is_mediafire_url(link) else "http",
+                    source_type="http",
                     original_filename=file.name,
                     destination_directory=str(directory_obj.path),
                     source_metadata={"source_host": source_host, "batch_id": batch_id},
@@ -584,8 +579,7 @@ async def upload_link(
                             final_progress = None
                             managed_task.transition(
                                 FileTaskStatus.DOWNLOADING,
-                                message=("Opening MediaFire in browser" if is_mediafire_url(link)
-                                         else "Downloading direct HTTP source"),
+                                message="Downloading direct HTTP source",
                             )
                             await run_import(
                                 http_checked=http_checked,
