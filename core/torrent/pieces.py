@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Callable
 
-from core.transfers.progress import chunk_payload_slot
+from core.transfers.progress import (UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS, UPLOAD_PART_MAX_ATTEMPTS, chunk_payload_slot, upload_retry_delay)
 
 
 def torrent_peak_staging_requirement(file_size: int, piece_length: int) -> int:
@@ -438,15 +438,18 @@ class ProgressiveTorrentUploader:
     async def _upload_part(self, part: TorrentPart) -> str:
         part_number = part.index + 1
         filename = f"{self.filename}.part{part_number:03d}"
-        while True:
+        for attempt in range(1, UPLOAD_PART_MAX_ATTEMPTS + 1):
             schedule = getattr(self.storage, "upload_part", None)
             try:
                 if callable(schedule):
-                    reference = await schedule(
-                        lambda: self.reader.read_part(part),
-                        filename,
-                        self.progress,
-                        producer=self.producer,
+                    reference = await asyncio.wait_for(
+                        schedule(
+                            lambda: self.reader.read_part(part),
+                            filename,
+                            self.progress,
+                            producer=self.producer,
+                        ),
+                        timeout=UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS,
                     )
                 else:
                     # Compatibility adapters cannot defer payload reads until
@@ -460,7 +463,10 @@ class ProgressiveTorrentUploader:
                         # upload_part() above and keeps the single backing view.
                         if isinstance(payload, memoryview):
                             payload = payload.tobytes()
-                        reference = await self.storage.upload(payload, filename, self.progress)
+                        reference = await asyncio.wait_for(
+                            self.storage.upload(payload, filename, self.progress),
+                            timeout=UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS,
+                        )
             except Exception as error:
                 # A piece reader can be imported by more than one legacy module
                 # path in mixed test/runtime launchers. Match the dedicated
@@ -470,20 +476,24 @@ class ProgressiveTorrentUploader:
                     base.__name__ == "TorrentPieceReadError"
                     for base in type(error).__mro__
                 )
-                if not isinstance(error, OSError) and not retryable_piece_read:
+                if not isinstance(error, (OSError, TimeoutError)) and not retryable_piece_read:
                     raise
-                # Production upload_part propagates lazy-factory errors only
-                # after its worker drops the payload and releases the global
-                # scheduler slot and RAM reservation. Re-enter with the same
-                # original part index and do not retain this attempt's bytes.
-                await asyncio.sleep(self.retry_delay)
-                continue
-
-            if not isinstance(reference, str) or not reference:
-                raise RuntimeError(
-                    f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
-                )
-            return reference
+                if attempt >= UPLOAD_PART_MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        f"{self.storage.NAME} upload failed for torrent part {part_number} "
+                        f"after {UPLOAD_PART_MAX_ATTEMPTS} attempts "
+                        f"(last error: {type(error).__name__}: {error})"
+                    ) from error
+                # The failed worker released its payload and RAM reservation.
+                # Retry the same verified part index with fresh bytes.
+                await asyncio.sleep(max(self.retry_delay, upload_retry_delay(attempt)))
+            else:
+                if not isinstance(reference, str) or not reference:
+                    raise RuntimeError(
+                        f"{self.storage.NAME} must return a non-empty Discord reference for {filename}"
+                    )
+                return reference
+        raise RuntimeError(f"Upload retry policy exited unexpectedly for {filename}")
 
     async def collect_completed(self) -> int:
         """Collect finished part tasks without retaining failed task/payload state."""

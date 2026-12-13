@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from core.transfers import progress as progress_module
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
     TorrentPieceLayout,
@@ -479,6 +480,26 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await _drain(uploader))
         self.assertEqual(len(uploader.ordered_references()), 60)
         await uploader.close()
+
+
+    async def test_persistent_upload_failure_becomes_terminal_after_bounded_retries(self):
+        class AlwaysFailStorage(_Storage):
+            async def upload_part(self, payload_factory, filename, progress, *, producer=None):
+                part_number = int(filename.rsplit(".part", 1)[1])
+                index = part_number - 1
+                await payload_factory()
+                self.attempts[index] = self.attempts.get(index, 0) + 1
+                raise OSError("Discord is unavailable")
+
+        with patch.object(progress_module, "UPLOAD_PART_MAX_ATTEMPTS", 3), patch.object(
+            progress_module, "UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS", 0.02
+        ):
+            storage = AlwaysFailStorage()
+            uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
+            with self.assertRaisesRegex(RuntimeError, "after 3 attempts"):
+                await uploader._upload_part(uploader.layout.parts[0])
+            self.assertEqual(storage.attempts[0], 3)
+            await uploader.close()
 
     async def test_native_piece_read_failure_retries_same_original_part(self):
         from core.transfers.upload_scheduler import FairUploadScheduler

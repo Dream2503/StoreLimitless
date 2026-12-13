@@ -332,6 +332,7 @@ Required maintenance procedure:
 5. Do not document speculative behavior or claim a feature exists until it is implemented and verified.
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
+- **2026-12-13:** Ordinary and progressive-torrent Discord part uploads retry transient failures at most five times, use a 180-second per-attempt deadline and bounded exponential backoff, then raise a part-specific terminal error. This prevents permanent OSError loops and stalled send coroutines from leaving file tasks active forever; successful references remain ordered by original part index.
 ### Recent implementation notes
 - **2026-12-13:** Direct HTTP(S) and MediaFire-style resolved file imports now use a no-op async context when the caller already owns the Upload Manager slot; this avoids a missing `_empty_upload_slot` name and prevents nested admission or premature lease release.
 - **2026-12-13:** Resource Manager admission reuses OS memory samples within the configured interval and maintains the not-yet-observed reservation total incrementally across grant, observe, growth, cancellation and release. Regression coverage includes growth after observed bytes exceed the original estimate.

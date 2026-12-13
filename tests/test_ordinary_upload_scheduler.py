@@ -59,6 +59,74 @@ class _SharedStorage:
 
 
 class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ordinary_upload_retries_transient_errors_then_completes(self):
+        class RetryStorage:
+            NAME = "retry-storage"
+            MAX_SIZE = 4
+            MAX_PARALLEL_UPLOADS = 1
+
+            def __init__(self):
+                self.attempts = 0
+
+            async def upload_part(self, payload_factory, filename, progress, *, producer=None):
+                await payload_factory()
+                self.attempts += 1
+                if self.attempts < 3:
+                    raise OSError("temporary network failure")
+                return "channel/message-1"
+
+        storage = RetryStorage()
+        from core.transfers import progress as progress_module
+        with TemporaryDirectory() as temporary, patch(
+            "core.file_metadata.describe_local", new=AsyncMock(return_value=None)
+        ), patch.object(progress_module, "UPLOAD_PART_MAX_ATTEMPTS", 3), patch.object(
+            progress_module, "UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS", 0.05
+        ):
+            path = Path(temporary) / "retry.bin"
+            path.write_bytes(b"data")
+            file = SimpleNamespace(name=path.name, username="retry-test", size=0,
+                                   type="application/octet-stream", links=[], description=None,
+                                   metadata_checked=False)
+            progress = Progress(file.name, "Uploading", 4)
+            async for _ in upload_growing_file(file, path, storage, progress, total_size=4):
+                pass
+        self.assertEqual(storage.attempts, 3)
+        self.assertEqual(file.links, ["channel/message-1"])
+        self.assertEqual(progress.transfer, 4)
+
+    async def test_ordinary_upload_deadline_and_retry_limit_prevent_permanent_stall(self):
+        class HangingStorage:
+            NAME = "hanging-storage"
+            MAX_SIZE = 4
+            MAX_PARALLEL_UPLOADS = 1
+
+            def __init__(self):
+                self.attempts = 0
+
+            async def upload_part(self, payload_factory, filename, progress, *, producer=None):
+                await payload_factory()
+                self.attempts += 1
+                await asyncio.Event().wait()
+
+        storage = HangingStorage()
+        from core.transfers import progress as progress_module
+        with TemporaryDirectory() as temporary, patch(
+            "core.file_metadata.describe_local", new=AsyncMock(return_value=None)
+        ), patch.object(progress_module, "UPLOAD_PART_MAX_ATTEMPTS", 3), patch.object(
+            progress_module, "UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS", 0.01
+        ):
+            path = Path(temporary) / "hanging.bin"
+            path.write_bytes(b"data")
+            file = SimpleNamespace(name=path.name, username="retry-test", size=0,
+                                   type="application/octet-stream", links=[], description=None,
+                                   metadata_checked=False)
+            progress = Progress(file.name, "Uploading", 4)
+            with self.assertRaisesRegex(RuntimeError, "after 3 attempts"):
+                async for _ in upload_growing_file(file, path, storage, progress, total_size=4):
+                    pass
+        self.assertEqual(storage.attempts, 3)
+
+
     async def test_mixed_ordinary_sources_share_exactly_48_slots_and_keep_ordered_progress(self):
         _SharedStorage.scheduler = FairUploadScheduler(48)
         _SharedStorage.active = 0
