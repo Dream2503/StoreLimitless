@@ -492,8 +492,8 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
                 self.attempts[index] = self.attempts.get(index, 0) + 1
                 raise OSError("Discord is unavailable")
 
-        with patch.object(progress_module, "UPLOAD_PART_MAX_ATTEMPTS", 3), patch.object(
-            progress_module, "UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS", 0.02
+        with patch("core.torrent.pieces.UPLOAD_PART_MAX_ATTEMPTS", 3), patch(
+            "core.torrent.pieces.UPLOAD_PART_ATTEMPT_TIMEOUT_SECONDS", 0.02
         ):
             storage = AlwaysFailStorage()
             uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
