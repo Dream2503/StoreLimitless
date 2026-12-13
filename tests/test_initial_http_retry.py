@@ -64,15 +64,15 @@ class InitialHTTPConnectionRetryTests(unittest.TestCase):
                 type="application/octet-stream", description=None,
                 modified_at=None,
             )
-            with TemporaryDirectory() as directory, \\
-                 patch("core.ingestion.download.get", side_effect=fake_get), \\
-                 patch("core.ingestion.download.sleep", side_effect=no_delay), \\
+            with TemporaryDirectory() as directory, \
+                 patch("core.ingestion.download.get", side_effect=fake_get), \
+                 patch("core.ingestion.download.sleep", side_effect=no_delay), \
                  patch("core.ingestion.download.Progress", side_effect=lambda *args: SimpleNamespace(
                      message="", download_active=False, download_total=0,
                      name="file.bin", total=3,
-                 )), \\
-                 patch("core.transfer.file_upload", return_value=FakeStream()), \\
-                 patch("core.ingestion.download.run_staging_thread"), \\
+                 )), \
+                 patch("core.transfer.file_upload", return_value=FakeStream()), \
+                 patch("core.ingestion.download.run_staging_thread"), \
                  patch("core.ingestion.download.rmtree"):
                 async for _ in download_unprocessed_link(
                     file, "https://download.example/file.bin",
