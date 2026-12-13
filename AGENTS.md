@@ -317,6 +317,7 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+- **2026-12-14:** The public HTTP adapter filters mixed DNS answers down to globally routable candidates and fails closed when none remain. It resolves and validates again at socket connection time, and every redirect hop uses the same adapter. `tests/test_public_http.py` covers mixed/private DNS, DNS rebinding, and redirect-to-private rejection; never weaken this boundary to support a CDN.
 - **2026-12-13:** The torrent and HTTP-directory upload tray supports an accessible folder/list view toggle. The flat list keeps original item indices for cancellation and per-file progress while sorting completed items first, the active item next, queued/waiting items after it, failures/cancellations afterward, and skipped/already-uploaded items last.
 - **2026-12-13:** Torrent progressive uploads now read each hash-verified, cache-flushed part directly from the libtorrent staging file instead of retaining piece buffers and assembling duplicate part buffers in Python. Production torrent upload concurrency is one payload at a time to bound peak memory; each successful Discord acknowledgement logs the actual one-based torrent part number and total in completion order.
 
@@ -328,16 +329,6 @@ Required maintenance procedure:
 
 - **2026-12-10:** Phase 5 integrated the torrent pipeline: one manager task and isolated libtorrent session per selected file; sequential child execution under the parent transfer gate; hash-verified piece readiness; progressive uploads through the shared part scheduler; piece-priority backpressure advanced only by contiguous successful acknowledgements; ordered references and exact byte-count finalization; and cleanup-before-reservation-release. Native storage remains intact while libtorrent owns it. The complete private task root is reclaimed only after uploads/readers drain and the handle/session are detached.
 - **2026-12-10:** Phase 6 regression review keeps the native libtorrent 2.1.3 storage-safety suite in CI and runs every discovered upload, grouped-ingestion, retry, cancellation, torrent-pipeline, and module-import test. `tests.test_upload_progress` covers the fallback `chunk_payload_slot()` memory gate; `tests.test_ordinary_upload_scheduler` exercises `upload_growing_file()`; `tests.test_upload_concurrency` verifies the shared scheduler's 48-slot bound, fairness, retry, cancellation, lazy payload loading, and reference order.
-
-- **2026-12-09:** Torrent uploads use the same durable Discord `channel_id/message_id` references as ordinary uploads. CDN attachment URLs are resolved from Discord messages at read time; they are never persisted in file metadata.
-
-- **2026-12-08:** Video metadata descriptions now include encoded dimensions (for example, `1920 × 1080 px · 02:10:30`) when FFprobe can identify them. Local uploads probe the staged file; remote-only saves use the bounded Discord range reader and loopback FFprobe. The video skeleton and player initialize from the stored dimensions and share the same aspect-aware inline sizing. `scripts.tools.backfill_video_dimensions` inspects existing video records through bounded Discord ranges and updates only `files.description`; it accepts an external local `env.py`, supports `--dry-run`, and never downloads complete video files.
-
-- **2026-12-08:** Video previews now use a 16:9 player-shaped skeleton while file metadata, playback resume state, and stream URL are prepared, then keep the overlay visible until the playback engine confirms its first decoded/rendered frame. The standalone skeleton uses the same full-width aspect ratio, inline-height rule, and top-aligned placement as the real player so the preview does not jump when the player mounts. Browser playback uses `requestVideoFrameCallback` when available, Movi uses its decoded `frame` event, and Android Media3 exposes its existing `onRenderedFirstFrame` callback through the native state event. Existing stream URLs, range requests, player controls, playback, and resume behavior remain unchanged.
-
-- **2026-12-08:** Refined text-preview skeleton line lengths to use smooth, layered variation rather than a repeating narrow range or abrupt random jumps, keeping the placeholder visually varied but more like natural source text.
-
-
 
 ## Global sequential transfer execution and Discord upload constraints
 
