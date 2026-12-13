@@ -5,7 +5,7 @@ holds its own lease through download, storage commit and staging cleanup.
 """
 from __future__ import annotations
 
-from asyncio import CancelledError, Semaphore, Task, create_task, get_running_loop, to_thread
+from asyncio import CancelledError, Semaphore, Task, create_task, get_running_loop, to_thread, Event
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import uuid4
@@ -15,6 +15,104 @@ from core.config import TRANSFER_PATH
 from core.ingestion.queue import upload_manager, drain_task, ReservationSizeChanged
 from core.ingestion.task_models import FileTask, FileTaskStatus, TASK_TRANSITIONS, TERMINAL_TASK_STATUSES
 from core.utils import sanitize_sensitive_urls
+
+class GlobalDownloadScheduler:
+    """Single process-wide FIFO source-download slot, independent of disk and upload."""
+
+    def __init__(self) -> None:
+        self._waiters: dict[str, Event] = {}
+        self._active: str | None = None
+        self._lock = None
+        self._loop = None
+
+    def _get_lock(self):
+        from asyncio import Lock, get_running_loop
+        loop = get_running_loop()
+        if self._lock is None:
+            self._lock, self._loop = Lock(), loop
+        elif self._loop is not loop:
+            if self._active is not None or self._waiters:
+                raise RuntimeError("Global download scheduler is active on another event loop")
+            self._lock, self._loop = Lock(), loop
+        return self._lock
+
+    async def acquire(self, task_id: str, task) -> None:
+        event = Event()
+        async with self._get_lock():
+            if task_id in self._waiters or self._active == task_id:
+                raise RuntimeError("Download task is already registered")
+            self._waiters[task_id] = event
+            self._refresh_positions()
+            self._wake_next()
+        try:
+            await event.wait()
+            async with self._get_lock():
+                if self._waiters.get(task_id) is not event or self._active is not None:
+                    raise RuntimeError("Global download queue admission invariant violated")
+                self._waiters.pop(task_id, None)
+                self._active = task_id
+                task.metadata["download_queue_position"] = 0
+                task.metadata["download_active"] = True
+                self._refresh_positions()
+        except BaseException:
+            async with self._get_lock():
+                self._waiters.pop(task_id, None)
+                if self._active == task_id:
+                    self._active = None
+                self._refresh_positions()
+                self._wake_next()
+            raise
+
+    async def release(self, task_id: str) -> None:
+        async with self._get_lock():
+            self._waiters.pop(task_id, None)
+            if self._active == task_id:
+                self._active = None
+            self._refresh_positions()
+            self._wake_next()
+
+    async def cancel(self, task_id: str) -> None:
+        await self.release(task_id)
+
+    def _refresh_positions(self) -> None:
+        for position, (task_id, _) in enumerate(self._waiters.items(), 1):
+            task = upload_manager.get_file_task(task_id)
+            if task is not None:
+                task.metadata["download_queue_position"] = position
+                task.metadata["download_active"] = False
+                if task.status not in {FileTaskStatus.CANCELLED, FileTaskStatus.FAILED, FileTaskStatus.COMPLETED, FileTaskStatus.SKIPPED}:
+                    task.message = f"Waiting for download slot · Queue #{position}"
+
+    def _wake_next(self) -> None:
+        if self._active is None and self._waiters:
+            next(iter(self._waiters.values())).set()
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "active_task_id": self._active,
+            "active_count": int(self._active is not None),
+            "waiting": [
+                {"task_id": task_id, "queue_position": position}
+                for position, task_id in enumerate(self._waiters, 1)
+            ],
+            "waiting_count": len(self._waiters),
+        }
+
+
+global_download_scheduler = GlobalDownloadScheduler()
+
+
+@asynccontextmanager
+async def global_download_slot(task):
+    """Acquire the global download turn; release on completion or cancellation."""
+    task_id = task.task_id
+    await global_download_scheduler.acquire(task_id, task)
+    try:
+        yield
+    finally:
+        await global_download_scheduler.release(task_id)
+
+
 
 
 def new_group_id() -> str:
@@ -303,10 +401,13 @@ async def group_file_slot(
         )
     try:
         async with upload_manager.admit_file_task(task_id) as managed_task:
-            item.update(status="connecting", message="Preparing to download")
-            managed_task.transition(FileTaskStatus.DOWNLOADING, message="Preparing source download")
-            yield managed_task
-            sync_group_file_task(item)
+            item.update(status="waiting_slot", message="Waiting for global download slot")
+            managed_task.transition(FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT, message="Waiting for global download slot")
+            async with global_download_slot(managed_task):
+                item.update(status="connecting", message="Preparing to download")
+                managed_task.transition(FileTaskStatus.DOWNLOADING, message="Preparing source download")
+                yield managed_task
+                sync_group_file_task(item)
             if managed_task.status not in TERMINAL_TASK_STATUSES:
                 current = str(item.get("status") or "")
                 if current in {"completed"}:
