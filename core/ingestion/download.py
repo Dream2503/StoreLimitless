@@ -1,6 +1,3 @@
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
 """Backward-compatible import path for link download helpers."""
 
 from __future__ import annotations
@@ -35,7 +32,6 @@ from core.ingestion.sources import (
     download_google_drive_file,
     stream_response
 )
-from core.ingestion.mediafire import is_mediafire_url, resolve_mediafire_download
 from core.utils.env import GOOGLE_API_KEY
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
@@ -207,7 +203,6 @@ async def download_unprocessed_link(
     response_type: str | None = None
     request_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
     stream_link = link
-    request_link = link
     if referer:
         request_headers["Referer"] = referer
 
@@ -305,49 +300,38 @@ async def download_unprocessed_link(
                 # prevents remote hosts from sending bytes for files whose progress
                 # cannot yet be sampled by upload_growing_file().
                 if response is None:
-                    if is_mediafire_url(link):
-                        progress.message = "Opening MediaFire in browser"
-                        browser_download = await resolve_mediafire_download(link)
-                        stream_link = browser_download.url
-                        request_link = stream_link
-                        if browser_download.cookie_header:
-                            request_headers["Cookie"] = browser_download.cookie_header
-                        if browser_download.referer:
-                            request_headers["Referer"] = browser_download.referer
-                        file.name = safe_filename(browser_download.filename or file.name)
-                    if response is None:
-                        # A CDN may reset the TCP/TLS connection while Requests follows
-                        # a redirect chain. This happens before a Response
-                        # exists, so stream_response() cannot perform its Range retry.
-                        # Retry the complete redirect chain; the public HTTP adapter
-                        # revalidates DNS and destination safety on every new connection.
-                        from requests.exceptions import RequestException
-                        from core.ingestion.http_stream import MAX_STREAM_RETRIES, STREAM_RETRY_MAX_DELAY
+                    # A CDN may reset the TCP/TLS connection while Requests follows
+                    # a redirect chain. This happens before a Response
+                    # exists, so stream_response() cannot perform its Range retry.
+                    # Retry the complete redirect chain; the public HTTP adapter
+                    # revalidates DNS and destination safety on every new connection.
+                    from requests.exceptions import RequestException
+                    from core.ingestion.http_stream import MAX_STREAM_RETRIES, STREAM_RETRY_MAX_DELAY
 
-                        last_connect_error: Exception | None = None
-                        for connect_attempt in range(MAX_STREAM_RETRIES + 1):
-                            try:
-                                response = await to_thread(
-                                    get,
-                                    request_link,
-                                    stream=True,
-                                    allow_redirects=True,
-                                    headers=request_headers,
-                                    timeout=(30, 60),
-                                )
-                                last_connect_error = None
+                    last_connect_error: Exception | None = None
+                    for connect_attempt in range(MAX_STREAM_RETRIES + 1):
+                        try:
+                            response = await to_thread(
+                                get,
+                                stream_link,
+                                stream=True,
+                                allow_redirects=True,
+                                headers=request_headers,
+                                timeout=(30, 60),
+                            )
+                            last_connect_error = None
+                            break
+                        except (RequestException, ConnectionResetError, TimeoutError, BrokenPipeError) as error:
+                            last_connect_error = error
+                            if connect_attempt >= MAX_STREAM_RETRIES:
                                 break
-                            except (RequestException, ConnectionResetError, TimeoutError, BrokenPipeError) as error:
-                                last_connect_error = error
-                                if connect_attempt >= MAX_STREAM_RETRIES:
-                                    break
-                                await sleep(min(STREAM_RETRY_MAX_DELAY, 0.5 * (connect_attempt + 1)))
+                            await sleep(min(STREAM_RETRY_MAX_DELAY, 0.5 * (connect_attempt + 1)))
 
-                        if response is None:
-                            raise RuntimeError(
-                                f"Remote server could not establish a download connection "
-                                f"after {MAX_STREAM_RETRIES + 1} attempts: {last_connect_error}"
-                            ) from last_connect_error
+                    if response is None:
+                        raise RuntimeError(
+                            f"Remote server could not establish a download connection "
+                            f"after {MAX_STREAM_RETRIES + 1} attempts: {last_connect_error}"
+                        ) from last_connect_error
 
                 if not response.ok:
                     remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"
