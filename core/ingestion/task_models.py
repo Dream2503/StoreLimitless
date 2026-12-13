@@ -18,6 +18,7 @@ def utc_now() -> datetime:
 class FileTaskStatus(str, Enum):
     PENDING = "pending"
     WAITING_FOR_DISK_CAPACITY = "waiting_for_disk_capacity"
+    WAITING_FOR_DOWNLOAD_SLOT = "waiting_for_download_slot"
     ADMITTED = "admitted"
     DOWNLOADING = "downloading"
     PROCESSING = "processing"
@@ -35,12 +36,16 @@ TERMINAL_TASK_STATUSES = frozenset({
 
 TASK_TRANSITIONS: dict[FileTaskStatus, frozenset[FileTaskStatus]] = {
     FileTaskStatus.PENDING: frozenset({
-        FileTaskStatus.WAITING_FOR_DISK_CAPACITY, FileTaskStatus.ADMITTED,
+        FileTaskStatus.WAITING_FOR_DISK_CAPACITY, FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT, FileTaskStatus.ADMITTED,
         FileTaskStatus.FAILED, FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED,
     }),
     FileTaskStatus.WAITING_FOR_DISK_CAPACITY: frozenset({
-        FileTaskStatus.ADMITTED, FileTaskStatus.FAILED,
+        FileTaskStatus.ADMITTED, FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT, FileTaskStatus.FAILED,
         FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED,
+    }),
+    FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT: frozenset({
+        FileTaskStatus.ADMITTED, FileTaskStatus.FAILED, FileTaskStatus.CANCELLED,
+        FileTaskStatus.SKIPPED, FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
     }),
     FileTaskStatus.ADMITTED: frozenset({
         FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING,
