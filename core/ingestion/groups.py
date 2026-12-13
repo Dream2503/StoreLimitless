@@ -1,7 +1,6 @@
-"""Independent file workers for grouped imports.
+"""Grouped imports with a global source-download turn.
 
-A parent is a UI/lifecycle grouping only, not a disk reservation. Each member
-holds its own lease through download, storage commit and staging cleanup.
+A parent is a UI/lifecycle grouping only, not a disk reservation. Each file keeps an independent disk reservation and upload pipeline. Source work is serialized globally; ready chunks may upload while the active source continues.
 """
 from __future__ import annotations
 
@@ -370,7 +369,7 @@ async def group_file_slot(
         peak_staging_requirement: int | None = None,
         source_metadata: dict | None = None,
 ):
-    """Admit one grouped child through the canonical process-wide UploadManager."""
+    """Admit one child; serialize source work but not Discord chunk uploads."""
     parent = upload_manager.get_parent_job(group_id)
     if parent is None:
         parent = ensure_group_parent(
