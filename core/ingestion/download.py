@@ -12,7 +12,7 @@ from traceback import format_exc
 from typing import cast
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
-from urllib.parse import parse_qs, unquote, urlparse, ParseResult
+from urllib.parse import parse_qs, unquote, urljoin, urlparse, ParseResult
 from uuid import uuid4
 
 from requests import Response
@@ -40,6 +40,104 @@ from core.ingestion.queue import (
 )
 from core.ingestion.task_models import FileTaskStatus, TERMINAL_TASK_STATUSES
 from core.media_process import media_operation, run_blocking_drained
+
+
+_MEDIAFIRE_HOSTS = {"mediafire.com", "www.mediafire.com"}
+_MEDIAFIRE_QUICK_KEY = re.compile(r"^[A-Za-z0-9]{8,32}$")
+_MEDIAFIRE_DIRECT_HOST = re.compile(r"^download[0-9]+\\.mediafire\\.com$", re.IGNORECASE)
+_MEDIAFIRE_LINK_PATTERN = re.compile(
+    r"""(?:href|data-scrambled-url)\\s*=\\s*["']([^"']+)["']""", re.IGNORECASE,
+)
+
+
+def _is_mediafire_share_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return (parsed.scheme in {"http", "https"}
+            and (parsed.hostname or "").lower().removeprefix("www.") == "mediafire.com"
+            and bool(re.match(r"^/(?:file|view|download)/", parsed.path, re.IGNORECASE)))
+
+
+def _resolve_mediafire_download_url(url: str) -> tuple[str, Response]:
+    """Resolve a public MediaFire share page to its provider-issued file URL.
+
+    All requests use the public-address-pinned transport. The resolver does not
+    bypass login, CAPTCHA, private-file or network restrictions.
+    """
+    from html import unescape
+    from core.ingestion.public_http import validate_public_url
+
+    page = get(
+        url,
+        stream=False,
+        allow_redirects=True,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+        timeout=(20, 30),
+    )
+    try:
+        if page.status_code == 403:
+            raise OSError(
+                "MediaFire refused the public share page with HTTP 403. "
+                "The file may require a signed-in session, CAPTCHA, or access from an allowed network."
+            )
+        page.raise_for_status()
+        if urlparse(page.url).hostname not in _MEDIAFIRE_HOSTS:
+            raise ValueError("MediaFire share page redirected outside the MediaFire website")
+
+        html = page.text
+        candidates: list[str] = []
+        # MediaFire currently renders the signed file URL as the download button
+        # href or its data-scrambled-url attribute. Read only those attributes.
+        for match in _MEDIAFIRE_LINK_PATTERN.finditer(html):
+            raw = unescape(match.group(1)).replace("\\/", "/").strip()
+            if "mediafire.com" not in raw.lower():
+                continue
+            candidate = urljoin(page.url, raw)
+            parsed = urlparse(candidate)
+            if (parsed.scheme in {"http", "https"} and parsed.hostname
+                    and _MEDIAFIRE_DIRECT_HOST.fullmatch(parsed.hostname.lower())):
+                candidates.append(candidate)
+        if not candidates:
+            raise OSError(
+                "MediaFire did not provide a public direct-download URL. "
+                "The link may be private, expired, CAPTCHA-protected, or blocked for this server."
+            )
+        direct_url = candidates[0]
+        validate_public_url(direct_url)
+    finally:
+        page.close()
+
+    response = get(
+        direct_url,
+        stream=True,
+        allow_redirects=True,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Accept-Encoding": "identity",
+            "Referer": url,
+        },
+        timeout=(30, 60),
+    )
+    final_host = (urlparse(response.url).hostname or "").lower()
+    if response.status_code == 403:
+        response.close()
+        raise OSError(
+            "MediaFire issued a download URL but its download host returned HTTP 403. "
+            "The temporary link may have expired or the server network may be blocked."
+        )
+    if not response.ok:
+        status, reason = response.status_code, response.reason or "Request rejected"
+        response.close()
+        raise OSError(f"MediaFire download host returned HTTP {status} {reason}")
+    if not (_MEDIAFIRE_DIRECT_HOST.fullmatch(final_host) or final_host in _MEDIAFIRE_HOSTS):
+        response.close()
+        raise ValueError("MediaFire download redirected outside the MediaFire delivery network")
+    return direct_url, response
 
 
 @asynccontextmanager
@@ -311,14 +409,17 @@ async def download_unprocessed_link(
                 # prevents remote hosts from sending bytes for files whose progress
                 # cannot yet be sampled by upload_growing_file().
                 if response is None:
-                    response = await to_thread(
-                        get,
-                        link,
-                        stream=True,
-                        allow_redirects=True,
-                        headers=request_headers,
-                        timeout=(30, 60),
-                    )
+                    if _is_mediafire_share_url(link):
+                        _, response = await to_thread(_resolve_mediafire_download_url, link)
+                    else:
+                        response = await to_thread(
+                            get,
+                            link,
+                            stream=True,
+                            allow_redirects=True,
+                            headers=request_headers,
+                            timeout=(30, 60),
+                        )
 
                 if not response.ok:
                     remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"
