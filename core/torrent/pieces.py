@@ -316,9 +316,13 @@ class TorrentPieceReader:
 
     async def _read_piece(self, piece: int) -> bytes:
         if not self.handle.have_piece(piece):
-            raise RuntimeError(f"Torrent piece {piece} is not complete and hash-verified")
+            raise TorrentPieceRetryableError(
+                f"Torrent piece {piece} is awaiting hash verification after a peer retry"
+            )
         if piece not in self._flushed_pieces:
-            raise RuntimeError(f"Torrent piece {piece} has not been confirmed flushed to native storage")
+            raise TorrentPieceRetryableError(
+                f"Torrent piece {piece} needs a fresh native cache flush"
+            )
         async with self._request_lock:
             cached = self._piece_cache.get(piece)
             if cached is not None:
@@ -410,7 +414,9 @@ class TorrentPieceReader:
         # Recheck immediately before requesting buffers. A progress counter or
         # piece-finished alert is not a substitute for have_piece() readiness.
         if not self.layout.part_ready(self.handle, part):
-            raise RuntimeError(f"Torrent upload part {part.index + 1} lost piece readiness")
+            raise TorrentPieceRetryableError(
+                f"Torrent upload part {part.index + 1} lost piece readiness during read"
+            )
         absolute_start = self.layout.file_offset + part.offset
         absolute_end = absolute_start + part.length
         payload = bytearray(part.length)
