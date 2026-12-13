@@ -17,6 +17,7 @@ from core.utils.env import GOOGLE_API_KEY
 from core.ingestion.youtube_auth import youtube_auth_options, is_youtube_auth_challenge, YoutubeAuthenticationError
 from core.ingestion.sources import is_google_drive_folder_url, canonical_youtube_video
 from core.ingestion.http_directory import inspect_http_directory
+from core.ingestion.mediafire import is_mediafire_url, resolve_mediafire_download
 
 
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
@@ -171,6 +172,9 @@ async def estimate_link_space(link: str, username: str,
         # Never convert a torrent's aggregate size into one disk reservation.
         return None
     await to_thread(validate_public_url, link)
+    if is_mediafire_url(link):
+        _, _, mediafire_size = await to_thread(resolve_mediafire_download, link)
+        return mediafire_size
     if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
         return await to_thread(_youtube_size, link, username, selected_videos)
     if is_google_drive_folder_url(link):
