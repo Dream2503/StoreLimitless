@@ -5,6 +5,7 @@ import {endAuthSession, getToken} from "../utils.js";
 const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
+const MAX_SNAPSHOT_RECOVERY_ATTEMPTS = 2;
 
 
 function applyUploadTrayDelta(previous, delta) {
@@ -133,6 +134,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         let nextPollAllowedAt = 0;
         let pollFailures = 0;
         let traySnapshot = null;
+        let forceFullSnapshot = true;
+        let snapshotRecoveryAttempts = 0;
         const deferFailedPoll = (error) => {
             pollFailures += 1;
             setConnectionUnavailable(true);
@@ -242,12 +245,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             nextPollAllowedAt = Date.now() + ACTIVE_POLL_INTERVAL_MS;
             try {
                 const requestedToken = getToken();
-                const pollUrl = traySnapshot
+                const pollUrl = !forceFullSnapshot && traySnapshot
                     ? `${API_URL}/auth/upload-batches?since=${encodeURIComponent(traySnapshot.revision)}`
                     : `${API_URL}/auth/upload-batches/full`;
                 const response = await authenticatedFetch(pollUrl);
                 if (cancelled || requestedToken !== getToken()) return;
                 if (!response) {
+                    traySnapshot = null;
+                    forceFullSnapshot = true;
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
                     traySnapshot = null;
@@ -255,6 +260,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 if (response.status === 401) {
+                    traySnapshot = null;
+                    forceFullSnapshot = true;
                     // Drop an expired/revoked token so the dashboard stops polling
                     // with credentials the API has already rejected.
                     traySnapshot = null;
@@ -265,6 +272,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 if (response.status === 403) {
+                    traySnapshot = null;
+                    forceFullSnapshot = true;
                     traySnapshot = null;
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
@@ -281,7 +290,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 const payload = await response.json();
-                const nextSnapshot = applyUploadTrayDelta(traySnapshot, payload);
+                const nextSnapshot = applyUploadTrayDelta(forceFullSnapshot ? null : traySnapshot, payload);
                 if (!nextSnapshot) {
                     // A missed/out-of-order delta must never corrupt local queue state.
                     traySnapshot = null;
@@ -290,6 +299,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const changedBatchIds = new Set((payload.batches || []).map((batch) => String(batch.batch_id)));
                 const deletedBatchIds = new Set(payload.deleted_batch_ids || []);
                 traySnapshot = nextSnapshot;
+                forceFullSnapshot = false;
+                snapshotRecoveryAttempts = 0;
                 const completeBatches = nextSnapshot.batches;
                 const queueSnapshot = nextSnapshot.queueSnapshot && typeof nextSnapshot.queueSnapshot === "object"
                     ? nextSnapshot.queueSnapshot : {active_tasks: [], waiting_tasks: [], tasks: [], parent_jobs: []};

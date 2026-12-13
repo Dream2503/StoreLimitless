@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import asyncio
 from json import dumps, loads
 from asyncio import CancelledError, TimeoutError as AsyncTimeoutError, Task, gather, sleep, current_task
 from pathlib import Path
@@ -456,7 +457,7 @@ def upload_batch_progress_key(batch_id: str) -> str:
 # Derived upload tray snapshots are account-scoped and intentionally transient.
 UPLOAD_TRAY_DELTA_LOCKS: dict[str, object] = {}
 UPLOAD_TRAY_DELTA_STATE: dict[str, dict[str, object]] = {}
-UPLOAD_TRAY_DELTA_GUARD = __import__("asyncio").Lock()
+UPLOAD_TRAY_DELTA_GUARD = asyncio.Lock()
 UPLOAD_TRAY_DELTA_HISTORY = 8
 
 
@@ -469,12 +470,10 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                                   queue_snapshot: dict[str, object],
                                   since_revision: int | None = None) -> dict[str, object]:
     """Build a revisioned account-scoped delta or a complete recovery snapshot."""
-    from asyncio import Lock
-
     async with UPLOAD_TRAY_DELTA_GUARD:
         lock = UPLOAD_TRAY_DELTA_LOCKS.get(username)
         if lock is None:
-            lock = Lock()
+            lock = asyncio.Lock()
             UPLOAD_TRAY_DELTA_LOCKS[username] = lock
         async with lock:
             current = {"batches": batches, "queue_snapshot": queue_snapshot}
@@ -484,7 +483,7 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                 previous = {"revision": 0, "snapshot": None, "fingerprint": "", "history": []}
             revision = int(previous["revision"])
             history = list(previous["history"])
-
+            
             if previous["fingerprint"] != fingerprint:
                 base_revision = revision
                 revision += 1
@@ -527,7 +526,7 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                     "history": history,
                 }
                 UPLOAD_TRAY_DELTA_STATE[username] = previous
-
+            
             current_revision = int(previous["revision"])
             snapshot = previous["snapshot"]
             if since_revision is None or since_revision == 0 or since_revision > current_revision:
@@ -542,14 +541,14 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                     "queue_snapshot": {},
                     "deleted_queue_fields": [],
                 }
-
+            
             deltas = [
                 item for item in previous["history"]
                 if int(item["base_revision"]) >= since_revision
             ]
             if not deltas or int(deltas[0]["base_revision"]) != since_revision:
                 return {"full": True, "revision": current_revision, **snapshot}
-
+            
             changed: dict[str, dict[str, object]] = {}
             deleted: set[str] = set()
             queue_changes: dict[str, object] = {}
@@ -572,7 +571,7 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                 queue_changes.update(item["queue_snapshot"])
                 queue_deleted.difference_update(item["queue_snapshot"].keys())
                 expected = int(item["revision"])
-
+            
             if expected != current_revision:
                 return {"full": True, "revision": current_revision, **snapshot}
             return {
@@ -584,6 +583,9 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                 "queue_snapshot": queue_changes,
                 "deleted_queue_fields": list(queue_deleted),
             }
+            
+            
+            
 
 
 async def register_upload_batch(batch_id: str, *, username: str, name: str, kind: str, directory: str,
