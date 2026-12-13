@@ -394,3 +394,6 @@ Required maintenance procedure:
 
 
 - **2026-12-13:** Torrent piece-reader alert handling must scope session alerts to the exact native torrent handle. Treat `read_piece_alert` as the response to its requested piece; only matching-handle `file_error_alert` and `hash_failed_alert` may fail that reader, and preserve libtorrent's actual filename, operation, piece index, and error details. Foreign-handle or stale alerts must not poison the active piece reads/flush.
+
+
+- **2026-12-13:** Progressive torrent downloads use a bounded rotating request set (eight native pieces by default) within the existing two-Discord-part byte window. Keep outstanding priorities stable until `have_piece()` confirms verification; a verified piece frees a slot for another missing piece without requiring the earlier piece first. A fixed Discord part may upload once every piece intersecting its byte range is verified. Record out-of-order part acknowledgements by index, but only let the contiguous prefix advance the byte budget. Bound native piece buffers and active read operations, and retain native storage until uploads/readers drain and handle/session teardown and staging cleanup finish.

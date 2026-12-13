@@ -94,13 +94,11 @@ class TorrentPieceLayout:
 
 
 class TorrentDownloadWindow:
-    """Bound native piece requests to a small number of not-yet-uploaded chunks.
+    """Request a bounded rotating set of missing pieces within the upload window.
 
-    Libtorrent owns and may rewrite its selected file and boundary part-file until
-    the handle is detached. Uploaded byte ranges therefore cannot be unlinked
-    safely while this handle is alive. Instead, piece priorities apply backpressure:
-    only the next two upload chunks (plus piece-boundary allowance) are requested.
-    Successful Discord acknowledgements advance the window and permit more pieces.
+    Torrent pieces can arrive out of order and are independently hash-verified.
+    The fixed Discord file-part layout is unchanged: a part is ready only after
+    every native piece intersecting that exact byte range has been verified.
     """
 
     def __init__(
@@ -110,45 +108,64 @@ class TorrentDownloadWindow:
         piece_count: int,
         *,
         chunks_ahead: int = 2,
+        pieces_ahead: int = 8,
     ):
         self.handle = handle
         self.layout = layout
         self.piece_count = int(piece_count)
         self.chunks_ahead = max(1, int(chunks_ahead))
-        self.window_bytes = (
-            self.chunks_ahead * layout.chunk_size + 2 * layout.piece_length
-        )
+        self.pieces_ahead = max(1, int(pieces_ahead))
+        self.window_bytes = self.chunks_ahead * layout.chunk_size + 2 * layout.piece_length
         self.uploaded_bytes = 0
         self.acknowledged_parts: set[int] = set()
         self.active_pieces: frozenset[int] = frozenset()
         self._priorities: tuple[int, ...] | None = None
+        self._cursor = 0
         if self.piece_count < 0 or any(piece >= self.piece_count for piece in layout.file_pieces):
             raise ValueError("Torrent piece count does not cover the selected file")
         if not callable(getattr(handle, "prioritize_pieces", None)):
             raise RuntimeError(
                 "Installed libtorrent binding must support prioritize_pieces for bounded torrent backpressure"
             )
-        self.update_uploaded_bytes(0)
+        self.update_priorities()
 
-    def update_uploaded_bytes(self, uploaded_bytes: int) -> tuple[int, ...]:
-        """Advance the request window only after acknowledged Discord uploads."""
-        acknowledged = int(uploaded_bytes)
-        if acknowledged < self.uploaded_bytes or acknowledged > self.layout.file_size:
-            raise ValueError("Acknowledged torrent bytes must be monotonic and within the file size")
-        self.uploaded_bytes = acknowledged
-        next_part = next(
-            (
-                index for index, part in enumerate(self.layout.parts)
-                if part.offset + part.length > acknowledged
-            ),
-            len(self.layout.parts),
-        )
-        # Select exactly the next N unacknowledged upload chunks. Piece priorities
-        # may include neighboring bytes when chunks share a native piece; the
-        # two-piece allowance in window_bytes bounds that unavoidable overlap.
-        selected_parts = self.layout.parts[next_part:next_part + self.chunks_ahead]
-        required = {piece for part in selected_parts for piece in part.pieces}
+    def _acknowledged_contiguous_bytes(self) -> int:
+        contiguous = 0
+        for part in self.layout.parts:
+            if part.index not in self.acknowledged_parts:
+                break
+            contiguous = part.offset + part.length
+        return contiguous
 
+    def _candidate_pieces(self) -> list[int]:
+        if not self.layout.file_pieces:
+            return []
+        contiguous = self._acknowledged_contiguous_bytes()
+        byte_limit = min(self.layout.file_size, contiguous + self.window_bytes)
+        absolute_start = self.layout.file_offset + contiguous
+        absolute_end = self.layout.file_offset + byte_limit
+        candidates = [
+            piece for piece in self.layout.file_pieces
+            if piece * self.layout.piece_length < absolute_end
+            and (piece + 1) * self.layout.piece_length > absolute_start
+        ]
+        if not candidates:
+            return []
+        start = self._cursor % len(candidates)
+        return candidates[start:] + candidates[:start]
+
+    def update_priorities(self) -> tuple[int, ...]:
+        """Keep outstanding priorities stable and refill only verified slots."""
+        required = {
+            piece for piece in self.active_pieces
+            if not self.handle.have_piece(piece)
+        }
+        candidates = self._candidate_pieces()
+        for piece in candidates:
+            if len(required) >= self.pieces_ahead:
+                break
+            if not self.handle.have_piece(piece):
+                required.add(piece)
         priorities = [0] * self.piece_count
         for piece in required:
             priorities[piece] = 7
@@ -157,22 +174,36 @@ class TorrentDownloadWindow:
             if self.piece_count:
                 self.handle.prioritize_pieces(list(result))
             self._priorities = result
-            self.active_pieces = frozenset(required)
+        self.active_pieces = frozenset(required)
+        if candidates:
+            self._cursor = (self._cursor + max(1, len(required))) % len(candidates)
         return result
 
+    def update_uploaded_bytes(self, uploaded_bytes: int) -> tuple[int, ...]:
+        acknowledged = int(uploaded_bytes)
+        if acknowledged < self.uploaded_bytes or acknowledged > self.layout.file_size:
+            raise ValueError("Acknowledged torrent bytes must be monotonic and within the file size")
+        self.uploaded_bytes = acknowledged
+        return self.update_priorities()
+
     def acknowledge_part(self, part_index: int) -> int:
-        """Advance only through the contiguous prefix of acknowledged upload chunks."""
+        """Record any part acknowledgement; only the contiguous prefix frees budget."""
         index = int(part_index)
         if index < 0 or index >= len(self.layout.parts):
             raise ValueError("Acknowledged torrent part index is outside the file layout")
         self.acknowledged_parts.add(index)
-        contiguous_bytes = 0
-        for part in self.layout.parts:
-            if part.index not in self.acknowledged_parts:
-                break
-            contiguous_bytes = part.offset + part.length
-        self.update_uploaded_bytes(contiguous_bytes)
-        return contiguous_bytes
+        contiguous = self._acknowledged_contiguous_bytes()
+        self.uploaded_bytes = contiguous
+        self.update_priorities()
+        return contiguous
+
+    def piece_completed(self, piece: int) -> tuple[int, ...]:
+        """Release a verified piece slot and request another missing piece."""
+        if int(piece) not in self.layout.file_pieces:
+            return tuple(self._priorities or ())
+        return self.update_priorities()
+
+
 
 
 class TorrentPieceReader:

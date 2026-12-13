@@ -48,11 +48,13 @@ class _Handle:
         self.ready = set()
         self.reads = []
         self.priorities = [0] * math.ceil(len(torrent_bytes) / piece_length)
+        self.priority_history = []
 
     def prioritize_pieces(self, priorities):
         if len(priorities) != len(self.priorities):
             raise ValueError("incorrect piece priority count")
         self.priorities = list(map(int, priorities))
+        self.priority_history.append(tuple(self.priorities))
 
     def have_piece(self, piece):
         return piece in self.ready
@@ -165,6 +167,7 @@ async def _run_file(
     file_offset=0,
     download_batch=64,
     download_delay=0.0,
+    available_order=None,
 ):
     prefix = bytes((index % 251 for index in range(file_offset)))
     payload = bytes((index % 239 for index in range(size)))
@@ -174,25 +177,20 @@ async def _run_file(
     handle = _Handle(session, torrent_bytes, piece_length)
     layout = TorrentPieceLayout(file_offset, size, piece_length, chunk_size)
     window = TorrentDownloadWindow(
-        handle, layout, len(handle.priorities), chunks_ahead=2,
+        handle, layout, len(handle.priorities), chunks_ahead=2, pieces_ahead=8,
     )
     progress = object()
     producer = object()
     state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0}
+    available_order = list(available_order) if available_order is not None else None
 
     def acknowledge_part(part_index, _uploaded):
         window.acknowledge_part(part_index)
 
     uploader = ProgressiveTorrentUploader(
-        handle=handle,
-        session=session,
-        layout=layout,
-        storage=storage,
-        filename=name,
-        progress=progress,
-        producer=producer,
-        on_part_acknowledged=acknowledge_part,
-        retry_delay=0.001,
+        handle=handle, session=session, layout=layout, storage=storage,
+        filename=name, progress=progress, producer=producer,
+        on_part_acknowledged=acknowledge_part, retry_delay=0.001,
     )
     file_start = file_offset
     file_end = file_offset + size
@@ -211,38 +209,33 @@ async def _run_file(
             iterations += 1
             if iterations > 20000:
                 raise TimeoutError(f"simulated torrent worker stalled: {name}")
-            missing = [
-                piece for piece in sorted(window.active_pieces)
-                if piece not in handle.ready
-            ]
+            missing = [piece for piece in window.active_pieces if piece not in handle.ready]
+            if available_order is not None:
+                requested = set(missing)
+                ordered = [piece for piece in available_order if piece in requested]
+                missing = ordered + [piece for piece in missing if piece not in ordered]
             for piece in missing[:max(1, int(download_batch))]:
                 handle.ready.add(piece)
+                window.piece_completed(piece)
+
             await uploader.submit_ready_parts()
             await uploader.collect_completed()
-
             downloaded = downloaded_file_bytes()
             state["downloaded"] = downloaded
             outstanding = max(0, downloaded - window.uploaded_bytes)
             state["max_ahead"] = max(state["max_ahead"], outstanding)
             if uploader.submitted and not layout.all_pieces_ready(handle):
                 state["upload_started_early"] = True
-            # The final chunk intersecting the byte window can extend
-            # by one upload chunk, and its final piece can cross the file range.
-            allowed = window.window_bytes
-            if outstanding > allowed:
+            if outstanding > window.window_bytes:
                 raise AssertionError(
-                    f"{name} downloaded {outstanding} unacknowledged bytes; window={allowed}"
+                    f"{name} downloaded {outstanding} unacknowledged bytes; window={window.window_bytes}"
                 )
-            if download_delay:
-                await asyncio.sleep(download_delay)
-            else:
-                await asyncio.sleep(0)
+            await asyncio.sleep(download_delay if download_delay else 0)
 
-        references = uploader.ordered_references()
         return {
             "name": name,
             "size": size,
-            "references": references,
+            "references": uploader.ordered_references(),
             "uploaded": uploader.uploaded_bytes,
             "downloaded": state["downloaded"],
             "upload_started_early": state["upload_started_early"],
@@ -281,6 +274,21 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.attempts[("slow.bin", 1)], 2)
         self.assertLessEqual(storage.peak_scheduler_slots, 48)
         self.assertLessEqual(storage.peak_uploads, 48)
+
+    async def test_random_piece_availability_uploads_later_part_before_first_part(self):
+        storage = _SharedStorage(delay=0.0)
+        result = await _run_file(
+            storage, name="random-order.bin", size=128,
+            piece_length=8, chunk_size=8, download_batch=1,
+            available_order=[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        )
+        self.assertEqual(result["uploaded"], 128)
+        self.assertEqual(len(result["references"]), 16)
+        self.assertEqual(
+            result["references"],
+            [f"channel/random-order.bin/{index}" for index in range(1, 17)],
+        )
+        self.assertEqual(storage.scheduler.active_count, 0)
 
     async def test_fast_download_is_backpressured_by_slow_upload_acknowledgements(self):
         storage = _SharedStorage(delay=0.01)

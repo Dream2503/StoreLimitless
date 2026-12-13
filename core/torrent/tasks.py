@@ -394,13 +394,16 @@ async def download_torrent_tasks(
                     offset = int(torrent_files.file_offset(index))
                     layout = TorrentPieceLayout(offset, size, piece_length, chunk_size)
                     download_window = TorrentDownloadWindow(
-                        handle, layout, int(info.num_pieces()), chunks_ahead=2,
+                        handle,
+                        layout,
+                        int(info.num_pieces()),
+                        chunks_ahead=2,
+                        pieces_ahead=8,
                     )
 
                     def acknowledge_part(part_index: int, _uploaded_bytes: int) -> None:
-                        # Advance the native request window only through a contiguous
-                        # prefix of successfully acknowledged chunks. Out-of-order
-                        # CDN completions must not skip an earlier unacknowledged part.
+                        # Record out-of-order acknowledgements immediately; only a
+                        # contiguous prefix is allowed to advance the native byte window.
                         download_window.acknowledge_part(part_index)
 
                     def acknowledge_upload(uploaded_bytes: int) -> None:
