@@ -1,3 +1,6 @@
+Failed to create stream fd: Operation not permitted
+Failed to create stream fd: Operation not permitted
+Failed to create stream fd: Operation not permitted
 """MemoryManager-backed upload coordination and account-scoped upload job registry."""
 
 from __future__ import annotations
@@ -1310,6 +1313,47 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
 
                     else:
                         current_message = progress_message
+
+                # Direct link imports do not publish torrent-style child items.
+                # Project the canonical task and Progress into the same tray
+                # states so browser-resolved sources expose queue, connecting,
+                # downloading, and uploading independently.
+                if (
+                        str(metadata.get("kind") or "") == "link"
+                        and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}
+                        and 0 <= current_index < len(items)
+                ):
+                    managed_task = upload_manager.get_file_task(current_job_id)
+                    task_status = managed_task.status if managed_task is not None else None
+                    if task_status in {FileTaskStatus.WAITING_FOR_DISK_CAPACITY, FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT, FileTaskStatus.PENDING}:
+                        display_status = "queued"
+                    elif task_status == FileTaskStatus.ADMITTED or progress_message.casefold().startswith("opening "):
+                        display_status = "connecting"
+                    elif task_status in {FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING}:
+                        display_status = "downloading"
+                    elif task_status == FileTaskStatus.UPLOADING:
+                        display_status = "uploading"
+                    else:
+                        display_status = str(items[current_index].get("status") or "uploading")
+                    item = items[current_index]
+                    item_size = max(current_total, int(item.get("size") or 0), int(item.get("total") or 0))
+                    item.update({
+                        "status": display_status,
+                        "message": progress_message or current_message or display_status.title(),
+                        "transfer": current_transfer,
+                        "total": item_size,
+                        "size": item_size,
+                        "download_transfer": current_download_transfer,
+                        "download_total": current_download_total or item_size,
+                        "upload_transfer": current_upload_transfer,
+                        "upload_total": current_upload_total or item_size,
+                        "download_speed": current_download_speed,
+                        "upload_speed": current_upload_speed,
+                        "download_eta": current_download_eta,
+                        "upload_eta": current_upload_eta,
+                        "queue_position": int(getattr(managed_task, "queue_position", 0) or 0),
+                    })
+                    items_changed = True
 
                 # Terminal child outcomes must update the parent batch even when
                 # the browser-side polling loop vanished during HMR or navigation.
