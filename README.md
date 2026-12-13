@@ -2195,7 +2195,7 @@ public-token expiry.
   executables under the repository-root `build/releases/linux` and `build/releases/windows` directories, and copies only the selected platform's `LOCAL`
   executable to the SDK's
   generated `Store-Limitless-api` directory using the standard `StoreLimitlessServer_<VERSION>` name.
-- URL imports support YouTube processing, Google Drive links, and direct HTTP (S) download URLs. A syntactically valid HTTP (S) URL is not guaranteed
+- URL imports support YouTube processing, Google Drive links, public MediaFire single-file share pages, and direct HTTP(S) download URLs. A syntactically valid HTTP (S) URL is not guaranteed
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
 - The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
