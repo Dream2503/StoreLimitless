@@ -24,6 +24,7 @@ jobs:
         run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
+      # Includes byte-accurate torrent progress regression coverage.
       - name: Run upload manager tests
         run: python -m unittest -v tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progress tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline
 
