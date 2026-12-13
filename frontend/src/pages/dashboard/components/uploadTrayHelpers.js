@@ -152,6 +152,60 @@ const ITEM_STATUS = {
     available: {icon: "schedule", label: "Available", tone: "muted"},
 };
 
+
+const STRUCTURED_DIRECTORY_SOURCES = new Set(["torrent", "http_directory"]);
+function getStructuredRelativePath(item) {
+    for (const candidate of [item?.relative_path,item?.path,item?.name]) {
+        let path=normalizePath(candidate);
+        if (!path) continue;
+        path=path.replace(/^\.\//,"").replace(/^\/+/, "");
+        const parts=path.split("/").filter(part=>part&&part!=="."&&part!=="..");
+        if(parts.length)return parts.join("/");
+    }
+    return getFileName(item);
+}
+function itemDownloadBytes(item) {
+    const total=getItemSize(item)||num(item.download_total);
+    if(isItemDownloadComplete(item))return total;
+    return Math.min(total||Number.MAX_SAFE_INTEGER,num(item.download_transfer??(item.status==="downloading"?item.transfer:0)));
+}
+function itemUploadBytes(item) {
+    const total=getItemSize(item)||num(item.upload_total);
+    if(item.status==="completed"||isAlreadyUploadedSkip(item))return total;
+    return Math.min(total||Number.MAX_SAFE_INTEGER,num(item.upload_transfer??(item.status==="uploading"?item.transfer:0)));
+}
+function emptyDirectoryStats(){return {files:0,completed:0,skipped:0,failed:0,queued:0,downloading:0,waiting:0,uploading:0,downloadBytes:0,downloadTotal:0,uploadBytes:0,uploadTotal:0};}
+function addDirectoryItemStats(stats,item){
+    const total=getItemSize(item)||num(item?.download_total)||num(item?.upload_total);
+    const status=String(item?.status||"queued").toLowerCase();
+    stats.files++;stats.downloadBytes+=Math.min(itemDownloadBytes(item),total||Number.MAX_SAFE_INTEGER);stats.downloadTotal+=total;
+    stats.uploadBytes+=Math.min(itemUploadBytes(item),total||Number.MAX_SAFE_INTEGER);stats.uploadTotal+=total;
+    if(status==="completed"||isAlreadyUploadedSkip(item)){stats.completed++;if(isAlreadyUploadedSkip(item))stats.skipped++;}
+    else if(["error","failed"].includes(status))stats.failed++;
+    else if(status==="uploading")stats.uploading++;
+    else if(status==="downloading")stats.downloading++;
+    else if(["waiting_upload","downloaded"].includes(status))stats.waiting++;
+    else stats.queued++;
+}
+function buildTransferDirectoryTree(items){
+    const root={name:"Files",path:"",folders:[],files:[],stats:emptyDirectoryStats()};
+    const nodes=new Map([["",root]]);
+    (Array.isArray(items)?items:[]).forEach((item,index)=>{
+        const parts=getStructuredRelativePath(item).split("/").filter(Boolean);
+        let node=root,path="";const ancestors=[root];
+        for(const part of parts.slice(0,-1)){
+            path=path?`${path}/${part}`:part;
+            let next=nodes.get(path);
+            if(!next){next={name:part,path,folders:[],files:[],stats:emptyDirectoryStats()};nodes.set(path,next);node.folders.push(next);}
+            node=next;ancestors.push(node);
+        }
+        node.files.push({item,index});addDirectoryItemStats(node.stats,item);
+        for(const parent of ancestors.slice(0,-1))addDirectoryItemStats(parent.stats,item);
+    });
+    const sort=node=>{node.folders.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:"base"}));node.files.sort((a,b)=>getFileName(a.item).localeCompare(getFileName(b.item),undefined,{sensitivity:"base"}));node.folders.forEach(sort);};
+    sort(root);return root;
+}
+
 const ROW_SELECTOR = '[data-torrent-file-row="true"]';
 
-export {num, MAX_REASONABLE_ETA_SECONDS, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isHttpUrl, isYouTubeUrl, PLACEHOLDER_NAMES, isUnresolvedName, LINK_STAGES, STAGES_WITH_PERCENT, TRAY_DOCK_STORAGE_KEY, TRAY_EDGE_GAP_PX, TRAY_DRAG_THRESHOLD_PX, TRAY_DOCK_ANIMATION_MS, clampTrayCoordinate, readSavedTrayDock, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR};
+export {num, MAX_REASONABLE_ETA_SECONDS, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isHttpUrl, isYouTubeUrl, PLACEHOLDER_NAMES, isUnresolvedName, LINK_STAGES, STAGES_WITH_PERCENT, TRAY_DOCK_STORAGE_KEY, TRAY_EDGE_GAP_PX, TRAY_DRAG_THRESHOLD_PX, TRAY_DOCK_ANIMATION_MS, clampTrayCoordinate, readSavedTrayDock, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR, STRUCTURED_DIRECTORY_SOURCES, getStructuredRelativePath, itemDownloadBytes, itemUploadBytes, buildTransferDirectoryTree};

@@ -4,7 +4,7 @@ import {API_URL, iconBtn, iconBtnDanger} from "../constants.js";
 import {formatFileSize, getFileIcon, getToken} from "../utils.js";
 import {uploadPercent as confirmedUploadPercent, displayPercent} from "../uploadProgress.js";
 
-import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR} from "./uploadTrayHelpers.js";
+import {num, nullableMetric, normalizePath, leafOf, getFileName, getTorrentKey, getItemSize, isAlreadyUploadedSkip, isItemDownloadComplete, isYouTubeUrl, isUnresolvedName, STAGES_WITH_PERCENT, formatLinkStage, belongsToTorrent, getItemProgress, DOWNLOAD_FILL, UPLOAD_FILL, TEXT, ITEM_STATUS, ROW_SELECTOR, STRUCTURED_DIRECTORY_SOURCES, buildTransferDirectoryTree} from "./uploadTrayHelpers.js";
 
 /* -------------------------------------------------------------------------- */
 /*  Small building blocks                                                     */
@@ -1076,6 +1076,62 @@ function expandBrowserFileQueue(job) {
     });
 }
 
+
+function directoryPercent(value){const n=Number(value);return Number.isFinite(n)?`${Math.max(0,Math.min(100,n)).toFixed(1)}%`:"0.0%";}
+function DirectoryProgress({label,bytes,total,fillClassName,textClassName}){
+    const percent=total>0?Math.min(100,bytes*100/total):0;
+    return <div className="min-w-0 space-y-1"><div className="flex min-w-0 items-center justify-between gap-2 text-[10px]">
+        <span className={textClassName}>{label}</span><span className="shrink-0 font-mono tabular-nums text-[#a4b9ab]">{total>0?`${formatFileSize(bytes)} / ${formatFileSize(total)} · ${directoryPercent(percent)}`:"Size unavailable"}</span>
+    </div><ProgressBar percent={percent} indeterminate={total<=0} fillClassName={fillClassName}/></div>;
+}
+function DirectoryStatusSummary({stats}){
+    const labels=[[stats.downloading,"downloading"],[stats.uploading,"uploading"],[stats.waiting,"waiting"],[stats.queued,"queued"],[stats.completed,"done"],[stats.failed,"failed"],[stats.skipped,"skipped"]].filter(([n])=>n>0).map(([n,s])=>`${n} ${s}`);
+    return <span className="min-w-0 truncate text-[10px] text-[#789083]">{labels.join(" · ")||"No files"}</span>;
+}
+function TransferDirectoryBrowser({job,items,speeds,onCancelItem,cancelingItems}){
+    const tree=useMemo(()=>buildTransferDirectoryTree(items),[items]);
+    const [path,setPath]=useState(""),[contextMenu,setContextMenu]=useState(null);
+    const nodes=useMemo(()=>{const map=new Map();const visit=node=>{map.set(node.path,node);node.folders.forEach(visit);};visit(tree);return map;},[tree]);
+    useEffect(()=>{setPath("");setContextMenu(null);},[job.jobId]);
+    useEffect(()=>{if(nodes.has(path))return;const parts=path.split("/").filter(Boolean);while(parts.length&&!nodes.has(parts.join("/")))parts.pop();setPath(parts.join("/"));},[nodes,path]);
+    useEffect(()=>{
+        if(!contextMenu)return undefined;
+        const close=event=>{if(event.type==="keydown"&&event.key!=="Escape")return;if(event.type==="pointerdown"&&event.target?.closest?.("[data-upload-directory-menu]"))return;setContextMenu(null);};
+        document.addEventListener("pointerdown",close);document.addEventListener("keydown",close);
+        return ()=>{document.removeEventListener("pointerdown",close);document.removeEventListener("keydown",close);};
+    },[contextMenu]);
+    const current=nodes.get(path)||tree;
+    const crumbs=[{name:tree.name,path:""},...path.split("/").filter(Boolean).map((part,i,all)=>({name:part,path:all.slice(0,i+1).join("/")}))];
+    const open=next=>{setPath(next);setContextMenu(null);};
+    const context=(event,folder)=>{event.preventDefault();event.stopPropagation();setContextMenu({path:folder.path,x:Math.max(8,Math.min(event.clientX,window.innerWidth-198)),y:Math.max(8,Math.min(event.clientY,window.innerHeight-124))});};
+    const tone=folder=>folder.stats.failed?"text-[#ff9298]":folder.stats.uploading||folder.stats.downloading?"text-[#d6e8dc]":folder.stats.files&&folder.stats.completed===folder.stats.files?"text-[#3ecf8e]":"text-[#8ca296]";
+    return <section className="mt-3 overflow-hidden rounded-lg border border-[#293b30] bg-[#101713]">
+        <header className="border-b border-[#293b30] bg-[#151d18]/80 px-3 py-2.5">
+            <div className="flex min-w-0 items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><Icon name="folder_open" className="text-[17px] text-[#3ecf8e]"/><span className="truncate text-[12px] font-semibold text-[#e4eee7]">Contents</span><span className="rounded-full border border-[#31483a] bg-[#19251e] px-2 py-0.5 text-[10px] text-[#9ab5a5]">{tree.stats.files} files</span></div><span className="shrink-0 text-[10px] text-[#789083]">Right-click folders for actions</span></div>
+            <nav aria-label="Upload folder path" className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
+                {crumbs.map((crumb,i)=><span key={crumb.path} className="flex shrink-0 items-center gap-1">{i>0&&<Icon name="chevron_right" className="text-[13px] text-[#52665a]"/>}<button type="button" onClick={()=>open(crumb.path)} className={`max-w-[150px] truncate rounded px-1.5 py-1 hover:bg-white/5 ${i===crumbs.length-1?"text-[#dff8e8]":"text-[#8ca296"}`}>{crumb.name}</button></span>)}
+            </nav>
+        </header>
+        <div className="grid grid-cols-1 gap-2 border-b border-[#293b30] bg-[#131c16] px-3 py-2.5 sm:grid-cols-2">
+            <DirectoryProgress label="Folder download" bytes={current.stats.downloadBytes} total={current.stats.downloadTotal} fillClassName={DOWNLOAD_FILL} textClassName="text-[#a9d8bb]"/>
+            <DirectoryProgress label="Folder upload" bytes={current.stats.uploadBytes} total={current.stats.uploadTotal} fillClassName={UPLOAD_FILL} textClassName="text-[#91c9ef]"/>
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-1"><DirectoryStatusSummary stats={current.stats}/><span className="font-mono text-[10px] tabular-nums text-[#789083]">{current.stats.completed}/{current.stats.files} files complete</span></div>
+        </div>
+        <div className="max-h-[340px] overflow-y-auto p-1.5">
+            {!current.folders.length&&!current.files.length?<p className="px-2 py-5 text-center text-[12px] text-[#789083]">This folder is empty.</p>:<div className="space-y-1">
+                {current.folders.map(folder=><button key={folder.path} type="button" onClick={()=>open(folder.path)} onContextMenu={event=>context(event,folder)} className="group grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-md border border-transparent px-2 py-2 text-left transition-colors hover:border-[#2e8058]/40 hover:bg-[#173022]/55 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3ecf8e]">
+                    <Icon name="folder" className="mt-0.5 text-[20px] text-[#75b98f] group-hover:text-[#3ecf8e]"/><span className="min-w-0"><span className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#e1ebe4]">{folder.name}</span><span className={`shrink-0 text-[10px] ${tone(folder)}`}>{folder.stats.files} files</span></span><span className="mt-1 grid grid-cols-2 gap-3 text-[10px] font-mono tabular-nums"><span className="text-[#90ba9f]">↓ {folder.stats.downloadTotal>0?directoryPercent(folder.stats.downloadBytes*100/folder.stats.downloadTotal):"—"}</span><span className="text-[#8bc7e6]">↑ {folder.stats.uploadTotal>0?directoryPercent(folder.stats.uploadBytes*100/folder.stats.uploadTotal):"—"}</span></span><span className="mt-0.5 block"><DirectoryStatusSummary stats={folder.stats}/></span></span>
+                </button>)}
+                {current.files.map(({item,index})=>{const status=String(item.status||"queued").toLowerCase(),terminal=["completed","error","failed","cancelled","skipped"].includes(status);return <div key={`${job.jobId}:directory-file:${index}`} className="rounded-md border border-transparent px-2 py-2 hover:border-[#293b30] hover:bg-white/[0.025]"><ItemRow item={item} status={status} canCancel={!terminal&&!job.isBatchItem&&Boolean(onCancelItem)} canceling={Boolean(cancelingItems?.has(index))} onCancel={()=>onCancelItem?.(index)} defaultDownloadSpeed={index===Number(job.currentIndex)?speeds.downloadSpeed:0} defaultUploadSpeed={index===Number(job.currentIndex)?speeds.uploadSpeed:0} defaultDownloadEta={index===Number(job.currentIndex)?speeds.downloadEta:null} defaultUploadEta={index===Number(job.currentIndex)?speeds.uploadEta:null}/></div>;})}
+            </div>}
+        </div>
+        {contextMenu&&<div data-upload-directory-menu="true" className="fixed z-[220] min-w-[180px] overflow-hidden rounded-lg border border-[#355442] bg-[#101713] py-1 shadow-2xl" style={{left:contextMenu.x,top:contextMenu.y}}>
+            <button type="button" onClick={()=>open(contextMenu.path)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#dce9df] hover:bg-[#1b3827]"><Icon name="folder_open" className="text-[16px] text-[#3ecf8e]"/> Open folder</button>
+            <button type="button" onClick={()=>{try{navigator.clipboard?.writeText(contextMenu.path);}catch{}setContextMenu(null);}} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#a8c2b0] hover:bg-[#1b3827]"><Icon name="content_copy" className="text-[16px]"/> Copy folder path</button>
+        </div>}
+    </section>;
+}
+
 function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCancelItem, cancelingItems, onDismiss}) {
     const {
         isQueued, isActive, itemCount, title, statusText, statusTone, icon, iconTone, percent, transfer, total,
@@ -1104,6 +1160,8 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         && !String(item.message || "").toLowerCase().includes("merging")
         && num(item.download_transfer ?? item.transfer) > 0);
     const playlistUploading = items.some((item) => item.status === "uploading");
+    const structuredSourceType=String(job.ingestionType||torrents[0]?.sourceType||"").toLowerCase();
+    const showDirectoryBrowser=!waitingPosition&&STRUCTURED_DIRECTORY_SOURCES.has(structuredSourceType)&&items.length>0;
     const canPause = job.kind === "file"
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
@@ -1258,28 +1316,11 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 </div>}
 
 
-                {!waitingPosition && (torrents.length > 0 || job.ingestionType === "google_drive_folder" || (job.ingestionType === "http_directory" || job.ingestionType === "youtube_playlist")) && (itemCount > 1 || ["http_directory", "google_drive_folder", "youtube_playlist"].includes(job.ingestionType)) && items.length > 0 && <div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
-                    {items.map((item, i) => {
-                        const itemStatus = String(item.status || "queued");
-                        const terminal = ["completed", "error", "failed", "cancelled", "skipped"].includes(itemStatus);
-                        const itemIndex = i;
-                        const canCancelFile = !job.isBatchItem && !terminal
-                            && ["queued", "waiting_slot", "connecting", "downloading", "downloaded", "waiting_upload", "uploading"].includes(itemStatus);
-                        return <ItemRow
-                            key={`${getFileName(item)}-${i}`}
-                            item={item}
-                            status={itemStatus}
-                            isYouTubePlaylist={isYouTubePlaylist}
-                            canCancel={canCancelFile}
-                            canceling={Boolean(cancelingItems?.has(itemIndex))}
-                            onCancel={() => onCancelItem?.(itemIndex)}
-                            defaultDownloadSpeed={i === Number(job.currentIndex) ? downloadSpeed : 0}
-                            defaultUploadSpeed={i === Number(job.currentIndex) ? uploadSpeed : 0}
-                            defaultDownloadEta={i === Number(job.currentIndex) ? downloadEta : null}
-                            defaultUploadEta={i === Number(job.currentIndex) ? uploadEta : null}
-                        />;
-                    })}
+                {showDirectoryBrowser&&<TransferDirectoryBrowser job={job} items={items} speeds={{downloadSpeed,uploadSpeed,downloadEta,uploadEta}} onCancelItem={onCancelItem} cancelingItems={cancelingItems}/>}
+                {!showDirectoryBrowser&&!waitingPosition&&(torrents.length>0||job.ingestionType==="google_drive_folder"||job.ingestionType==="youtube_playlist")&&(itemCount>1||["google_drive_folder","youtube_playlist"].includes(job.ingestionType))&&items.length>0&&<div className="mt-2.5 space-y-0.5 rounded-lg border border-[#29362e] bg-black/10 p-1.5">
+                    {items.map((item,i)=>{const itemStatus=String(item.status||"queued"),terminal=["completed","error","failed","cancelled","skipped"].includes(itemStatus);return <ItemRow key={`${getFileName(item)}-${i}`} item={item} status={itemStatus} isYouTubePlaylist={isYouTubePlaylist} canCancel={!job.isBatchItem&&!terminal} canceling={Boolean(cancelingItems?.has(i))} onCancel={()=>onCancelItem?.(i)} defaultDownloadSpeed={i===Number(job.currentIndex)?downloadSpeed:0} defaultUploadSpeed={i===Number(job.currentIndex)?uploadSpeed:0} defaultDownloadEta={i===Number(job.currentIndex)?downloadEta:null} defaultUploadEta={i===Number(job.currentIndex)?uploadEta:null}/>;})}
                 </div>}
+
             </div>
 
         </div>
