@@ -30,6 +30,7 @@ from core.ingestion.sources import preview_torrent_files, is_google_drive_folder
 from core.ingestion.groups import cancel_group_file_tasks, global_transfer_slot
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
+from core.ingestion.mediafire import is_mediafire_url, resolve_mediafire_download
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
     is_active_ticket, guard_disk_space, drain_task,
@@ -199,6 +200,7 @@ async def upload_link(
     selected_playlist_videos: dict[int, str] | None = None
     is_playlist = is_youtube_playlist(raw_link)
     is_drive_folder = is_google_drive_folder_url(raw_link)
+    is_mediafire = is_mediafire_url(raw_link)
     selected_drive_files: dict[int, tuple[str, str]] | None = None
     if is_drive_folder and playlist_selection is not None:
         if selected_files or selected_videos or playlist_selection.get("selected_videos") is not None:
@@ -252,6 +254,8 @@ async def upload_link(
             if not selected_http_files or min(selected_http_files) < 0:
                 raise HTTPException(status_code=400, detail="Select at least one valid directory file")
         raw_name = unquote(Path(parsed_link.path).name).strip() or (parsed_link.hostname or "Link import")
+        if is_mediafire:
+            raw_name = unquote(parsed_link.path.rstrip("/").split("/")[-2] if parsed_link.path.rstrip("/").endswith("/file") else parsed_link.path.rstrip("/").split("/")[-1]) or "MediaFire file"
 
     link_name: str = raw_name.replace("\\", "/").rsplit("/", 1)[-1].strip()[:255] or "Link import"
     source_host: str = (parsed_link.hostname or "").lower().removeprefix("www.")
@@ -389,7 +393,7 @@ async def upload_link(
         directory=str(directory_obj.path),
         batch_id=batch_id,
     )
-    import_kind: str = "torrent" if is_magnet else "youtube-playlist" if is_playlist else "youtube" if is_youtube else "http-link"
+    import_kind: str = "torrent" if is_magnet else "youtube-playlist" if is_playlist else "youtube" if is_youtube else "mediafire" if is_mediafire else "http-link"
     write_log(
         "INFO",
         Database,
@@ -444,11 +448,11 @@ async def upload_link(
             )
             is_direct_http_file = (
                 not is_magnet and not is_youtube and not is_playlist
-                and not is_drive_folder and not is_google_drive_file
+                and not is_drive_folder and not is_google_drive_file and not is_mediafire
             )
             is_managed_media_file = (
                 not is_magnet and not is_playlist and not is_drive_folder
-                and (is_youtube or is_google_drive_file)
+                and (is_youtube or is_google_drive_file or is_mediafire)
             )
             if is_direct_http_file:
                 await upload_manager.register_file_task(
@@ -459,7 +463,7 @@ async def upload_link(
                     defer_admission=True,
                 )
 
-            managed_media_source_type = "youtube" if is_youtube else "google_drive"
+            managed_media_source_type = "youtube" if is_youtube else "google_drive" if is_google_drive_file else "mediafire"
             managed_media_task_root: Path | None = None
             if is_managed_media_file:
                 managed_media_task_root = (
@@ -507,7 +511,7 @@ async def upload_link(
                                 message="Downloading YouTube video" if is_youtube else "Downloading Google Drive file",
                             )
                             await run_import(
-                                verify_reserved_size=is_google_drive_file,
+                                verify_reserved_size=is_google_drive_file or is_mediafire,
                                 queue_slot_held=True,
                                 staging_directory=task_root,
                             )
