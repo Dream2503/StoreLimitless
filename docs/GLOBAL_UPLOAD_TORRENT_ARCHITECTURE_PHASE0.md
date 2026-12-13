@@ -216,3 +216,10 @@ Retain and extend `tests/test_upload_manager.py`, `tests/test_torrent_metadata.p
 - No application source, test, configuration, or README behavior was changed in this phase.
 - Tests were not executed: Phase 0 is a source/documentation audit, and this GitHub-only inspection path does not provide a repository runtime for executing the test suite. Existing CI coverage and required new tests are listed above.
 - The isolated-session design is a candidate supported by libtorrent's per-session duplicate rule, but **concurrent same-info-hash isolation is not yet proven by this repository's tests**. Do not remove `native_lock` until the new native regression passes on the pinned CI binding.
+
+
+### Peer-aware piece selection and hash-failure recovery
+
+Every piece intersecting the selected file is assigned equal normal priority (4), while unselected-file pieces remain at zero. Libtorrent's own peer-aware picker can then select whichever selected-file pieces are currently available from connected peers; file order is not used as a download sequence. Discord parts remain independently gated by have_piece() for every intersecting piece and are uploaded as soon as their bytes are verified and flushed. Upload completion is indexed by original part number, so final references are emitted in file order even when downloads and uploads complete out of order.
+
+A hash_failed_alert is a normal rejected-peer-data event. Libtorrent discards the failed piece and can request it again; the reader invalidates only that piece's cached read/flush state, waits for it to become verified again, and retries its part upload. A matching file_error_alert remains a fatal native storage failure. The full selected-file staging reservation remains held until all native and upload workers drain, the handle/session are detached, and the complete task root is removed.

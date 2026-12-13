@@ -20,15 +20,17 @@ from core.transfers.upload_scheduler import FairUploadScheduler
 
 
 class read_piece_alert:
-    def __init__(self, piece, data):
+    def __init__(self, piece, data, handle):
         self.piece = piece
+        self.handle = handle
         self.buffer = data
         self.size = len(data)
         self.error = None
 
 
 class cache_flushed_alert:
-    pass
+    def __init__(self, handle):
+        self.handle = handle
 
 
 class _Session:
@@ -60,7 +62,7 @@ class _Handle:
         return piece in self.ready
 
     def flush_cache(self):
-        self.session.alerts.append(cache_flushed_alert())
+        self.session.alerts.append(cache_flushed_alert(self))
 
     def read_piece(self, piece):
         if piece not in self.ready:
@@ -68,7 +70,7 @@ class _Handle:
         self.reads.append(piece)
         start = piece * self.piece_length
         payload = self.torrent_bytes[start:start + self.piece_length]
-        self.session.alerts.append(read_piece_alert(piece, payload))
+        self.session.alerts.append(read_piece_alert(piece, payload, self))
 
 
 class _SharedStorage:
@@ -181,7 +183,7 @@ async def _run_file(
     )
     progress = object()
     producer = object()
-    state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0}
+    state = {"downloaded": 0, "upload_started_early": False, "max_ahead": 0, "download_order": []}
     available_order = list(available_order) if available_order is not None else None
 
     def acknowledge_part(part_index, _uploaded):
@@ -209,13 +211,14 @@ async def _run_file(
             iterations += 1
             if iterations > 20000:
                 raise TimeoutError(f"simulated torrent worker stalled: {name}")
-            missing = [piece for piece in window.active_pieces if piece not in handle.ready]
+            missing = [piece for piece in layout.file_pieces if piece not in handle.ready]
             if available_order is not None:
                 requested = set(missing)
                 ordered = [piece for piece in available_order if piece in requested]
                 missing = ordered + [piece for piece in missing if piece not in ordered]
             for piece in missing[:max(1, int(download_batch))]:
                 handle.ready.add(piece)
+                state["download_order"].append(piece)
                 window.piece_completed(piece)
 
             await uploader.submit_ready_parts()
@@ -242,6 +245,7 @@ async def _run_file(
             "max_ahead": state["max_ahead"],
             "window_bytes": window.window_bytes,
             "piece_length": piece_length,
+            "download_order": state["download_order"],
         }
     finally:
         await uploader.close()
@@ -283,6 +287,8 @@ class TorrentPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
             available_order=[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
         )
         self.assertEqual(result["uploaded"], 128)
+        self.assertTrue(result["upload_started_early"])
+        self.assertEqual(result["download_order"][0], 15)
         self.assertEqual(len(result["references"]), 16)
         self.assertEqual(
             result["references"],

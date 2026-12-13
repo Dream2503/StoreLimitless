@@ -94,25 +94,14 @@ class TorrentPieceLayout:
 
 
 class TorrentDownloadWindow:
-    """Request a bounded rotating set of missing pieces within the upload window.
+    """Make every selected-file piece eligible for libtorrent's peer-aware picker."""
 
-    Torrent pieces can arrive out of order and are independently hash-verified.
-    The fixed Discord file-part layout is unchanged: a part is ready only after
-    every native piece intersecting that exact byte range has been verified.
-    """
-
-    def __init__(
-        self,
-        handle,
-        layout: TorrentPieceLayout,
-        piece_count: int,
-        *,
-        chunks_ahead: int = 2,
-        pieces_ahead: int = 8,
-    ):
+    def __init__(self, handle, layout: TorrentPieceLayout, piece_count: int, *, chunks_ahead: int = 2, pieces_ahead: int = 8):
         self.handle = handle
         self.layout = layout
         self.piece_count = int(piece_count)
+        # Keep old keyword arguments for call-site compatibility. The complete
+        # selected file and its boundary allowance are already reserved on disk.
         self.chunks_ahead = max(1, int(chunks_ahead))
         self.pieces_ahead = max(1, int(pieces_ahead))
         self.window_bytes = self.chunks_ahead * layout.chunk_size + 2 * layout.piece_length
@@ -120,63 +109,25 @@ class TorrentDownloadWindow:
         self.acknowledged_parts: set[int] = set()
         self.active_pieces: frozenset[int] = frozenset()
         self._priorities: tuple[int, ...] | None = None
-        self._cursor = 0
         if self.piece_count < 0 or any(piece >= self.piece_count for piece in layout.file_pieces):
             raise ValueError("Torrent piece count does not cover the selected file")
         if not callable(getattr(handle, "prioritize_pieces", None)):
-            raise RuntimeError(
-                "Installed libtorrent binding must support prioritize_pieces for bounded torrent backpressure"
-            )
+            raise RuntimeError("Installed libtorrent binding must support prioritize_pieces")
         self.update_priorities()
 
-    def _acknowledged_contiguous_bytes(self) -> int:
-        contiguous = 0
-        for part in self.layout.parts:
-            if part.index not in self.acknowledged_parts:
-                break
-            contiguous = part.offset + part.length
-        return contiguous
-
-    def _candidate_pieces(self) -> list[int]:
-        if not self.layout.file_pieces:
-            return []
-        contiguous = self._acknowledged_contiguous_bytes()
-        byte_limit = min(self.layout.file_size, contiguous + self.window_bytes)
-        absolute_start = self.layout.file_offset + contiguous
-        absolute_end = self.layout.file_offset + byte_limit
-        candidates = [
-            piece for piece in self.layout.file_pieces
-            if piece * self.layout.piece_length < absolute_end
-            and (piece + 1) * self.layout.piece_length > absolute_start
-        ]
-        if not candidates:
-            return []
-        start = self._cursor % len(candidates)
-        return candidates[start:] + candidates[:start]
-
     def update_priorities(self) -> tuple[int, ...]:
-        """Keep outstanding priorities stable and refill only verified slots."""
-        required = {
-            piece for piece in self.active_pieces
-            if not self.handle.have_piece(piece)
-        }
-        candidates = self._candidate_pieces()
-        for piece in candidates:
-            if len(required) >= self.pieces_ahead:
-                break
-            if not self.handle.have_piece(piece):
-                required.add(piece)
+        """Give every selected-file piece equal priority; disable all others."""
         priorities = [0] * self.piece_count
-        for piece in required:
-            priorities[piece] = 7
+        for piece in self.layout.file_pieces:
+            priorities[piece] = 4
         result = tuple(priorities)
         if result != self._priorities:
             if self.piece_count:
                 self.handle.prioritize_pieces(list(result))
             self._priorities = result
-        self.active_pieces = frozenset(required)
-        if candidates:
-            self._cursor = (self._cursor + max(1, len(required))) % len(candidates)
+        self.active_pieces = frozenset(
+            piece for piece in self.layout.file_pieces if not self.handle.have_piece(piece)
+        )
         return result
 
     def update_uploaded_bytes(self, uploaded_bytes: int) -> tuple[int, ...]:
@@ -187,23 +138,31 @@ class TorrentDownloadWindow:
         return self.update_priorities()
 
     def acknowledge_part(self, part_index: int) -> int:
-        """Record any part acknowledgement; only the contiguous prefix frees budget."""
+        """Count out-of-order acknowledgements by original part index."""
         index = int(part_index)
         if index < 0 or index >= len(self.layout.parts):
             raise ValueError("Acknowledged torrent part index is outside the file layout")
         self.acknowledged_parts.add(index)
-        contiguous = self._acknowledged_contiguous_bytes()
-        self.uploaded_bytes = contiguous
+        self.uploaded_bytes = sum(
+            part.length for part in self.layout.parts if part.index in self.acknowledged_parts
+        )
         self.update_priorities()
-        return contiguous
+        return self.uploaded_bytes
 
     def piece_completed(self, piece: int) -> tuple[int, ...]:
-        """Release a verified piece slot and request another missing piece."""
+        """Refresh missing-piece state after libtorrent verifies a piece."""
         if int(piece) not in self.layout.file_pieces:
             return tuple(self._priorities or ())
-        return self.update_priorities()
+        self.active_pieces = frozenset(
+            candidate for candidate in self.layout.file_pieces if not self.handle.have_piece(candidate)
+        )
+        return tuple(self._priorities or ())
 
 
+
+
+class TorrentPieceRetryableError(OSError):
+    """A hash-rejected piece that libtorrent may successfully download again."""
 
 
 class TorrentPieceReader:
@@ -305,22 +264,19 @@ class TorrentPieceReader:
             future.set_exception(failure)
 
     async def _dispatch_alerts(self) -> None:
-        """Demultiplex this handle's out-of-order alerts to their waiting readers."""
+        """Demultiplex native alerts; peer hash rejects are retryable, not disk failures."""
         async with self._alert_lock:
             for alert in self.session.pop_alerts():
                 name = type(alert).__name__
-                if name in {"read_piece_alert", "cache_flushed_alert",
-                            "file_error_alert", "hash_failed_alert"}:
+                if name in {"read_piece_alert", "cache_flushed_alert", "file_error_alert", "hash_failed_alert"}:
                     if not self._alert_belongs_to_handle(alert):
                         continue
-
                 if name == "read_piece_alert":
                     piece = int(alert.piece)
                     try:
                         data = self._alert_bytes(alert, piece)
                     except Exception as error:
-                        data = None
-                        failure = error
+                        data, failure = None, error
                     else:
                         failure = None
                     async with self._request_lock:
@@ -338,12 +294,25 @@ class TorrentPieceReader:
                     future = self._flush_future
                     if future is not None and not future.done():
                         future.set_result(None)
-                elif name in {"file_error_alert", "hash_failed_alert"}:
-                    # These alerts describe storage/hash operations for this
-                    # torrent, not read_piece responses from unrelated handles.
+                elif name == "hash_failed_alert":
+                    # Libtorrent discards peer data that fails SHA verification
+                    # and requests it again. Invalidate only the affected piece.
+                    piece = int(getattr(alert, "piece_index", getattr(alert, "piece", -1)))
+                    self._flushed_pieces.discard(piece)
+                    self._piece_cache.pop(piece, None)
+                    async with self._request_lock:
+                        future = self._pending_reads.pop(piece, None)
+                        if future is not None and not future.done():
+                            message = getattr(alert, "message", None)
+                            message = message() if callable(message) else message
+                            future.set_exception(TorrentPieceRetryableError(
+                                f"Torrent piece {piece} failed hash verification and must be re-downloaded: {str(message or alert)}"
+                            ))
+                elif name == "file_error_alert":
                     await self._fail_pending(
                         self._alert_failure(alert, operation="verified-piece read/flush")
                     )
+
 
     async def _read_piece(self, piece: int) -> bytes:
         if not self.handle.have_piece(piece):
@@ -382,42 +351,59 @@ class TorrentPieceReader:
         return await asyncio.shield(future)
 
     async def flush_verified_pieces(self, pieces: set[int] | tuple[int, ...]) -> None:
-        """Flush a ready batch before requesting read_piece() buffers for those pieces."""
+        """Wait for hash-rejected pieces to be re-downloaded, then flush verified data."""
         required = {int(piece) for piece in pieces}
         if not required:
             return
-        if any(not self.handle.have_piece(piece) for piece in required):
-            raise RuntimeError("Cannot flush a torrent piece before it is complete and hash-verified")
-        if required.issubset(self._flushed_pieces):
-            return
+        deadline = monotonic() + self.timeout
         async with self._flush_lock:
-            if required.issubset(self._flushed_pieces):
-                return
-            if any(not self.handle.have_piece(piece) for piece in required):
-                raise RuntimeError("Torrent piece readiness changed before the native flush")
-            future = asyncio.get_running_loop().create_future()
-            self._flush_future = future
-            try:
-                self.handle.flush_cache()
-                deadline = monotonic() + self.timeout
-                while not future.done() and monotonic() < deadline:
-                    await self._dispatch_alerts()
+            while True:
+                missing = {piece for piece in required if not self.handle.have_piece(piece)}
+                if missing:
+                    self._flushed_pieces.difference_update(missing)
+                    for piece in missing:
+                        self._piece_cache.pop(piece, None)
+                    while missing and monotonic() < deadline:
+                        await self._dispatch_alerts()
+                        missing = {piece for piece in required if not self.handle.have_piece(piece)}
+                        if missing:
+                            await asyncio.sleep(0.05)
+                    if missing:
+                        raise TimeoutError(
+                            "Timed out waiting for libtorrent to re-download hash-rejected "
+                            f"torrent pieces {sorted(missing)}"
+                        )
+                if required.issubset(self._flushed_pieces):
+                    return
+                future = asyncio.get_running_loop().create_future()
+                self._flush_future = future
+                try:
+                    self.handle.flush_cache()
+                    while not future.done() and monotonic() < deadline:
+                        await self._dispatch_alerts()
+                        if not future.done():
+                            await asyncio.sleep(0.005)
                     if not future.done():
-                        await asyncio.sleep(0.005)
-                if not future.done():
-                    future.set_exception(TimeoutError("Timed out waiting for torrent cache_flushed_alert"))
-                await asyncio.shield(future)
-                self._flushed_pieces.update(required)
-            finally:
-                if self._flush_future is future:
-                    self._flush_future = None
+                        raise TimeoutError("Timed out waiting for torrent cache_flushed_alert")
+                    await asyncio.shield(future)
+                    # A hash_failed_alert may be delivered in the same alert batch
+                    # as cache_flushed_alert. Do not mark a rejected piece flushed.
+                    if all(self.handle.have_piece(piece) for piece in required):
+                        self._flushed_pieces.update(required)
+                        return
+                finally:
+                    if self._flush_future is future:
+                        self._flush_future = None
+                if monotonic() >= deadline:
+                    raise TimeoutError("Timed out waiting for hash-verified torrent pieces after cache flush")
+
 
     async def read_part(self, part: TorrentPart) -> bytes:
         """Assemble exactly one file-relative part from its verified absolute pieces."""
         if not self.layout.part_ready(self.handle, part):
-            raise RuntimeError(f"Torrent upload part {part.index + 1} was requested before all pieces were ready")
+            raise TorrentPieceRetryableError(f"Torrent upload part {part.index + 1} is waiting for hash-verified pieces")
         if not set(part.pieces).issubset(self._flushed_pieces):
-            raise RuntimeError(f"Torrent upload part {part.index + 1} has not been flushed to native storage")
+            raise TorrentPieceRetryableError(f"Torrent upload part {part.index + 1} needs a fresh native cache flush")
         if part.length <= 0:
             return b""
 
@@ -512,6 +498,8 @@ class ProgressiveTorrentUploader:
         filename = f"{self.filename}.part{part_number:03d}"
         while True:
             try:
+                # Re-verify and flush before occupying a shared Discord slot.
+                await self.reader.flush_verified_pieces(set(part.pieces))
                 schedule = getattr(self.storage, "upload_part", None)
                 if callable(schedule):
                     reference = await schedule(

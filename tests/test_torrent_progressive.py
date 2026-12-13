@@ -18,8 +18,9 @@ from core.torrent.pieces import (
 
 
 class read_piece_alert:
-    def __init__(self, piece, data):
+    def __init__(self, piece, data, handle):
         self.piece = piece
+        self.handle = handle
         self.buffer = data
         self.size = len(data)
         self.error = None
@@ -35,7 +36,8 @@ class _Session:
 
 
 class cache_flushed_alert:
-    pass
+    def __init__(self, handle):
+        self.handle = handle
 
 
 class _Handle:
@@ -53,7 +55,7 @@ class _Handle:
         self.piece_priorities = list(map(int, priorities))
 
     def flush_cache(self):
-        self.session.alerts.append(cache_flushed_alert())
+        self.session.alerts.append(cache_flushed_alert(self))
 
     def have_piece(self, piece):
         return piece in self.ready
@@ -64,7 +66,7 @@ class _Handle:
         self.reads.append(piece)
         start = piece * self.piece_length
         data = self.torrent_bytes[start:start + self.piece_length]
-        self.session.alerts.append(read_piece_alert(piece, data))
+        self.session.alerts.append(read_piece_alert(piece, data, self))
 
 
 class _Storage:
@@ -136,68 +138,43 @@ class TorrentPieceLayoutTests(unittest.TestCase):
 
 
 class TorrentDownloadWindowTests(unittest.TestCase):
-    def test_rotating_piece_request_set_is_bounded(self):
+    def test_all_selected_file_pieces_are_requested_at_equal_priority(self):
         session = _Session()
         handle = _Handle(session, bytes(range(128)), 8)
         layout = TorrentPieceLayout(0, 128, 8, 8)
         window = TorrentDownloadWindow(handle, layout, 16, chunks_ahead=2, pieces_ahead=3)
-        self.assertEqual(window.active_pieces, frozenset({0, 1, 2}))
-        self.assertLessEqual(len(window.active_pieces), 3)
+        self.assertEqual(window.active_pieces, frozenset(range(16)))
+        self.assertEqual(handle.piece_priorities, [4] * 16)
 
-    def test_verified_piece_releases_slot_without_waiting_for_earlier_gap(self):
+    def test_later_verified_part_is_eligible_while_first_part_is_missing(self):
         session = _Session()
         handle = _Handle(session, bytes(range(128)), 8)
         layout = TorrentPieceLayout(0, 128, 8, 8)
-        window = TorrentDownloadWindow(handle, layout, 16, chunks_ahead=2, pieces_ahead=3)
-        handle.ready.add(2)
-        window.piece_completed(2)
-        self.assertNotIn(2, window.active_pieces)
-        self.assertLessEqual(len(window.active_pieces), 3)
-        handle.ready.add(3)
-        self.assertTrue(layout.part_ready(handle, layout.parts[3]))
-        self.assertNotIn(1, handle.ready)
+        window = TorrentDownloadWindow(handle, layout, 16)
+        handle.ready.update({8, 9, 10, 11, 12, 13, 14, 15})
+        window.piece_completed(15)
+        self.assertTrue(layout.part_ready(handle, layout.parts[8]))
+        self.assertFalse(layout.part_ready(handle, layout.parts[0]))
+        self.assertEqual(handle.piece_priorities, [4] * 16)
 
-    def test_out_of_order_part_ack_does_not_release_contiguous_window(self):
+    def test_out_of_order_acknowledgements_are_counted_by_part_index(self):
         session = _Session()
         handle = _Handle(session, b"abcdefghijklmnopqrstuvwx", 4)
         layout = TorrentPieceLayout(0, 24, 4, 4)
-        window = TorrentDownloadWindow(handle, layout, 6, chunks_ahead=2, pieces_ahead=8)
-        self.assertEqual(window.acknowledge_part(3), 0)
-        self.assertIn(3, window.acknowledged_parts)
-        self.assertEqual(window.uploaded_bytes, 0)
-
-    def test_window_handles_non_aligned_file_offsets_and_chunk_boundaries(self):
-        session = _Session()
-        handle = _Handle(session, b"0123456789ABCDEFGHIJKLMNOP", 8)
-        layout = TorrentPieceLayout(3, 17, 8, 5)
-        window = TorrentDownloadWindow(handle, layout, 4, chunks_ahead=1)
-        expected = set(layout.parts[0].pieces)
-        self.assertTrue(all(handle.piece_priorities[piece] == 7 for piece in expected))
-        self.assertTrue(all(
-            priority == (7 if piece in expected else 0)
-            for piece, priority in enumerate(handle.piece_priorities)
-        ))
-
-    def test_out_of_order_upload_acknowledgements_do_not_skip_the_missing_prefix(self):
-        session = _Session()
-        handle = _Handle(session, b"abcdefghijklmnopqrstuvwx", 4)
-        layout = TorrentPieceLayout(0, 24, 4, 4)
-        window = TorrentDownloadWindow(handle, layout, 6, chunks_ahead=2, pieces_ahead=8)
-        self.assertEqual(window.acknowledge_part(2), 0)
-        self.assertEqual(window.acknowledge_part(1), 0)
+        window = TorrentDownloadWindow(handle, layout, 6)
+        self.assertEqual(window.acknowledge_part(3), 4)
+        self.assertEqual(window.acknowledge_part(1), 8)
         self.assertEqual(window.acknowledge_part(0), 12)
-        self.assertEqual(window.acknowledged_parts, {0, 1, 2})
+        self.assertEqual(window.acknowledged_parts, {0, 1, 3})
 
-    def test_acknowledgement_cannot_move_window_backwards_or_past_file_end(self):
+    def test_piece_priorities_exclude_unselected_neighbor_pieces(self):
         session = _Session()
-        handle = _Handle(session, b"abcdefgh", 4)
-        layout = TorrentPieceLayout(0, 8, 4, 4)
-        window = TorrentDownloadWindow(handle, layout, 2)
-        window.update_uploaded_bytes(4)
-        with self.assertRaises(ValueError):
-            window.update_uploaded_bytes(0)
-        with self.assertRaises(ValueError):
-            window.update_uploaded_bytes(9)
+        handle = _Handle(session, bytes(range(96)), 8)
+        layout = TorrentPieceLayout(16, 24, 8, 8)
+        TorrentDownloadWindow(handle, layout, 12)
+        self.assertEqual(handle.piece_priorities, [0, 0, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0])
+
+
 
 
 class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
@@ -207,7 +184,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, data, 4, ready={0})
         layout = TorrentPieceLayout(0, 8, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        with self.assertRaisesRegex(RuntimeError, "before all pieces"):
+        with self.assertRaisesRegex(OSError, "waiting for hash-verified pieces"):
             await reader.read_part(layout.parts[0])
         self.assertEqual(handle.reads, [])
 
@@ -243,7 +220,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         handle = _Handle(session, b"abcdefgh", 4, ready={0})
         layout = TorrentPieceLayout(0, 8, 4, 8)
         reader = TorrentPieceReader(handle, session, layout)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(OSError):
             await reader.read_part(layout.parts[0])
         self.assertEqual(handle.reads, [])
 
@@ -276,7 +253,7 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         session.alerts.extend([file_error_alert(), hash_failed_alert()])
         self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
 
-    async def test_matching_hash_failure_fails_pending_reads_with_piece_context(self):
+    async def test_hash_failure_waits_for_libtorrent_to_redownload_piece(self):
         session = _Session()
         handle = _Handle(session, b"abcdefgh", 4, ready={0, 1})
         layout = TorrentPieceLayout(0, 8, 4, 8)
@@ -288,11 +265,19 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
                 self.handle = handle
                 self.piece_index = 1
             def message(self):
-                return "piece hash mismatch"
+                return "50f72e hash for piece 1 failed"
 
         session.alerts.append(hash_failed_alert())
-        with self.assertRaisesRegex(RuntimeError, "piece 1 failed its hash check"):
-            await reader.read_part(layout.parts[0])
+        handle.ready.remove(1)
+        async def redownload():
+            await asyncio.sleep(0.03)
+            handle.ready.add(1)
+        retry = asyncio.create_task(redownload())
+        await reader.flush_verified_pieces({0, 1})
+        await retry
+        self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
+        self.assertEqual(handle.reads, [0, 1])
+
 
     async def test_matching_storage_failure_preserves_native_error_details(self):
         session = _Session()

@@ -402,8 +402,8 @@ async def download_torrent_tasks(
                     )
 
                     def acknowledge_part(part_index: int, _uploaded_bytes: int) -> None:
-                        # Record out-of-order acknowledgements immediately; only a
-                        # contiguous prefix is allowed to advance the native byte window.
+                        # Record successful acknowledgements by original part index.
+                        # Piece selection spans the complete selected file.
                         download_window.acknowledge_part(part_index)
 
                     def acknowledge_upload(uploaded_bytes: int) -> None:

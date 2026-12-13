@@ -2282,3 +2282,6 @@ The global transfer gate does not replace disk-capacity admission. The active ta
 
 
 **Transfer progress reporting:** Torrent download counters use libtorrent's default `file_progress()` byte granularity so partially received blocks appear in the tray instead of waiting for an entire piece to pass its hash check. The more expensive byte-accurate query is sampled at 10 Hz; piece verification remains a separate gate for progressive Discord uploads. Grouped imports report parent progress across both download and upload phases, while each child row retains its separate phase counters and speeds.
+
+
+**Torrent peer selection and hash retries:** Every piece intersecting the selected file receives equal normal priority (4), and pieces outside the selected file remain at priority zero. Libtorrent's peer-aware picker can download whichever selected-file pieces connected peers advertise, including later file ranges before earlier ones. Each Discord part is uploaded as soon as every intersecting piece is verified and flushed. Part acknowledgements may arrive out of order, but the final reference list remains ordered by original part index. A hash_failed_alert indicates rejected peer data: that piece is invalidated and re-downloaded by libtorrent rather than failing the entire file. Native file_error_alert remains a fatal storage error.
