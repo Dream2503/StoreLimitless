@@ -14,6 +14,9 @@ from requests.exceptions import ConnectionError
 # Import-time placeholders only: this test does not connect to a production DB.
 env = ModuleType("core.utils.env")
 env.GOOGLE_API_KEY = ""
+env.SECRET_KEY = ""
+env.JWT_SECRET = ""
+env.APP_SECRET = ""
 env.DISCORD_TOKEN = ""
 env.DISCORD_FILE_DUMP_IDS = ()
 env.DATABASE_URL = ""
