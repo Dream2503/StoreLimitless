@@ -11,7 +11,7 @@ import re
 from traceback import format_exc
 from typing import cast
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from urllib.parse import parse_qs, unquote, urlparse, ParseResult
 from uuid import uuid4
 
@@ -40,6 +40,12 @@ from core.ingestion.queue import (
 )
 from core.ingestion.task_models import FileTaskStatus, TERMINAL_TASK_STATUSES
 from core.media_process import media_operation, run_blocking_drained
+
+
+@asynccontextmanager
+async def _empty_upload_slot():
+    """Reuse a caller-owned upload slot without admitting or releasing another lease."""
+    yield
 
 
 async def download_processed_link(file: File, link: str, selected_torrent_files: set[int] | None = None, *, playlist_metrics: bool = False, queue_slot_held: bool = False, staging_directory: Path | None = None) -> AsyncGenerator[Progress]:
