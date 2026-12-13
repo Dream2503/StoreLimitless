@@ -10,7 +10,6 @@ from requests import Response
 
 from core.ingestion.http_stream import stream_response
 from core.ingestion.download import download_unprocessed_link
-from core.ingestion.download import download_unprocessed_link
 
 
 def _response(status: int, headers: dict[str, str], chunks):
