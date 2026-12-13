@@ -305,14 +305,14 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         class failing_handle(_Handle):
             def read_piece(self, piece):
                 self.reads.append(piece)
-                class failed_read_piece_alert:
+                class read_piece_alert:
                     def __init__(self, piece, native_handle):
                         self.piece = piece
                         self.buffer = None
                         self.size = 0
                         self.error = "permission denied"
                         self.handle = native_handle
-                self.session.alerts.append(failed_read_piece_alert(piece, self))
+                self.session.alerts.append(read_piece_alert(piece, self))
 
         handle = failing_handle(session, b"abcdefgh", 4, ready={0, 1})
         reader = TorrentPieceReader(handle, session, layout)
