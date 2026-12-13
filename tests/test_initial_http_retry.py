@@ -56,6 +56,8 @@ class InitialHTTPConnectionRetryTests(unittest.TestCase):
                 return self
             async def __aexit__(self, *_args):
                 return False
+            async def aclose(self):
+                return None
             def __aiter__(self):
                 async def values():
                     yield SimpleNamespace(name="file.bin")
