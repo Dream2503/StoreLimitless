@@ -244,6 +244,94 @@ class TorrentPieceReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handle.reads, [])
 
 
+    async def test_foreign_handle_storage_and_hash_alerts_do_not_poison_reader(self):
+        session = _Session()
+        data = b"abcdefgh"
+        handle = _Handle(session, data, 4, ready={0, 1})
+        foreign = _Handle(session, data, 4, ready={0, 1})
+        layout = TorrentPieceLayout(0, 8, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces({0, 1})
+
+        class file_error_alert:
+            def __init__(self):
+                self.handle = foreign
+                self.error = "disk error"
+                self.op = "write"
+                self.filename = lambda: "foreign.part"
+            def message(self):
+                return "foreign storage failure"
+
+        class hash_failed_alert:
+            def __init__(self):
+                self.handle = foreign
+                self.piece_index = 0
+            def message(self):
+                return "foreign hash mismatch"
+
+        session.alerts.extend([file_error_alert(), hash_failed_alert()])
+        self.assertEqual(await reader.read_part(layout.parts[0]), b"abcdefgh")
+
+    async def test_matching_hash_failure_fails_pending_reads_with_piece_context(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefgh", 4, ready={0, 1})
+        layout = TorrentPieceLayout(0, 8, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces({0, 1})
+
+        class hash_failed_alert:
+            def __init__(self):
+                self.handle = handle
+                self.piece_index = 1
+            def message(self):
+                return "piece hash mismatch"
+
+        session.alerts.append(hash_failed_alert())
+        with self.assertRaisesRegex(RuntimeError, "piece 1 failed its hash check"):
+            await reader.read_part(layout.parts[0])
+
+    async def test_matching_storage_failure_preserves_native_error_details(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefgh", 4, ready={0, 1})
+        layout = TorrentPieceLayout(0, 8, 4, 8)
+        reader = TorrentPieceReader(handle, session, layout)
+
+        class file_error_alert:
+            def __init__(self):
+                self.handle = handle
+                self.error = "no space left on device"
+                self.op = "write"
+                self.filename = lambda: "movie.mkv"
+            def message(self):
+                return "native disk write failed"
+
+        session.alerts.append(file_error_alert())
+        with self.assertRaisesRegex(OSError, "no space left on device"):
+            await reader.flush_verified_pieces({0, 1})
+
+    async def test_read_piece_alert_error_is_reported_for_its_piece(self):
+        session = _Session()
+        layout = TorrentPieceLayout(0, 8, 4, 8)
+
+        class failing_handle(_Handle):
+            def read_piece(self, piece):
+                self.reads.append(piece)
+                class failed_read_piece_alert:
+                    def __init__(self, piece, native_handle):
+                        self.piece = piece
+                        self.buffer = None
+                        self.size = 0
+                        self.error = "permission denied"
+                        self.handle = native_handle
+                self.session.alerts.append(failed_read_piece_alert(piece, self))
+
+        handle = failing_handle(session, b"abcdefgh", 4, ready={0, 1})
+        reader = TorrentPieceReader(handle, session, layout)
+        await reader.flush_verified_pieces({0, 1})
+        with self.assertRaisesRegex(RuntimeError, "could not read verified torrent piece 0"):
+            await reader.read_part(layout.parts[0])
+
+
 class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
     def make_uploader(self, *, size=12, chunk=4, ready=(), storage=None, data=None, offset=0):
         session = _Session()

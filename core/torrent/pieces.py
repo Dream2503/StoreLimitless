@@ -229,11 +229,60 @@ class TorrentPieceReader:
             )
         return data
 
+    def _alert_belongs_to_handle(self, alert) -> bool:
+        """Ignore session alerts emitted for another torrent handle."""
+        alert_handle = getattr(alert, "handle", None)
+        if alert_handle is None:
+            return False
+        try:
+            return bool(alert_handle == self.handle)
+        except Exception:
+            return alert_handle is self.handle
+
+    @staticmethod
+    def _alert_failure(alert, *, operation: str) -> Exception:
+        """Preserve native libtorrent diagnostics instead of hiding the failing stage."""
+        name = type(alert).__name__
+        message = getattr(alert, "message", None)
+        message = message() if callable(message) else message
+        message = str(message or alert).strip()
+        if name == "hash_failed_alert":
+            piece = getattr(alert, "piece_index", getattr(alert, "piece", "unknown"))
+            return RuntimeError(
+                f"Torrent piece {piece} failed its hash check during {operation}: {message}"
+            )
+        if name == "file_error_alert":
+            error = getattr(alert, "error", getattr(alert, "ec", None))
+            filename = getattr(alert, "filename", None)
+            filename = filename() if callable(filename) else filename
+            op = getattr(alert, "op", None)
+            return OSError(
+                f"Torrent storage I/O failed during {operation}"
+                f" (file={filename or 'unknown'}, op={op or 'unknown'}, error={error}): {message}"
+            )
+        return RuntimeError(f"Torrent native operation failed during {operation}: {message}")
+
+    async def _fail_pending(self, failure: Exception) -> None:
+        async with self._request_lock:
+            pending = tuple(self._pending_reads.values())
+            self._pending_reads.clear()
+            for future in pending:
+                if not future.done():
+                    future.set_exception(failure)
+        future = self._flush_future
+        if future is not None and not future.done():
+            future.set_exception(failure)
+
     async def _dispatch_alerts(self) -> None:
-        """Demultiplex out-of-order read_piece_alerts to their waiting part readers."""
+        """Demultiplex this handle's out-of-order alerts to their waiting readers."""
         async with self._alert_lock:
             for alert in self.session.pop_alerts():
                 name = type(alert).__name__
+                if name in {"read_piece_alert", "cache_flushed_alert",
+                            "file_error_alert", "hash_failed_alert"}:
+                    if not self._alert_belongs_to_handle(alert):
+                        continue
+
                 if name == "read_piece_alert":
                     piece = int(alert.piece)
                     try:
@@ -259,18 +308,11 @@ class TorrentPieceReader:
                     if future is not None and not future.done():
                         future.set_result(None)
                 elif name in {"file_error_alert", "hash_failed_alert"}:
-                    failure = RuntimeError(
-                        "libtorrent reported a torrent storage or hash failure while reading a verified piece"
+                    # These alerts describe storage/hash operations for this
+                    # torrent, not read_piece responses from unrelated handles.
+                    await self._fail_pending(
+                        self._alert_failure(alert, operation="verified-piece read/flush")
                     )
-                    async with self._request_lock:
-                        pending = tuple(self._pending_reads.values())
-                        self._pending_reads.clear()
-                        for future in pending:
-                            if not future.done():
-                                future.set_exception(failure)
-                    future = self._flush_future
-                    if future is not None and not future.done():
-                        future.set_exception(failure)
 
     async def _read_piece(self, piece: int) -> bytes:
         if not self.handle.have_piece(piece):
