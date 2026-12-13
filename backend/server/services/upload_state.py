@@ -456,6 +456,7 @@ def upload_batch_progress_key(batch_id: str) -> str:
 # Derived upload tray snapshots are account-scoped and intentionally transient.
 UPLOAD_TRAY_DELTA_LOCKS: dict[str, object] = {}
 UPLOAD_TRAY_DELTA_STATE: dict[str, dict[str, object]] = {}
+UPLOAD_TRAY_DELTA_GUARD = __import__("asyncio").Lock()
 UPLOAD_TRAY_DELTA_HISTORY = 8
 
 
@@ -468,12 +469,11 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                                   queue_snapshot: dict[str, object],
                                   since_revision: int | None = None) -> dict[str, object]:
     """Build a revisioned account-scoped delta or a complete recovery snapshot."""
-    from asyncio import Lock
-
-    lock = UPLOAD_TRAY_DELTA_LOCKS.get(username)
-    if lock is None:
-        lock = Lock()
-        UPLOAD_TRAY_DELTA_LOCKS[username] = lock
+    async with UPLOAD_TRAY_DELTA_GUARD:
+        lock = UPLOAD_TRAY_DELTA_LOCKS.get(username)
+        if lock is None:
+            lock = __import__("asyncio").Lock()
+            UPLOAD_TRAY_DELTA_LOCKS[username] = lock
     async with lock:
         current = {"batches": batches, "queue_snapshot": queue_snapshot}
         fingerprint = _upload_tray_fingerprint(current)
