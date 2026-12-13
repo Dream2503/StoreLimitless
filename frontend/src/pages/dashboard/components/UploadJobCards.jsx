@@ -1161,7 +1161,8 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         && num(item.download_transfer ?? item.transfer) > 0);
     const playlistUploading = items.some((item) => item.status === "uploading");
     const structuredSourceType=String(job.ingestionType||torrents[0]?.sourceType||"").toLowerCase();
-    const showDirectoryBrowser=!waitingPosition&&STRUCTURED_DIRECTORY_SOURCES.has(structuredSourceType)&&items.length>0;
+    const waitingPosition = Number(job.queuePosition) > 0 && !["completed", "error", "cancelled"].includes(job.status) ? Number(job.queuePosition) : 0;
+    const showDirectoryBrowser = !waitingPosition && STRUCTURED_DIRECTORY_SOURCES.has(structuredSourceType) && items.length > 0;
     const canPause = job.kind === "file"
         && (job.status === "uploading" || job.status === "paused")
         && (!job.isBatchItem || job.isBatchItemCurrent);
@@ -1170,7 +1171,6 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         || job.isBatchItemCurrent
         || job.isBatchItem && job.status === "queued"
     );
-    const waitingPosition = Number(job.queuePosition) > 0 && !["completed", "error", "cancelled"].includes(job.status) ? Number(job.queuePosition) : 0;
     const hasPicker = job.awaitingSelection === true && !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist", "google-drive-folder"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
