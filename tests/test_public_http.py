@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from requests import Response, Session
-from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError
+from urllib3.exceptions import NewConnectionError
 
 from core.ingestion.public_http import (
     _HTTP,
@@ -50,7 +50,7 @@ class PublicHTTPTransportTests(unittest.TestCase):
         ), patch("core.ingestion.public_http.create_connection") as connect:
             validate_public_url("https://cdn.example/file.zip")
             connection = _HTTP("cdn.example", 443, timeout=1)
-            with self.assertRaises(Exception):
+            with self.assertRaises(NewConnectionError):
                 connection._new_conn()
             connect.assert_not_called()
 
