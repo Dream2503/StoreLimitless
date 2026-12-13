@@ -1138,7 +1138,7 @@ function TransferDirectoryBrowser({job,items,speeds,onCancelItem,cancelingItems}
         </div>
         {contextMenu&&<div data-upload-directory-menu="true" className="fixed z-[220] min-w-[180px] overflow-hidden rounded-lg border border-[#355442] bg-[#101713] py-1 shadow-2xl" style={{left:contextMenu.x,top:contextMenu.y}}>
             <button type="button" onClick={()=>open(contextMenu.path)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#dce9df] hover:bg-[#1b3827]"><Icon name="folder_open" className="text-[16px] text-[#3ecf8e]"/> Open folder</button>
-            <button type="button" onClick={()=>{try{navigator.clipboard?.writeText(contextMenu.path);}catch{}setContextMenu(null);}} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#a8c2b0] hover:bg-[#1b3827]"><Icon name="content_copy" className="text-[16px]"/> Copy folder path</button>
+            <button type="button" onClick={()=>{navigator.clipboard?.writeText(contextMenu.path).catch(()=>{});setContextMenu(null);}} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#a8c2b0] hover:bg-[#1b3827]"><Icon name="content_copy" className="text-[16px]"/> Copy folder path</button>
         </div>}
     </section>;
 }
