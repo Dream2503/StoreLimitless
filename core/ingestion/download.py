@@ -191,6 +191,8 @@ async def download_unprocessed_link(
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Expected a valid HTTP(S) download URL")
 
+    from core.ingestion.mediafire import is_mediafire_url, resolve_mediafire_download
+    is_mediafire = is_mediafire_url(link)
     is_google_drive: bool = parsed.hostname.lower().removeprefix("www.") == "drive.google.com"
     temp_dir: Path = (
         staging_root(staging_directory) if staging_directory is not None
@@ -209,6 +211,17 @@ async def download_unprocessed_link(
     total_size = max(0, int(file.size or 0))
 
     try:
+        # Resolve the lightweight Drive metadata before queueing, but do not start
+        # downloading the payload until an ingestion slot is actually acquired.
+        if is_mediafire:
+            from core.ingestion.sources import safe_filename
+            download_url, mediafire_name, mediafire_size = await to_thread(resolve_mediafire_download, link)
+            link = download_url
+            if mediafire_name:
+                file.name = safe_filename(mediafire_name)
+            if mediafire_size:
+                total_size = mediafire_size
+            output = temp_dir / file.name
         # Resolve the lightweight Drive metadata before queueing, but do not start
         # downloading the payload until an ingestion slot is actually acquired.
         if is_google_drive:
