@@ -30,7 +30,7 @@ from core.ingestion.sources import preview_torrent_files, is_google_drive_folder
 from core.ingestion.groups import cancel_group_file_tasks, global_transfer_slot
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
-from core.ingestion.mediafire import is_mediafire_url, resolve_mediafire_download
+from core.ingestion.mediafire import is_mediafire_url
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
     is_active_ticket, guard_disk_space, drain_task,
