@@ -317,6 +317,7 @@ Required maintenance procedure:
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
 ### Recent implementation notes
+- **2026-12-13:** The torrent and HTTP-directory upload tray supports an accessible folder/list view toggle. The flat list keeps original item indices for cancellation and per-file progress while sorting completed items first, the active item next, queued/waiting items after it, failures/cancellations afterward, and skipped/already-uploaded items last.
 - **2026-12-13:** Torrent progressive uploads now read each hash-verified, cache-flushed part directly from the libtorrent staging file instead of retaining piece buffers and assembling duplicate part buffers in Python. Production torrent upload concurrency is one payload at a time to bound peak memory; each successful Discord acknowledgement logs the actual one-based torrent part number and total in completion order.
 
 - **2026-12-10:** Bulk file metadata hydration normalizes nullable PostgreSQL `tags` values to an empty list before Pydantic validation. Keep this boundary normalization for legacy rows and schemas that permit NULL; model defaults do not replace explicitly stored NULL values. A regression test covers the bulk lookup path used by torrent and directory imports.
