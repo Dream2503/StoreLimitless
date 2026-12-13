@@ -497,6 +497,7 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
         ):
             storage = AlwaysFailStorage()
             uploader, _, _ = self.make_uploader(size=4, chunk=4, ready={0}, storage=storage)
+            await uploader.reader.prepare_verified_pieces(set(uploader.layout.parts[0].pieces))
             with self.assertRaisesRegex(RuntimeError, "after 3 attempts"):
                 await uploader._upload_part(uploader.layout.parts[0])
             self.assertEqual(storage.attempts[0], 3)
