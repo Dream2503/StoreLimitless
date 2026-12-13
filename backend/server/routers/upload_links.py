@@ -809,7 +809,7 @@ async def upload_link(
                 )
 
     async def run_upload_job() -> None:
-        async with global_transfer_slot(job_id):
+        async with global_transfer_slot(job_id, username=user.username):
             await _run_upload_job()
 
     upload_task: Task[None] = create_task(run_upload_job())
