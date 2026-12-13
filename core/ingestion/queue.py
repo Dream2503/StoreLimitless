@@ -402,9 +402,10 @@ async def _schedule() -> None:
                         if ticket.closed or ticket.ready is None or ticket.ready.done():
                             _waiting.pop(candidate, None)
                             continue
-                        budget = max(
-                            UNKNOWN_INITIAL_RESERVATION,
-                            reservation_bytes(ticket.size) if ticket.size is not None else 0,
+                        budget = (
+                            reservation_bytes(ticket.size)
+                            if ticket.size is not None
+                            else UNKNOWN_INITIAL_RESERVATION
                         )
                         lease = DiskLease(ticket.ticket_id, ticket.root, budget)
                         _active_leases[candidate] = lease

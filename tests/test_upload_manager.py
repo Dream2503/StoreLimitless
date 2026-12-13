@@ -253,8 +253,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([item["task_id"] for item in snapshot["active_tasks"]], ["file-1"])
             self.assertEqual([item["task_id"] for item in snapshot["waiting_tasks"]], ["file-2"])
             self.assertGreater(snapshot["waiting_tasks"][0]["queue_position"], 0)
-            self.assertEqual(snapshot["active_tasks"][0]["current_reserved_bytes"],
-                             queue.reservation_bytes(900 * queue._MIB))
+            self.assertEqual(snapshot["active_tasks"][0]["current_reserved_bytes"], 0)
             self.assertEqual(first.metadata["custom"]["index"], 1)
             self.assertEqual(parent.total_tasks, 2)
             self.assertEqual(parent.progress_bytes, 450 * queue._MIB)
@@ -678,7 +677,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             task.task_id, estimated_size=64 * queue._MIB,
             peak_staging_requirement=64 * queue._MIB,
         )
-        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertEqual(task.status, FileTaskStatus.PENDING)
         self.assertIn(task.task_id, queue.upload_manager._task_tickets)
         async with queue.upload_manager.admit_file_task(task.task_id):
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
@@ -787,7 +786,8 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(task_id, queue._active_leases)
         snapshot = await queue.upload_manager.snapshot(username="alice")
         row = next(item for item in snapshot["tasks"] if item["task_id"] == task_id)
-        self.assertGreater(row["current_reserved_bytes"], 0)
+        self.assertEqual(row["current_reserved_bytes"], 0)
+        self.assertIn(task_id, [item["task_id"] for item in snapshot["active_tasks"]])
         queue._cleanup_staging_root(root)
         await queue._release(queue._tickets[task_id])
         self.assertNotIn(task_id, queue._active_leases)
@@ -814,7 +814,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             task.task_id, estimated_size=24 * queue._MIB,
             peak_staging_requirement=24 * queue._MIB,
         )
-        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
+        self.assertEqual(task.status, FileTaskStatus.PENDING)
         self.assertEqual(task.progress_bytes, 0)
         self.assertEqual(task.error, "")
         self.assertIsNone(task.completed_at)
