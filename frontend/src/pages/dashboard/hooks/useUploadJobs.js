@@ -5,7 +5,6 @@ import {endAuthSession, getToken} from "../utils.js";
 const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
-const MAX_SNAPSHOT_RECOVERY_ATTEMPTS = 2;
 
 
 function applyUploadTrayDelta(previous, delta) {
@@ -20,7 +19,25 @@ function applyUploadTrayDelta(previous, delta) {
     for (const batch of delta.batches || []) if (batch?.batch_id) byId.set(String(batch.batch_id), batch);
     const queueSnapshot = {...previous.queueSnapshot};
     for (const key of delta.deleted_queue_fields || []) delete queueSnapshot[key];
-    Object.assign(queueSnapshot, delta.queue_snapshot || {});
+    const queueDelta = delta.queue_snapshot || {};
+    for (const id of queueDelta.deleted_task_ids || []) {
+        queueSnapshot.tasks = (queueSnapshot.tasks || []).filter((task) => String(task.task_id) !== String(id));
+    }
+    if (Array.isArray(queueDelta.tasks_upsert) && queueDelta.tasks_upsert.length) {
+        const tasks = new Map((queueSnapshot.tasks || []).map((task) => [String(task.task_id), task]));
+        for (const task of queueDelta.tasks_upsert) tasks.set(String(task.task_id), task);
+        queueSnapshot.tasks = [...tasks.values()];
+    }
+    for (const id of queueDelta.deleted_parent_job_ids || []) {
+        queueSnapshot.parent_jobs = (queueSnapshot.parent_jobs || []).filter((parent) => String(parent.job_id) !== String(id));
+    }
+    if (Array.isArray(queueDelta.parent_jobs_upsert) && queueDelta.parent_jobs_upsert.length) {
+        const parents = new Map((queueSnapshot.parent_jobs || []).map((parent) => [String(parent.job_id), parent]));
+        for (const parent of queueDelta.parent_jobs_upsert) parents.set(String(parent.job_id), parent);
+        queueSnapshot.parent_jobs = [...parents.values()];
+    }
+    const {tasks_upsert, deleted_task_ids, parent_jobs_upsert, deleted_parent_job_ids, ...queueFields} = queueDelta;
+    Object.assign(queueSnapshot, queueFields);
     return {revision:Number(delta.revision)||previous.revision,
         batches:[...byId.values()].sort((a,b)=>(Number(b.created_at)||0)-(Number(a.created_at)||0)),
         queueSnapshot};
@@ -135,7 +152,6 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         let pollFailures = 0;
         let traySnapshot = null;
         let forceFullSnapshot = true;
-        let snapshotRecoveryAttempts = 0;
         const deferFailedPoll = (error) => {
             pollFailures += 1;
             setConnectionUnavailable(true);
@@ -283,7 +299,8 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!response.ok) {
                     if (response.status === 404 && traySnapshot) {
                         traySnapshot = null;
-                        deferFailedPoll("Upload tray endpoint changed; fetching a full snapshot");
+                        forceFullSnapshot = true;
+                        scheduleNextPoll(true);
                     } else {
                         deferFailedPoll(`HTTP ${response.status}`);
                     }
@@ -300,7 +317,6 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 const deletedBatchIds = new Set(payload.deleted_batch_ids || []);
                 traySnapshot = nextSnapshot;
                 forceFullSnapshot = false;
-                snapshotRecoveryAttempts = 0;
                 const completeBatches = nextSnapshot.batches;
                 const queueSnapshot = nextSnapshot.queueSnapshot && typeof nextSnapshot.queueSnapshot === "object"
                     ? nextSnapshot.queueSnapshot : {active_tasks: [], waiting_tasks: [], tasks: [], parent_jobs: []};
@@ -500,6 +516,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!cancelled) {
                     if (String(error?.message || "").includes("revision mismatch")) {
                         traySnapshot = null;
+                        forceFullSnapshot = true;
                         scheduleNextPoll(true);
                     } else {
                         deferFailedPoll(error);

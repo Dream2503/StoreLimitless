@@ -505,11 +505,35 @@ async def build_upload_tray_delta(username: str, batches: list[dict[str, object]
                 ]
                 deleted_batches = [key for key in old_batches if key not in new_batches]
                 old_queue = old.get("queue_snapshot", {})
+                old_tasks = {str(item["task_id"]): item for item in old_queue.get("tasks", [])
+                             if isinstance(item, dict) and item.get("task_id")}
+                new_tasks = {str(item["task_id"]): item for item in queue_snapshot.get("tasks", [])
+                             if isinstance(item, dict) and item.get("task_id")}
+                old_parents = {str(item["job_id"]): item for item in old_queue.get("parent_jobs", [])
+                               if isinstance(item, dict) and item.get("job_id")}
+                new_parents = {str(item["job_id"]): item for item in queue_snapshot.get("parent_jobs", [])
+                               if isinstance(item, dict) and item.get("job_id")}
                 queue_changes = {
                     key: value for key, value in queue_snapshot.items()
-                    if _upload_tray_fingerprint(value) != _upload_tray_fingerprint(old_queue.get(key))
+                    if key not in {"tasks", "parent_jobs"}
+                    and _upload_tray_fingerprint(value) != _upload_tray_fingerprint(old_queue.get(key))
                 }
-                deleted_queue = [key for key in old_queue if key not in queue_snapshot]
+                deleted_queue = [key for key in old_queue
+                                 if key not in queue_snapshot and key not in {"tasks", "parent_jobs"}]
+                queue_changes["tasks_upsert"] = [
+                    item for key, item in new_tasks.items()
+                    if key not in old_tasks
+                    or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_tasks[key])
+                ]
+                queue_changes["deleted_task_ids"] = [key for key in old_tasks if key not in new_tasks]
+                queue_changes["parent_jobs_upsert"] = [
+                    item for key, item in new_parents.items()
+                    if key not in old_parents
+                    or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_parents[key])
+                ]
+                queue_changes["deleted_parent_job_ids"] = [
+                    key for key in old_parents if key not in new_parents
+                ]
                 history.append({
                     "base_revision": base_revision,
                     "revision": revision,
