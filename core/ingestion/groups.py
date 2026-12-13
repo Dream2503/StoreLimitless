@@ -16,13 +16,11 @@ from core.ingestion.task_models import FileTask, FileTaskStatus, TASK_TRANSITION
 from core.utils import sanitize_sensitive_urls
 
 class GlobalDownloadScheduler:
-    """Single process-wide FIFO source-download slot, independent of disk and upload."""
+    """Single process-wide FIFO source-download slot for grouped child files."""
 
     def __init__(self) -> None:
         self._waiters: dict[str, Event] = {}
-        self._owners: dict[str, str] = {}
         self._active: str | None = None
-        self._active_owner: str = ""
         self._lock = None
         self._loop = None
 
@@ -43,7 +41,6 @@ class GlobalDownloadScheduler:
             if task_id in self._waiters or self._active == task_id:
                 raise RuntimeError("Download task is already registered")
             self._waiters[task_id] = event
-            self._owners[task_id] = username
             self._refresh_positions()
             self._wake_next()
         try:
@@ -59,10 +56,8 @@ class GlobalDownloadScheduler:
         except BaseException:
             async with self._get_lock():
                 self._waiters.pop(task_id, None)
-                self._owners.pop(task_id, None)
                 if self._active == task_id:
                     self._active = None
-                    self._active_owner = ""
                 self._refresh_positions()
                 self._wake_next()
             raise
@@ -111,7 +106,9 @@ class GlobalTransferScheduler:
 
     def __init__(self) -> None:
         self._waiters: dict[str, Event] = {}
+        self._owners: dict[str, str] = {}
         self._active: str | None = None
+        self._active_owner = ""
         self._lock = None
         self._loop = None
 
@@ -147,6 +144,7 @@ class GlobalTransferScheduler:
             if task_id == self._active or task_id in self._waiters:
                 raise RuntimeError("Top-level transfer is already queued or active")
             self._waiters[task_id] = event
+            self._owners[task_id] = username
             self._refresh_positions()
             self._wake_next()
         try:
@@ -165,8 +163,10 @@ class GlobalTransferScheduler:
         except BaseException:
             async with self._get_lock():
                 self._waiters.pop(task_id, None)
+                self._owners.pop(task_id, None)
                 if self._active == task_id:
                     self._active = None
+                    self._active_owner = ""
                 self._refresh_positions()
                 self._wake_next()
             raise
