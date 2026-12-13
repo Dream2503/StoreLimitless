@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from core.ingestion.public_http import get, validate_public_url
 
 _MEDIAFIRE_HOSTS = {"mediafire.com", "www.mediafire.com", "mfi.re"}
-_FILE_ID = re.compile(r"^[A-Za-z0-9]{8,32}$")
+_FILE_ID = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 _LINK_PATTERNS = (
     re.compile(r'''(?:href|data-href)\s*=\s*["']([^"']+)["']''', re.IGNORECASE),
     re.compile(r'''(?:downloadUrl|download_url)\s*[:=]\s*["']([^"']+)["']''', re.IGNORECASE),
@@ -37,7 +37,7 @@ def _validate_file_page(link: str) -> None:
         raise ValueError("MediaFire links containing credentials are not supported")
     if not parsed.path.startswith(("/file/", "/?")) and not parsed.query:
         raise ValueError("Expected a MediaFire single-file share page")
-    match = re.search(r"/file/([A-Za-z0-9]{8,32})(?:/|$)", parsed.path)
+    match = re.search(r"/file/([A-Za-z0-9_-]{6,64})(?:/|$)", parsed.path)
     if parsed.path.startswith("/file/") and (match is None or not _FILE_ID.fullmatch(match.group(1))):
         raise ValueError("Invalid MediaFire file identifier")
     validate_public_url(link)
