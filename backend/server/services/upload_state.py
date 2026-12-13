@@ -1,6 +1,3 @@
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
-Failed to create stream fd: Operation not permitted
 """MemoryManager-backed upload coordination and account-scoped upload job registry."""
 
 from __future__ import annotations
