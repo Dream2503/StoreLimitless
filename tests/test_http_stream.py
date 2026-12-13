@@ -117,12 +117,12 @@ class HTTPStreamResumeTests(unittest.TestCase):
             def fake_file_upload(*_args, **_kwargs):
                 return FakeUploadStream()
 
-            with TemporaryDirectory() as directory, \\
-                 patch("core.ingestion.download.get", side_effect=fake_get), \\
-                 patch("core.ingestion.download.sleep", new=lambda _delay: asyncio.sleep(0)), \\
-                 patch("core.ingestion.download.Progress", FakeProgress), \\
-                 patch("core.transfer.file_upload", side_effect=fake_file_upload), \\
-                 patch("core.ingestion.download.run_staging_thread"), \\
+            with TemporaryDirectory() as directory, \
+                 patch("core.ingestion.download.get", side_effect=fake_get), \
+                 patch("core.ingestion.download.sleep", new=lambda _delay: asyncio.sleep(0)), \
+                 patch("core.ingestion.download.Progress", FakeProgress), \
+                 patch("core.transfer.file_upload", side_effect=fake_file_upload), \
+                 patch("core.ingestion.download.run_staging_thread"), \
                  patch("core.ingestion.download.rmtree"):
                 file = FakeFile()
                 async for _ in download_unprocessed_link(
