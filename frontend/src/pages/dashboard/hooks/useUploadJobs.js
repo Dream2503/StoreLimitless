@@ -6,6 +6,25 @@ const ACTIVE_POLL_INTERVAL_MS = 500;
 const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 
+
+function applyUploadTrayDelta(previous, delta) {
+    if (!delta || typeof delta !== "object") return null;
+    if (delta.full === true) {
+        if (!Array.isArray(delta.batches) || !delta.queue_snapshot || typeof delta.queue_snapshot !== "object") return null;
+        return {revision:Number(delta.revision)||0,batches:delta.batches,queueSnapshot:delta.queue_snapshot};
+    }
+    if (!previous || Number(delta.base_revision) !== previous.revision) return null;
+    const byId = new Map(previous.batches.map((batch) => [String(batch.batch_id), batch]));
+    for (const id of delta.deleted_batch_ids || []) byId.delete(String(id));
+    for (const batch of delta.batches || []) if (batch?.batch_id) byId.set(String(batch.batch_id), batch);
+    const queueSnapshot = {...previous.queueSnapshot};
+    for (const key of delta.deleted_queue_fields || []) delete queueSnapshot[key];
+    Object.assign(queueSnapshot, delta.queue_snapshot || {});
+    return {revision:Number(delta.revision)||previous.revision,
+        batches:[...byId.values()].sort((a,b)=>(Number(b.created_at)||0)-(Number(a.created_at)||0)),
+        queueSnapshot};
+}
+
 function shallowRecordEqual(left, right) {
     if (left === right) return true;
     if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
@@ -113,6 +132,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         // focus/online/optimistic events request an immediate refresh.
         let nextPollAllowedAt = 0;
         let pollFailures = 0;
+        let traySnapshot = null;
         const deferFailedPoll = (error) => {
             pollFailures += 1;
             setConnectionUnavailable(true);
@@ -222,7 +242,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             nextPollAllowedAt = Date.now() + ACTIVE_POLL_INTERVAL_MS;
             try {
                 const requestedToken = getToken();
-                const response = await authenticatedFetch(`${API_URL}/auth/upload-batches`);
+                const pollUrl = traySnapshot
+                    ? `${API_URL}/auth/upload-batches?since=${encodeURIComponent(traySnapshot.revision)}`
+                    : `${API_URL}/auth/upload-batches/full`;
+                const response = await authenticatedFetch(pollUrl);
                 if (cancelled || requestedToken !== getToken()) return;
                 if (!response) {
                     hasActiveUploads.current = false;
@@ -250,12 +273,21 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 const payload = await response.json();
-                if (!Array.isArray(payload.batches)) {
-                    deferFailedPoll("Invalid upload status response");
+                const nextSnapshot = applyUploadTrayDelta(traySnapshot, payload);
+                if (!nextSnapshot) {
+                    // A missed/out-of-order delta must never corrupt local queue state.
+                    traySnapshot = null;
+                    scheduleNextPoll(true);
                     return;
                 }
-                const queueSnapshot = payload.queue_snapshot && typeof payload.queue_snapshot === "object"
-                    ? payload.queue_snapshot : {active_tasks: [], waiting_tasks: [], tasks: [], parent_jobs: []};
+                const changedBatchIds = new Set((payload.batches || []).map((batch) => String(batch.batch_id)));
+                const deletedBatchIds = new Set(payload.deleted_batch_ids || []);
+                traySnapshot = nextSnapshot;
+                const completeBatches = nextSnapshot.batches;
+                const queueSnapshot = nextSnapshot.queueSnapshot && typeof nextSnapshot.queueSnapshot === "object"
+                    ? nextSnapshot.queueSnapshot : {active_tasks: [], waiting_tasks: [], tasks: [], parent_jobs: []};
+                const batchesPayload = payload.full ? completeBatches
+                    : completeBatches.filter((batch) => changedBatchIds.has(String(batch.batch_id)));
                 const managerTasks = Array.isArray(queueSnapshot.tasks) ? queueSnapshot.tasks : [];
                 const managerParents = Array.isArray(queueSnapshot.parent_jobs) ? queueSnapshot.parent_jobs : [];
                 const taskById = new Map(managerTasks.map((task) => [String(task.task_id), task]));
@@ -265,14 +297,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
                 // One authenticated request returns the entire queue. Publish the same
                 // snapshot to the browser upload worker so it never polls each child job.
-                window.__storeLimitlessUploadBatchesSnapshot = payload.batches;
+                window.__storeLimitlessUploadBatchesSnapshot = completeBatches;
                 window.__storeLimitlessUploadQueueSnapshot = queueSnapshot;
                 window.__storeLimitlessUploadSnapshotAt = Date.now();
                 window.dispatchEvent(new CustomEvent("storelimitless:upload-batches-snapshot", {
-                    detail: payload.batches,
+                    detail: completeBatches,
                 }));
 
-                const batches = payload.batches.map((batch) => {
+                const batches = batchesPayload.map((batch) => {
                     const status = ["queued", "uploading", "paused", "completed", "error", "cancelled"].includes(batch.status) ? batch.status : "queued";
                     const totalItems = Math.max(0, Number(batch.total_items) || 0);
                     const parentId = String(batch.current_job_id || batch.batch_id);
@@ -363,7 +395,9 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
                 // Active batches stay near-real-time; while idle, the longer interval
                 // still discovers work started by another device without constant empty polls.
-                const activeBatches = visibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
+                const allVisibleBatches = payload.full ? visibleBatches
+                    : [...uploadJobs.filter((job) => !job.localFailure), ...visibleBatches];
+                const activeBatches = allVisibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
                 hasActiveUploads.current = activeBatches.length > 0;
                 const bridge = window.AndroidTransfers;
                 if (bridge && hasActiveUploads.current) {
@@ -377,10 +411,10 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     } catch (error) {
                         console.warn("Could not update Android transfer notification:", error);
                     }
-                } else if (bridge && nativeTransferActive && !batches.some((batch) => batch.status === "paused")) {
-                    const completed = batches.filter((batch) => batch.status === "completed").length;
-                    const failed = batches.filter((batch) => batch.status === "error").length;
-                    const cancelledCount = batches.filter((batch) => batch.status === "cancelled").length;
+                } else if (bridge && nativeTransferActive && !allVisibleBatches.some((batch) => batch.status === "paused")) {
+                    const completed = allVisibleBatches.filter((batch) => batch.status === "completed").length;
+                    const failed = allVisibleBatches.filter((batch) => batch.status === "error").length;
+                    const cancelledCount = allVisibleBatches.filter((batch) => batch.status === "cancelled").length;
                     try {
                         bridge.notifyTransferFinished(completed, failed, cancelledCount);
                     } catch (error) {
@@ -390,7 +424,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 syncNativeTransferState(hasActiveUploads.current);
 
                 // Mirror pause/resume/cancel requests made from another signed-in device.
-                const batchById = new Map(batches.map((batch) => [batch.jobId, batch]));
+                const batchById = new Map(allVisibleBatches.map((batch) => [batch.jobId, batch]));
                 for (const [batchId, transfer] of window.__storeLimitlessUploadTransfers?.entries?.() || []) {
                     const serverBatch = batchById.get(batchId);
                     if (serverBatch === undefined) {
@@ -416,15 +450,20 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     }
                 }
 
-                if (!cancelled) setUploadJobs((previous) => mergeUploadJobs(
-                    previous,
-                    [...previous.filter((job) => job.localFailure), ...visibleBatches],
-                ));
+                if (!cancelled) setUploadJobs((previous) => {
+                    const byId = payload.full
+                        ? new Map(previous.filter((job) => job.localFailure).map((job) => [job.jobId, job]))
+                        : new Map(previous.map((job) => [job.jobId, job]));
+                    for (const id of deletedBatchIds) byId.delete(String(id));
+                    for (const job of visibleBatches) byId.set(job.jobId, job);
+                    const next = [...byId.values()].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+                    return mergeUploadJobs(previous, next);
+                });
 
                 // Refresh destination directories after terminal states. Successful browser-file
                 // batches were auto-dismissed above; failed/cancelled tasks and link-import
                 // history remain visible until the user dismisses them.
-                for (const batch of batches) {
+                for (const batch of visibleBatches) {
                     if (!["completed", "error", "cancelled"].includes(batch.status) || refreshedTerminalIds.current.has(batch.jobId)) continue;
                     refreshedTerminalIds.current.add(batch.jobId);
                     for (const directory of (batch.directories?.length ? batch.directories : [batch.directory || "/home"])) {
