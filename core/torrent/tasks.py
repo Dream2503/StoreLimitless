@@ -436,6 +436,8 @@ async def download_torrent_tasks(
                         progress=progress,
                         producer=item,
                         username=file.username,
+                        staged_path=local_path,
+                        max_in_flight_parts=1,
                         on_acknowledged=acknowledge_upload,
                         on_part_acknowledged=acknowledge_part,
                     )
