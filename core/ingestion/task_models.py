@@ -44,14 +44,15 @@ TASK_TRANSITIONS: dict[FileTaskStatus, frozenset[FileTaskStatus]] = {
         FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED,
     }),
     FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT: frozenset({
-        FileTaskStatus.ADMITTED, FileTaskStatus.FAILED, FileTaskStatus.CANCELLED,
-        FileTaskStatus.SKIPPED, FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+        FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING, FileTaskStatus.FAILED,
+        FileTaskStatus.CANCELLED, FileTaskStatus.SKIPPED,
+        FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
     }),
     FileTaskStatus.ADMITTED: frozenset({
         FileTaskStatus.DOWNLOADING, FileTaskStatus.PROCESSING,
         FileTaskStatus.UPLOADING, FileTaskStatus.COMPLETED,
         FileTaskStatus.FAILED, FileTaskStatus.CANCELLED,
-        FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
+        FileTaskStatus.WAITING_FOR_DISK_CAPACITY, FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT,
     }),
     FileTaskStatus.DOWNLOADING: frozenset({
         FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
