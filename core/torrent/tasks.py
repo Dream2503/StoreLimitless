@@ -27,7 +27,7 @@ from core.ingestion.groups import (
     start_group_member,
     sync_group_file_task,
 )
-from core.ingestion.queue import guard_reserved_space, max_staging_file_size
+from core.ingestion.queue import guard_reserved_space
 from core.torrent.performance import create_torrent_session
 from core.torrent.progress import selected_file_downloaded_bytes
 from core.torrent.pieces import (
@@ -753,8 +753,6 @@ async def download_torrent_tasks(
             progress.message = "Torrent upload cancelled"
         elif completed_existing == len(items):
             progress.message = f"All {completed_existing} selected torrent file(s) were already uploaded"
-        elif rejected_oversized:
-            progress.message = f"Torrent import complete with {rejected_oversized} oversized file(s) rejected"
         else:
             progress.message = f"Upload Complete: {len(items)} torrent file(s)"
         refresh(progress.message)

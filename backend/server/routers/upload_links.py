@@ -33,7 +33,7 @@ from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube
 from core.transfers.progress import Progress
 from core.ingestion.queue import (
     is_active_ticket, guard_disk_space, drain_task,
-    ReservationSizeChanged, max_staging_file_size, upload_manager,
+    ReservationSizeChanged, upload_manager,
 )
 from core.ingestion.task_models import FileTaskStatus
 from core.ingestion.space_estimate import estimate_link_space

@@ -248,7 +248,7 @@ async def require_staging_size(size: int | None) -> None:
     """Validate the real response against its lease before starting the writer."""
     lease = _held.get()
     if lease is None:
-        raise RuntimeError("Download has no disk reservation")
+        raise RuntimeError("Download has no active transfer task")
     if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
         raise OSError("Transfer cancelled")
     if size is not None:
@@ -745,7 +745,7 @@ class UploadManager:
         """Queue or re-queue a file task after its source size is known or corrected."""
         task = self._require_task(task_id)
         if task_id in self._task_tickets:
-            raise RuntimeError("File task already has a disk admission ticket")
+            raise RuntimeError("File task is already queued for transfer")
         if task.status not in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
             raise RuntimeError(f"Cannot enqueue file task in state {task.status.value}")
         estimated = None if unknown_size else (
@@ -893,7 +893,7 @@ class UploadManager:
             self._task_tickets.pop(task_id, None)
 
         task.transition(FileTaskStatus.CANCELLED, message=message)
-        task.current_reserved_bytes = lease.budget if lease is not None else 0
+        task.current_reserved_bytes = 0
         self._refresh_parent(task.parent_source_job_id)
         _wakeup.set()
 
@@ -969,7 +969,7 @@ class UploadManager:
         except ReservationSizeChanged:
             if task.status not in TERMINAL_TASK_STATUSES:
                 task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
-                                message="Source size changed; re-queued for disk capacity")
+                                message="Source size changed during the active transfer")
             raise
         except CancelledError:
             if task.status not in TERMINAL_TASK_STATUSES:
@@ -977,7 +977,7 @@ class UploadManager:
             raise
         finally:
             task.current_reserved_bytes = 0
-            if task.status not in TERMINAL_TASK_STATUSES and task.status != FileTaskStatus.WAITING_FOR_DISK_CAPACITY:
+            if task.status not in TERMINAL_TASK_STATUSES:
                 task.transition(FileTaskStatus.FAILED, error="Task exited without a terminal status",
                                 error_type="IncompleteTask", message="Task failed")
             self._task_tickets.pop(task_id, None)
@@ -998,7 +998,7 @@ class UploadManager:
                 continue
             task.queue_position = positions.get(task.task_id, 0)
             lease = _active_leases.get(task.task_id)
-            task.current_reserved_bytes = lease.budget if lease is not None else 0
+            task.current_reserved_bytes = 0
             value = task.to_dict()
             tasks.append(value)
             if lease is not None or task.status in {
