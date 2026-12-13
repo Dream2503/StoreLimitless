@@ -138,6 +138,36 @@ class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
             len(source_names) * chunk_count * chunk_size,
         )
 
+    def test_direct_http_uses_noop_context_when_caller_already_holds_queue_slot(self):
+        """A direct HTTP child must not create or enter a second queue ticket."""
+        source = (ROOT / "core/ingestion/download.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        direct_http = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "download_unprocessed_link"
+        )
+        names = {
+            node.id for node in ast.walk(direct_http)
+            if isinstance(node, ast.Name)
+        }
+        self.assertNotIn("_empty_upload_slot", names)
+        self.assertIn("nullcontext", names)
+        self.assertIn("ingestion_upload_slot", names)
+        held_slot_branches = [
+            node for node in ast.walk(direct_http)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "queue_slot_held"
+        ]
+        self.assertTrue(held_slot_branches)
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "nullcontext"
+            for branch in held_slot_branches
+            for node in ast.walk(branch)
+        ))
+
     def test_ordinary_entrypoints_do_not_create_provider_upload_pools_or_bypass_file_upload(self):
         """Catch regressions where an ordinary source grows its own Discord sender."""
 
