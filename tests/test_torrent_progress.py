@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from core.torrent.tasks import selected_file_downloaded_bytes
+from core.torrent.progress import selected_file_downloaded_bytes
 
 
 class _ProgressHandle:
