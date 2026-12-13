@@ -30,14 +30,14 @@ class MediaFireResolverTests(unittest.TestCase):
         with patch("core.ingestion.mediafire.get", side_effect=[page, probe]), \
              patch("core.ingestion.mediafire.validate_public_url"):
             result = resolve_mediafire_download(
-                "https://www.mediafire.com/file/abc123/archive.zip/file?action=check"
+                "https://www.mediafire.com/file/h0w0yqteveq9ihq/archive.zip/file?action=check"
             )
         self.assertEqual(result, ("https://download123.mediafire.com/archive.zip", "archive.zip", 1234))
         page.close.assert_called_once()
         probe.close.assert_called_once()
 
     def test_rejects_captcha_and_private_resolver_candidate(self):
-        page = Mock(ok=True, status_code=200, url="https://www.mediafire.com/file/abc123/file",
+        page = Mock(ok=True, status_code=200, url="https://www.mediafire.com/file/h0w0yqteveq9ihq/file",
                     headers={"Content-Type": "text/html"}, text="<html>reCAPTCHA verify you are human</html>")
         page.close = Mock()
         with patch("core.ingestion.mediafire.get", return_value=page), \
