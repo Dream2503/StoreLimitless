@@ -18,6 +18,7 @@ class _IngestionEnvSetup:
         env = ModuleType("core.utils.env")
         env.DISCORD_TOKEN = ""
         env.DISCORD_FILE_DUMP_IDS = ()
+        env.SECRET_KEY = "test-only-secret-key"
         env.DATABASE_URL = ""
         connection = ModuleType("backend.database.connection")
         connection.POOL = object()
