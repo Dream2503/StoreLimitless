@@ -1,4 +1,4 @@
-"""The single staging-disk admission authority for every ingestion source.
+"""The single FIFO transfer-task queue for every ingestion source.
 
 UploadManager owns file-task and parent-job lifecycle. Its private admission
 scheduler owns the only staging-disk queue, capacity policy, and active leases.
@@ -249,51 +249,18 @@ async def require_staging_size(size: int | None) -> None:
     lease = _held.get()
     if lease is None:
         raise RuntimeError("Download has no disk reservation")
-    if size is None:
-        if lease.ticket_id not in _unknown_active:
-            raise ReservationSizeChanged(None, lease.budget)
-    elif reservation_bytes(size) > lease.budget:
-        raise ReservationSizeChanged(size, lease.budget)
-    elif lease.ticket_id in _unknown_active:
-        # Headers now supply a real size. No producer has started, so return
-        # unused capacity to the scheduler without releasing this file's lease.
-        async with _admission:
-            if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
-                raise OSError("Transfer cancelled")
-            budget = reservation_bytes(size)
-            lease.budget = budget
-            _unknown_active.discard(lease.ticket_id)
-            _shared_unknown_active.discard(lease.ticket_id)
-        _wakeup.set()
-        write_log("INFO", Database, "UPLOAD QUEUE", "server",
-                  f"Resolved unknown size ticket={lease.ticket_id} reserved_bytes={budget}")
+    if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
+        raise OSError("Transfer cancelled")
+    if size is not None:
+        await _grow_lease_reservation(lease, reservation_bytes(size))
 
 
 async def _grow_lease_reservation(lease: DiskLease, required_total: int) -> int:
-    required_total = max(0, int(required_total))
-    if required_total <= lease.budget:
-        return lease.budget
-    while True:
-        if lease.stop.is_set():
-            raise OSError("Transfer cancelled")
-        async with _admission:
-            if _active_leases.get(lease.ticket_id) is not lease:
-                raise OSError("Upload reservation is no longer active")
-            active = [(tid, {"root": str(item.root), "budget": item.budget})
-                      for tid, item in _active_leases.items()]
-            available, _ = await _capacity(active)
-            additional = required_total - lease.budget
-            if additional <= available:
-                lease.budget = required_total
-                _unknown_active.discard(lease.ticket_id)
-                _shared_unknown_active.discard(lease.ticket_id)
-                _wakeup.set()
-                return lease.budget
-        try:
-            await wait_for(_wakeup.wait(), timeout=1.0)
-        except AsyncTimeoutError:
-            pass
-        _wakeup.clear()
+    """Compatibility bookkeeping only; never wait for or reserve disk capacity."""
+    if lease.stop.is_set() or _active_leases.get(lease.ticket_id) is not lease:
+        raise OSError("Transfer cancelled or no longer active")
+    lease.budget = max(lease.budget, max(0, int(required_total)))
+    return lease.budget
 
 
 async def grow_staging_reservation(required_total: int) -> int:
@@ -422,94 +389,34 @@ async def _queue_positions() -> dict[str, int]:
 
 
 async def _schedule() -> None:
-    last_blocked_log = 0.0
+    """Run exactly one transfer task at a time in strict FIFO order."""
     while True:
         try:
             async with _admission:
-                available = None
-                while _waiting:
-                    active = [(tid, {"root": str(lease.root), "budget": lease.budget})
-                              for tid, lease in _active_leases.items()]
-                    if available is None:
-                        available, _ = await _capacity(active)
-                    # Unguarded unknown sources retain conservative exclusive admission.
-                    # Guarded unknown sources use a small seed lease and grow before each write.
-                    if _unknown_active - _shared_unknown_active:
-                        if time() - last_blocked_log >= 30:
-                            last_blocked_log = time()
-                            write_log("INFO", Database, "UPLOAD QUEUE", "server",
-                                      f"Admission waiting: unknown-size active lease; available_bytes={available} waiting={len(_waiting)}")
-                        break
-                    waiting = [(tid, ticket.size) for tid, ticket in _waiting.items()
-                               if not ticket.closed and ticket.ready is not None and not ticket.ready.done()]
-                    if not waiting:
-                        break
-                    oldest = _waiting[waiting[0][0]]
-                    aged_head = (MAX_BYPASS_WAIT_SECONDS is not None
-                                 and time() - oldest.queued_at >= MAX_BYPASS_WAIT_SECONDS)
-                    active_by_user: dict[str, int] = {}
-                    for lease_id in _active_leases:
-                        active_ticket = _tickets.get(lease_id)
-                        if active_ticket is not None and active_ticket.username:
-                            active_by_user[active_ticket.username] = active_by_user.get(active_ticket.username, 0) + 1
-                    competing_users = len({
-                        _waiting[tid].username for tid, _ in waiting
-                        if _waiting[tid].username
-                    })
-                    blocked_ids = {
-                        tid for tid, _ in waiting
-                        if not eligible_for_user(
-                            tid, active_by_user, competing_users=competing_users,
-                        )
-                    }
-                    if aged_head and waiting[0][0] not in blocked_ids:
-                        # Do not let newer tasks bypass an aged, eligible head.
-                        # Per-account limits still apply to prevent monopolization.
-                        waiting = waiting[:1]
-                    candidate = choose_fitting(
-                        waiting, available, len(active),
-                        blocked_ids=blocked_ids,
-                        shared_unknown_ids={tid for tid, size in waiting
-                                            if size is None and _waiting[tid].shared_unknown},
-                        unknown_active=bool(_unknown_active),
-                    )
-                    if candidate is None:
-                        if time() - last_blocked_log >= 30:
-                            last_blocked_log = time()
-                            write_log("INFO", Database, "UPLOAD QUEUE", "server",
-                                      f"Admission waiting: available_bytes={available} active={len(active)} "
-                                      f"reserved_bytes={sum(int(data['budget']) for _, data in active)} "
-                                      f"unknown_waiting={sum(size is None for _, size in waiting)} "
-                                      f"smallest_known_required_bytes={min((reservation_bytes(size) for _, size in waiting if size is not None), default=0)}")
-                        break
-                    ticket = _waiting[candidate]
-                    budget = (
-                        min(available, UNKNOWN_INITIAL_RESERVATION)
-                        if ticket.size is None and ticket.shared_unknown
-                        else available if ticket.size is None
-                        else reservation_bytes(ticket.size)
-                    )
-                    lease = DiskLease(ticket.ticket_id, ticket.root, budget)
-                    # Track unknown status separately; its real budget remains usable.
-                    _active_leases[candidate] = lease
-                    _waiting.pop(candidate)
-                    ticket.claimed = True
-                    ticket.ready.set_result(lease)
-                    available -= budget
-                    if ticket.size is None:
-                        _unknown_active.add(candidate)
-                        if ticket.shared_unknown:
-                            _shared_unknown_active.add(candidate)
-                            # Guarded unknown-size writers grow their lease before
-                            # each write, so a small seed reservation can coexist
-                            # with other fitting tasks instead of monopolizing disk.
+                # Disk capacity is deliberately absent from this decision.
+                # The active task owns the only execution slot until writers
+                # drain and its staging root has been cleaned.
+                if not _active_leases:
+                    while _waiting:
+                        candidate, ticket = next(iter(_waiting.items()))
+                        if ticket.closed or ticket.ready is None or ticket.ready.done():
+                            _waiting.pop(candidate, None)
                             continue
+                        budget = max(
+                            UNKNOWN_INITIAL_RESERVATION,
+                            reservation_bytes(ticket.size) if ticket.size is not None else 0,
+                        )
+                        lease = DiskLease(ticket.ticket_id, ticket.root, budget)
+                        _active_leases[candidate] = lease
+                        _waiting.pop(candidate, None)
+                        ticket.claimed = True
+                        ticket.ready.set_result(lease)
                         break
         except CancelledError:
             raise
         except Exception as error:
             write_log("WARNING", Database, "UPLOAD QUEUE", "server",
-                      f"Admission deferred ({type(error).__name__})")
+                      f"Transfer queue admission deferred ({type(error).__name__})")
         try:
             await wait_for(_wakeup.wait(), timeout=1.0)
         except AsyncTimeoutError:
@@ -621,9 +528,6 @@ async def _enqueue_ingestion_ticket(label: str = "upload", username: str = "",
                                    shared_unknown=shared_unknown)
     ticket.ready = get_running_loop().create_future()
     async with _admission:
-        usage = disk_usage(TRANSFER_PATH)
-        if size is not None and reservation_bytes(size) > usage.total - safety_bytes(usage.total):
-            raise OSError("Transfer is larger than this server's usable disk capacity")
         if tid in _waiting or tid in _active_leases:
             raise RuntimeError("Duplicate disk reservation")
         _waiting[tid] = ticket
@@ -752,7 +656,7 @@ async def ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator[
 
 
 class UploadManager:
-    """Single process-wide authority for file tasks, parent jobs, and staging-disk admission."""
+    """Single process-wide authority for file tasks, parent jobs, and FIFO execution."""
 
     def __init__(self) -> None:
         # Transient orchestration records intentionally live only in this process.
@@ -857,11 +761,8 @@ class UploadManager:
         )
         task.estimated_size = estimated
         task.peak_staging_requirement = peak
-        if task.status == FileTaskStatus.PENDING:
-            task.transition(FileTaskStatus.WAITING_FOR_DISK_CAPACITY,
-                            message="Waiting for disk capacity")
-        task.queue_position = 1
-        task.message = "Waiting for disk capacity"
+        task.queue_position = len(_waiting)
+        task.message = "Queued · waiting for transfer slot"
         self._task_tickets[task_id] = ticket
         self._refresh_parent(task.parent_source_job_id)
         return task
@@ -963,14 +864,14 @@ class UploadManager:
             self._task_tickets.pop(task_id, None)
         task.transition(FileTaskStatus.FAILED, error=error,
                         error_type=error_type, message=message)
-        task.current_reserved_bytes = lease.budget if lease is not None else 0
+        task.current_reserved_bytes = 0
         self._refresh_parent(task.parent_source_job_id)
         _wakeup.set()
         if owner is not None and owner is not current_task() and not owner.done():
             owner.cancel()
             await drain_task(owner)
         remaining = _active_leases.get(task_id)
-        task.current_reserved_bytes = remaining.budget if remaining is not None else 0
+        task.current_reserved_bytes = 0
 
     async def cancel_file_task(self, task_id: str, *, message: str = "Cancelled") -> None:
         task = self._require_task(task_id)
@@ -1054,15 +955,15 @@ class UploadManager:
         task = self._require_task(task_id)
         ticket = self._task_tickets.get(task_id)
         if ticket is None:
-            raise RuntimeError("File task has no disk admission ticket")
+            raise RuntimeError("File task has no transfer-queue ticket")
         owner = current_task()
         if owner is not None:
             self._task_owners[task_id] = owner
         try:
             async with _ingestion_upload_slot(ticket):
-                task.current_reserved_bytes = disk_lease_budget()
-                if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY}:
-                    task.transition(FileTaskStatus.ADMITTED, message="Admitted")
+                task.current_reserved_bytes = 0
+                if task.status in {FileTaskStatus.PENDING, FileTaskStatus.WAITING_FOR_DISK_CAPACITY, FileTaskStatus.WAITING_FOR_DOWNLOAD_SLOT}:
+                    task.transition(FileTaskStatus.ADMITTED, message="Active transfer")
                 self._refresh_parent(task.parent_source_job_id)
                 yield task
         except ReservationSizeChanged:

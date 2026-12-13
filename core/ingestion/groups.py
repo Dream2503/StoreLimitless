@@ -505,7 +505,7 @@ async def group_file_slot(
         root=root, source_metadata=source_metadata,
     )
     task_id = task.task_id
-    item.update(status="waiting_slot", message="Waiting for disk space",
+    item.update(status="waiting_slot", message="Queued · waiting for transfer slot",
                 download_speed=0, upload_speed=0, download_eta=None, upload_eta=None)
     if task.status == FileTaskStatus.PENDING:
         await upload_manager.enqueue_file_task(

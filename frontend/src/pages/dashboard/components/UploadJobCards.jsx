@@ -123,8 +123,8 @@ function ItemRow({
     const rank = Number(item.queue_position);
     const statusLabel = alreadyUploaded ? "Skipped · already uploaded" :
         rank > 0 && ["queued", "waiting_slot", "connecting"].includes(status)
-        ? `Q${rank} · Waiting for disk space` :
-        status === "waiting_slot" ? "Waiting for disk space" :
+        ? `Q${rank} · Waiting for transfer slot` :
+        status === "waiting_slot" ? "Waiting for transfer slot" :
         preparingDownload ? "Preparing to download" :
         downloading && sourceStage.includes("merging") ? "Merging" :
         sourceStage === "downloading audio" ? "Downloading audio" :
@@ -1124,7 +1124,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
                 <div className="min-w-0 pr-20">
                     <p className="truncate text-[15px] font-medium text-[#f3f7f4]" title={title}>{title}</p>
                     <p className={`mt-0.5 truncate text-[13px] ${statusTone}`}
-                       title={job.message}>{job.networkWaiting && ["queued", "uploading"].includes(job.status) ? "Waiting for internet connection" : waitingPosition ? `Q${waitingPosition} · Waiting for disk space` : torrents.length > 1 && job.status === "queued" ? "Multiple-link imports are disabled. Submit one link per task." : statusText}</p>
+                       title={job.message}>{job.networkWaiting && ["queued", "uploading"].includes(job.status) ? "Waiting for internet connection" : waitingPosition ? `Q${waitingPosition} · Waiting for transfer slot` : torrents.length > 1 && job.status === "queued" ? "Multiple-link imports are disabled. Submit one link per task." : statusText}</p>
                     {job.managerParent && <p className="mt-0.5 truncate text-[11px] text-[#789083]" title={`Source: ${job.sourceType} · ${job.managerParent.total_tasks || itemCount} files`}>
                         {String(job.sourceType || "unknown").replaceAll("_", " ")} · {job.managerParent.total_tasks || itemCount} files
                         {job.managerActiveTaskCount > 0 ? ` · ${job.managerActiveTaskCount} active` : ""}

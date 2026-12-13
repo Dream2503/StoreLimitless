@@ -45,7 +45,7 @@ from core.torrent.performance import create_torrent_session
 from core.torrent.metadata import MetadataDiscovery
 from core.ingestion.queue import (
     staging_root, guarded_write, GuardedWriter, guard_media_progress, guard_disk_space,
-    run_staging_thread, max_staging_file_size,
+    run_staging_thread,
 )
 from core.ingestion.groups import (
     new_group_id, member_ticket_id, ensure_group_parent, register_group_file_task,
@@ -579,7 +579,6 @@ async def preview_torrent_files(link: str, timeout_seconds: int = 120) -> JsonOb
     return {
         "name": torrent_name,
         "files": entries,
-        "max_file_size": max_staging_file_size(2 * piece_length),
     }
 
 

@@ -417,11 +417,9 @@ discarded when the backend process restarts. Completed file metadata and Discord
 to be committed to PostgreSQL through the existing transfer path.
 
 A source can register a parent grouping with `upload_manager.register_parent_job(...)`, then register
-each file independently with `await upload_manager.register_file_task(...)`. The returned task ID is
-also the ID of its single global disk-admission ticket. Use `async with upload_manager.admit_file_task(task_id)`
-to enter admission. Queue or re-queue a known-size task with `await upload_manager.enqueue_file_task(...)`; use
-`retry_file_task(...)` for a drained failed/cancelled attempt or a pre-write size correction, and
-`resize_waiting_file_task(...)` only before a browser writer enters. Update the task's stage with
+each file independently with `await upload_manager.register_file_task(...)`. Every file task enters the
+same process-wide FIFO queue through `async with upload_manager.admit_file_task(task_id)`; exactly one
+task is admitted at a time, regardless of source or estimated size. Update the task's stage with
 `transition_task(task_id, status)` and byte progress with `update_task_progress(task_id, transferred, total)`.
 Request cancellation with `await upload_manager.cancel_file_task(task_id)`; active reservations remain
 visible and held until the writer exits its admission context and cleanup completes. Read-only helpers
@@ -432,7 +430,7 @@ The lifecycle transition contract is explicit:
 
 | Current state | Allowed next states |
 |---|---|
-| `pending` | `waiting_for_disk_capacity`, `admitted`, `failed`, `cancelled`, `skipped` |
+| `pending` | `pending`, `admitted`, `failed`, `cancelled`, `skipped` |
 | `waiting_for_disk_capacity` | `admitted`, `failed`, `cancelled`, `skipped` |
 | `admitted` | `downloading`, `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
 | `downloading` | `processing`, `uploading`, `completed`, `failed`, `cancelled`, `waiting_for_disk_capacity` |
@@ -2257,14 +2255,16 @@ YouTube playlist URLs with a `list` parameter use the same selectable import dia
 
 For downloads you are authorized to make, the server operator can provision a Netscape-format file containing only YouTube cookies for a specific StoreLimitless account. On Linux the path is `~/.config/storelimitless/youtube-cookies/<username>.txt` under the operating-system account running the backend, not the browser's account. Create the directory with mode 0700 and the file with mode 0600. On Windows the equivalent path is under the service user's home directory; restrict its ACL to that account. Do not share or commit the file, place it in application data, embed it in an APK, or upload it through the web UI. Android local backends do not load this configuration. The server reads the file into memory for each operation and does not rewrite it. If the file is absent, downloads remain unauthenticated. A sign-in challenge stops the playlist, retains completed videos, and marks unattempted videos skipped. If authentication is still rejected, stop and use YouTube's permitted download options. See the yt-dlp Extractors and FAQ documentation for authentication format and account-risk information.
 
-### Disk-space admission notes
+### Transfer queue and filesystem safety
 
-The scheduler maintains a safety reserve of 512 MiB to 2 GiB (2% of filesystem capacity, clamped to that range) and a per-job allocation margin of 1% or at least 16 MiB. It subtracts remaining reserved growth from measured free space rather than counting staged bytes twice. Queue positions are global across accounts on the same backend; only the owner's own ranks are returned. Admission is size-aware, allows bounded bypass for fitting work, and ages a blocked queue head. The three-active-lease per-account fairness cap applies only while multiple accounts have waiting work; when only one account is waiting, it may use every lease that fits the global byte budget. Unguarded unknown-size sources use conservative exclusive admission. Guarded unknown-size sources start with a 64 MiB seed lease and grow it before each over-budget write, waiting for capacity without monopolizing the entire staging volume. Media-processing reservations include simultaneous input and output staging. Failed/cancelled tasks release capacity only after writers stop and their private staging roots are removed; cleanup failure retains the lease and fails closed. Browser files must retain their originating browser tab until transfer finishes. Files larger than the total usable capacity are rejected. Native tools, external processes, filesystem behaviour and inaccurate metadata mean this is application-level protection, not an operating-system hard quota. Keep adequate free space and avoid unrelated heavy writes on the same volume. A paused active browser upload retains its reservation until completion or cancellation.
+The process-wide queue is strict FIFO and admits exactly one transfer task at a time. It does not inspect file sizes, sample free space, reserve disk capacity, apply per-user lease caps, bypass queue entries, or show disk-wait states. Every child of a multi-file import is an ordinary queued task and only the next child is admitted after the current child has completed its download/upload, metadata commit, and cleanup. All other transfer sources wait behind the same queue.
+
+Filesystem safety is separate from scheduling. Actual writes retain immediate free-space checks and fail with a clear storage error if the filesystem reaches its safety reserve. Those checks never hold a task in the queue or reorder other tasks. Keep adequate free space on the VM; the application does not impose a file-size admission limit.
 
 **Restart behavior:** upload tasks, parent jobs, queue ranks, reservations, and in-flight progress are transient process memory. They are discarded when the backend process exits or restarts; they are not reconstructed or persisted. An orderly shutdown moves transfer staging contents out of the active transfer directory and schedules their deletion in a detached cleanup process. An unclean crash can leave abandoned staging data that requires cleanup before relying on the reported free capacity. PostgreSQL file records, Discord chunk references, and other durable file metadata are not part of this transient registry and remain intact.
 
 
-All upload sources share a separate process-wide FIFO **top-level transfer queue**. Only one browser file, link import, directory, folder, playlist, or torrent is active at a time. Multi-file sources process one child at a time and hold the top-level turn until all selected children, uploads, metadata commits, and cleanup finish. The upload-batches response includes the account-scoped active task and waiting ranks under `queue_snapshot.global_transfer`. Disk reservations still protect the active task's staging usage; they no longer authorize multiple top-level transfers to execute concurrently.
+All upload sources share one process-wide FIFO **transfer-task queue**. Exactly one task may execute at a time across browser files, HTTP links/directories, Google Drive, YouTube, playlists, and torrents. A grouped import holds its top-level turn and processes one child at a time; every other child and every other submitted transfer remains queued until the active child has completed its download, upload acknowledgements, metadata commit, and cleanup. The upload-batches response exposes the active task and account-scoped waiting ranks. Disk capacity is not an admission or scheduling input. Actual writes retain immediate physical free-space safety checks so a genuinely full filesystem fails safely instead of silently corrupting data.
 
 ### Reservation lifecycle and network security
 

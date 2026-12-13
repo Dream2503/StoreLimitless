@@ -1472,7 +1472,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
         # compatible with the existing cancellation and completion paths.
         if queue_position is not None and queue_position > 0 and status not in {"completed", "error", "cancelled"}:
             status = "queued"
-            current_message = f"Q{queue_position} · Waiting for server disk space"
+            current_message = f"Q{queue_position} · Waiting for transfer slot"
             current_download_active = False
             current_download_speed = current_upload_speed = 0.0
             current_download_eta = current_upload_eta = None
@@ -1480,7 +1480,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
             "queue_position": queue_position,
             "awaiting_selection": status == "queued" and not current_job_id and bool(metadata.get("torrent_files")),
             "transfer_stage": ("awaiting_selection" if status == "queued" and not current_job_id and metadata.get("torrent_files")
-                else "disk_waiting" if queue_position is not None and queue_position > 0
+                else "queued" if queue_position is not None and queue_position > 0
                 else "inspecting" if current_message.lower().startswith(("checking required", "inspecting"))
                 else status),
             "browser_ready": browser_ready,

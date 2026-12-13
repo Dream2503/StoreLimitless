@@ -473,7 +473,7 @@ async def download_http_directory(
             elif any(item.get("status") == "connecting" for item in items):
                 stage = "Connecting to source"
             elif any(item.get("status") == "waiting_slot" for item in items):
-                stage = "Waiting for disk space"
+                stage = "Waiting for transfer slot"
             else:
                 stage = "Waiting for downloads"
             refresh_snapshot(stage)

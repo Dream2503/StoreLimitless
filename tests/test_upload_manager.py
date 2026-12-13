@@ -123,6 +123,43 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         queue.IS_ANDROID = self.old_android
         self.temp.cleanup()
 
+    async def test_strict_fifo_single_active_ignores_disk_capacity(self):
+        first = await self.register_task("huge-first", "alice", size=10**12)
+        second = await self.register_task("small-second", "alice", size=1)
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        second_started = asyncio.Event()
+        order = []
+
+        async def run_first():
+            async with queue.upload_manager.admit_file_task(first.task_id) as task:
+                order.append(task.task_id)
+                first_started.set()
+                await release_first.wait()
+                task.transition(FileTaskStatus.COMPLETED)
+
+        async def run_second():
+            async with queue.upload_manager.admit_file_task(second.task_id) as task:
+                order.append(task.task_id)
+                second_started.set()
+                task.transition(FileTaskStatus.COMPLETED)
+
+        first_worker = asyncio.create_task(run_first())
+        await asyncio.wait_for(first_started.wait(), timeout=1)
+        second_worker = asyncio.create_task(run_second())
+        await asyncio.sleep(0.05)
+        self.assertFalse(second_started.is_set())
+        self.assertEqual(list(queue._active_leases), [first.task_id])
+        self.assertIn(second.task_id, queue._waiting)
+        self.assertEqual(second.status, FileTaskStatus.PENDING)
+        self.assertIn("transfer slot", second.message.lower())
+
+        release_first.set()
+        await asyncio.wait_for(asyncio.gather(first_worker, second_worker), timeout=2)
+        self.assertEqual(order, [first.task_id, second.task_id])
+        self.assertFalse(queue._active_leases)
+        self.assertFalse(queue._waiting)
+
     async def test_register_admit_and_release(self):
         ticket = await self.register_task(
             "unit test", "alice", size=32 * queue._MIB
@@ -164,27 +201,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             available = await queue.upload_manager.capacity()
             self.assertLess(available, queue.usable_disk_capacity())
 
-    async def test_single_account_can_use_more_than_three_disk_leases(self):
-        tickets = [
-            await self.register_task(f"single-user-{index}", "alice", size=32 * queue._MIB)
-            for index in range(8)
-        ]
-        release = asyncio.Event()
-        entered = [asyncio.Event() for _ in tickets]
-
-        async def hold(ticket, signal):
-            async with queue.upload_manager.admit_file_task(ticket.task_id):
-                signal.set()
-                await release.wait()
-
-        workers = [asyncio.create_task(hold(ticket, entered[index]))
-                   for index, ticket in enumerate(tickets)]
-        try:
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=2)
-            self.assertGreater(len(queue._active_leases), queue.MAX_ACTIVE_PER_USER)
-        finally:
-            release.set()
-            await asyncio.gather(*workers)
 
     async def test_cancelling_active_worker_releases_after_context_cleanup(self):
         ticket = await self.register_task("active-cancel", "alice", size=32 * queue._MIB)
@@ -318,22 +334,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_parent.total_tasks, 1)
 
 
-    async def test_browser_file_reservation_can_be_resized_before_writer_entry(self):
-        task = await queue.upload_manager.register_file_task(
-            task_id="browser-resize", username="alice", source_type="browser",
-            original_filename="resized.bin", estimated_size=32 * queue._MIB,
-        )
-        original_ticket = queue.upload_manager._task_tickets[task.task_id]
-        await queue.upload_manager.resize_waiting_file_task(
-            task.task_id, estimated_size=80 * queue._MIB,
-            peak_staging_requirement=80 * queue._MIB,
-        )
-        replacement = queue.upload_manager._task_tickets[task.task_id]
-        self.assertIsNot(original_ticket, replacement)
-        self.assertEqual(replacement.size, 80 * queue._MIB)
-        self.assertEqual(task.estimated_size, 80 * queue._MIB)
-        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
-
 
     async def test_hundred_browser_files_are_one_hundred_global_tasks(self):
         parent = queue.upload_manager.register_parent_job(
@@ -413,32 +413,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-    async def test_grouped_child_size_correction_requeues_same_file_task(self):
-        parent_id = "http-directory-retry"
-        ensure_group_parent(
-            parent_id, username="alice", source_type="http_directory",
-            name="Remote folder", destination_directory="/home",
-        )
-        item = {"file_index": 2, "name": "large.bin", "status": "queued"}
-        root = queue.TRANSFER_PATH / "http-directory" / "retry"
-        task_id = member_ticket_id(parent_id, 2)
-        with self.assertRaises(queue.ReservationSizeChanged):
-            async with group_file_slot(
-                parent_id, item, "alice", 24 * queue._MIB,
-                source_type="http_directory", destination_directory="/home", root=root,
-            ):
-                raise queue.ReservationSizeChanged(48 * queue._MIB, queue.disk_lease_budget())
-        task = queue.upload_manager.get_file_task(task_id)
-        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
-        self.assertFalse(queue.upload_manager.has_file_task_ticket(task_id))
-        async with group_file_slot(
-            parent_id, item, "alice", 48 * queue._MIB,
-            source_type="http_directory", destination_directory="/home", root=root,
-        ) as managed_task:
-            managed_task.transition(FileTaskStatus.COMPLETED)
-            item.update(status="completed", message="Completed")
-        self.assertEqual(task.task_id, task_id)
-        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
 
     async def test_completed_http_directory_record_is_skipped_without_admission(self):
         parent_id = "http-directory-skip"
@@ -710,28 +684,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
 
-    async def test_direct_http_size_mismatch_requeues_same_task(self):
-        task = await queue.upload_manager.register_file_task(
-            task_id="http-retry", username="alice", source_type="http",
-            original_filename="remote.bin", estimated_size=32 * queue._MIB,
-        )
-        with self.assertRaises(queue.ReservationSizeChanged):
-            async with queue.upload_manager.admit_file_task(task.task_id):
-                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-                raise queue.ReservationSizeChanged(80 * queue._MIB, queue.disk_lease_budget())
-        self.assertEqual(task.status, FileTaskStatus.WAITING_FOR_DISK_CAPACITY)
-        self.assertNotIn(task.task_id, queue.upload_manager._task_tickets)
-        await queue.upload_manager.retry_file_task(
-            task.task_id, estimated_size=80 * queue._MIB,
-            peak_staging_requirement=80 * queue._MIB,
-        )
-        self.assertIn(task.task_id, queue.upload_manager._task_tickets)
-        async with queue.upload_manager.admit_file_task(task.task_id):
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
-        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
-        self.assertNotIn(task.task_id, queue._active_leases)
-
 
     async def test_file_task_cancellation_removes_waiting_ticket(self):
         task = await queue.upload_manager.register_file_task(
@@ -766,94 +718,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await queue.upload_manager.cancel_file_task(second.task_id)
             self.assertNotIn(second.task_id, await queue.upload_manager.queue_positions())
 
-
-    async def test_large_aggregate_and_simultaneous_torrents_use_individual_global_tasks(self):
-        self.disk = DiskUsage(200 * queue._GIB, 0, 200 * queue._GIB)
-        first_parent = queue.upload_manager.register_parent_job(
-            "torrent-one", username="alice", source_type="torrent",
-            name="Large aggregate torrent",
-            metadata={"torrent_size": 1024 * queue._GIB},
-        )
-        second_parent = queue.upload_manager.register_parent_job(
-            "torrent-two", username="bob", source_type="torrent",
-            name="Second simultaneous torrent",
-            metadata={"torrent_size": 600 * queue._GIB},
-        )
-        selected = []
-        for index, size_gib in enumerate((30, 50, 80)):
-            selected.append(await queue.upload_manager.register_file_task(
-                task_id=f"torrent-one-file-{index}",
-                parent_source_job_id=first_parent.job_id,
-                username="alice", source_type="torrent",
-                original_filename=f"file-{index}.bin",
-                estimated_size=size_gib * queue._GIB,
-                peak_staging_requirement=size_gib * queue._GIB + 32 * queue._MIB,
-                root=queue.TRANSFER_PATH / "torrent-one" / f"file-{index}",
-            ))
-        selected.append(await queue.upload_manager.register_file_task(
-            task_id="torrent-two-file-0",
-            parent_source_job_id=second_parent.job_id,
-            username="bob", source_type="torrent",
-            original_filename="other-torrent.bin",
-            estimated_size=20 * queue._GIB,
-            peak_staging_requirement=20 * queue._GIB + 32 * queue._MIB,
-            root=queue.TRANSFER_PATH / "torrent-two" / "file-0",
-        ))
-
-        with self.assertRaisesRegex(OSError, "larger than this server"):
-            await queue.upload_manager.register_file_task(
-                task_id="torrent-two-oversized",
-                parent_source_job_id=second_parent.job_id,
-                username="bob", source_type="torrent",
-                original_filename="oversized.bin",
-                estimated_size=300 * queue._GIB,
-                peak_staging_requirement=300 * queue._GIB + 32 * queue._MIB,
-                root=queue.TRANSFER_PATH / "torrent-two" / "oversized",
-            )
-        oversized = queue.upload_manager.get_file_task("torrent-two-oversized")
-        self.assertEqual(oversized.status, FileTaskStatus.FAILED)
-        self.assertEqual(first_parent.total_tasks, 3)
-        self.assertEqual(second_parent.total_tasks, 2)
-        self.assertFalse(queue.upload_manager.has_file_task_ticket(first_parent.job_id))
-        self.assertFalse(queue.upload_manager.has_file_task_ticket(second_parent.job_id))
-
-        release = asyncio.Event()
-        entered = [asyncio.Event() for _ in selected]
-
-        async def hold(task, signal):
-            async with queue.upload_manager.admit_file_task(task.task_id):
-                queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
-                signal.set()
-                await release.wait()
-                if task.status not in queue.TERMINAL_TASK_STATUSES:
-                    queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
-
-        workers = [
-            asyncio.create_task(hold(task, entered[index]))
-            for index, task in enumerate(selected)
-        ]
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(signal.wait() for signal in entered)),
-                timeout=3,
-            )
-            snapshot = await queue.upload_manager.snapshot()
-            self.assertEqual({item["task_id"] for item in snapshot["active_tasks"]},
-                             {task.task_id for task in selected})
-            self.assertEqual(len(queue._active_leases), 4)
-            await queue.upload_manager.cancel_file_task(selected[0].task_id)
-            self.assertEqual(selected[0].status, FileTaskStatus.CANCELLED)
-            self.assertNotIn(selected[0].task_id, queue._active_leases)
-        finally:
-            release.set()
-            await asyncio.gather(*workers, return_exceptions=True)
-
-        self.assertEqual(len(queue._active_leases), 0)
-        self.assertEqual(first_parent.completed_tasks, 2)
-        self.assertEqual(first_parent.cancelled_tasks, 1)
-        self.assertEqual(first_parent.status, "completed_with_skips")
-        self.assertEqual(second_parent.completed_tasks, 1)
-        self.assertEqual(second_parent.failed_tasks, 1)
 
 
     async def test_manager_cancellation_drains_writer_before_cleanup_and_release(self):
@@ -928,84 +792,7 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await queue._release(queue._tickets[task_id])
         self.assertNotIn(task_id, queue._active_leases)
 
-    async def test_growth_waits_for_capacity_and_resumes_after_release(self):
-        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
-        first = await self.register_task(
-            "growth-owner", "alice", size=300 * queue._MIB,
-        )
-        second = await self.register_task(
-            "capacity-holder", "bob", size=100 * queue._MIB,
-        )
-        entered_first = asyncio.Event()
-        entered_second = asyncio.Event()
-        release_second = asyncio.Event()
-        growth_done = asyncio.Event()
 
-        async def hold_first():
-            async with queue.upload_manager.admit_file_task(first.task_id):
-                entered_first.set()
-                await queue.upload_manager.grow_reservation(500 * queue._MIB)
-                growth_done.set()
-
-        async def hold_second():
-            async with queue.upload_manager.admit_file_task(second.task_id):
-                entered_second.set()
-                await release_second.wait()
-
-        first_worker = asyncio.create_task(hold_first())
-        second_worker = asyncio.create_task(hold_second())
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(entered_first.wait(), entered_second.wait()), timeout=2,
-            )
-            await asyncio.sleep(0.05)
-            self.assertFalse(growth_done.is_set())
-            release_second.set()
-            await asyncio.wait_for(growth_done.wait(), timeout=3)
-            self.assertEqual(queue._active_leases[first.task_id].budget, 500 * queue._MIB)
-        finally:
-            release_second.set()
-            await asyncio.gather(first_worker, second_worker, return_exceptions=True)
-
-    async def test_thousands_of_one_users_tasks_do_not_block_another_user(self):
-        alice_tasks = []
-        for index in range(1000):
-            alice_tasks.append(await queue.upload_manager.register_file_task(
-                task_id=f"alice-bulk-{index}", username="alice",
-                source_type="http_directory", original_filename=f"{index}.bin",
-                estimated_size=8 * queue._MIB,
-            ))
-        bob = await queue.upload_manager.register_file_task(
-            task_id="bob-fairness", username="bob", source_type="browser",
-            original_filename="bob.bin", estimated_size=8 * queue._MIB,
-        )
-        release = asyncio.Event()
-        bob_entered = asyncio.Event()
-
-        async def hold(task, signal=None):
-            async with queue.upload_manager.admit_file_task(task.task_id):
-                if signal is not None:
-                    signal.set()
-                await release.wait()
-
-        alice_workers = [
-            asyncio.create_task(hold(item))
-            for item in alice_tasks[:queue.MAX_ACTIVE_PER_USER]
-        ]
-        bob_worker = asyncio.create_task(hold(bob, bob_entered))
-        try:
-            await asyncio.wait_for(bob_entered.wait(), timeout=3)
-            alice_active = sum(
-                lease.ticket_id.startswith("alice-bulk-")
-                for lease in queue._active_leases.values()
-            )
-            # The fairness cap is not retroactive: Alice's already admitted
-            # leases remain valid, while Bob must still receive a fitting lease.
-            self.assertGreaterEqual(alice_active, queue.MAX_ACTIVE_PER_USER)
-            self.assertIn(bob.task_id, queue._active_leases)
-        finally:
-            release.set()
-            await asyncio.gather(*alice_workers, bob_worker, return_exceptions=True)
 
     async def test_failed_task_can_retry_after_cleanup_and_resets_attempt_state(self):
         parent = queue.upload_manager.register_parent_job(
@@ -1121,50 +908,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(waiting.task_id, queue._active_leases)
 
 
-    async def test_guarded_writer_waits_for_incremental_capacity_before_writing(self):
-        self.disk = DiskUsage(queue._GIB, 0, queue._GIB)
-        root = queue.TRANSFER_PATH / "guarded-growth" / "test-guarded-growth"
-        first = await queue.upload_manager.register_file_task(
-            task_id="test-guarded-growth", username="alice", source_type="test",
-            original_filename="guarded-growth", estimated_size=0,
-            peak_staging_requirement=0, root=root,
-        )
-        second = await self.register_task(
-            "growth-capacity-holder", "bob", size=480 * queue._MIB,
-        )
-        second_entered = asyncio.Event()
-        release_second = asyncio.Event()
-
-        async def hold_capacity():
-            async with queue.upload_manager.admit_file_task(second.task_id):
-                second_entered.set()
-                await release_second.wait()
-
-        second_worker = asyncio.create_task(hold_capacity())
-        output_path = root / "payload.bin"
-        writer_started = threading.Event()
-
-        def write_payload():
-            root.mkdir(parents=True, exist_ok=True)
-            with output_path.open("wb", buffering=0) as output:
-                writer_started.set()
-                queue.guarded_write(output, b"x" * (20 * queue._MIB))
-
-        try:
-            await asyncio.wait_for(second_entered.wait(), timeout=2)
-            async with queue.upload_manager.admit_file_task(first.task_id):
-                writer = asyncio.create_task(queue.run_staging_thread(write_payload))
-                self.assertTrue(await asyncio.to_thread(writer_started.wait, 2))
-                await asyncio.sleep(0.05)
-                self.assertFalse(writer.done())
-                self.assertEqual(output_path.stat().st_size, 0)
-                release_second.set()
-                await asyncio.wait_for(writer, timeout=3)
-                self.assertEqual(output_path.stat().st_size, 20 * queue._MIB)
-                self.assertGreaterEqual(queue.upload_manager.current_reservation(), 20 * queue._MIB)
-        finally:
-            release_second.set()
-            await asyncio.gather(second_worker, return_exceptions=True)
 
     async def test_legacy_ingestion_api_registers_a_canonical_manager_task(self):
         ticket = await queue.enqueue_ingestion_upload(
@@ -1210,51 +953,6 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status, FileTaskStatus.CANCELLED)
         self.assertNotIn(ticket.ticket_id, queue._waiting)
         self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
-    async def test_guarded_unknown_tasks_use_small_growth_seeds_and_share_capacity(self):
-        self.disk = DiskUsage(2 * queue._GIB, 0, 2 * queue._GIB)
-        tasks = []
-        for task_id in ("unknown-a", "unknown-b"):
-            tasks.append(await queue.upload_manager.register_file_task(
-                task_id=task_id, username="alice", source_type="http",
-                original_filename=f"{task_id}.bin", estimated_size=None,
-                peak_staging_requirement=None, shared_unknown=True,
-            ))
-        known = await queue.upload_manager.register_file_task(
-            task_id="known-alongside-unknown", username="bob", source_type="browser",
-            original_filename="known.bin", estimated_size=100 * queue._MIB,
-        )
-        tasks.append(known)
-        entered = [asyncio.Event() for _ in tasks]
-        release = asyncio.Event()
 
-        async def hold(task, signal):
-            async with queue.upload_manager.admit_file_task(task.task_id):
-                signal.set()
-                await release.wait()
-
-        workers = [
-            asyncio.create_task(hold(task, signal))
-            for task, signal in zip(tasks, entered)
-        ]
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(signal.wait() for signal in entered)), timeout=3,
-            )
-            self.assertEqual(len(queue._active_leases), 3)
-            self.assertEqual(
-                queue._active_leases["unknown-a"].budget,
-                queue.UNKNOWN_INITIAL_RESERVATION,
-            )
-            self.assertEqual(
-                queue._active_leases["unknown-b"].budget,
-                queue.UNKNOWN_INITIAL_RESERVATION,
-            )
-            self.assertEqual(
-                queue._active_leases["known-alongside-unknown"].budget,
-                queue.reservation_bytes(100 * queue._MIB),
-            )
-        finally:
-            release.set()
-            await asyncio.gather(*workers, return_exceptions=True)
 if __name__ == "__main__":
     unittest.main()

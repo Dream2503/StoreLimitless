@@ -1619,7 +1619,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                                 <p className="text-xs">{links.length === 1 ? "Link ready to import" : "Only one link per submission"}</p>
                             </div>)}
                             <p className="mt-3 text-xs leading-relaxed text-[#707070]">
-                                Each confirmed link uses one disk-space reservation. Select the files when prompted for a torrent, HTTP directory or YouTube playlist. Smaller jobs may start while larger ones wait for server space. StoreLimitless shares from this database reuse existing storage parts.
+                                Only one transfer runs at a time across all sources. Multi-file imports process one child at a time; all remaining files wait in the FIFO transfer queue. Download and storage-upload progress are tracked separately. StoreLimitless shares from this database reuse existing storage parts.
                             </p>
                         </div>
                     </div>)}

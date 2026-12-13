@@ -149,7 +149,6 @@ async def http_directory_preview(link: str, user: User = Depends(get_current_use
     return JSONResponse({
         "name": listing.root_name,
         "source_type": "http-directory",
-        "max_file_size": max_staging_file_size(),
         "files": files,
     })
 

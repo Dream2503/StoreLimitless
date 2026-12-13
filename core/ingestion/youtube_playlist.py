@@ -296,7 +296,7 @@ async def download_youtube_playlist(
             elif any(item["status"] == "uploading" for item in items):
                 stage = "Uploading playlist videos"
             elif any(item["status"] == "waiting_slot" for item in items):
-                stage = "Waiting for disk space"
+                stage = "Waiting for transfer slot"
             else:
                 stage = "Preparing selected videos"
             yield snapshot(stage)

@@ -325,7 +325,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                         managerProgressBytes: Math.max(0, Number(managerParent?.progress_bytes) || 0),
                         managerProgressTotal: Math.max(0, Number(managerParent?.progress_total) || 0),
                         managerActiveTaskCount: managerChildren.filter((task) => ["admitted", "downloading", "processing", "uploading"].includes(String(task.status))).length,
-                        managerWaitingTaskCount: managerChildren.filter((task) => String(task.status) === "waiting_for_disk_capacity").length,
+                        managerWaitingTaskCount: managerChildren.filter((task) => ["pending", "waiting_for_disk_capacity"].includes(String(task.status))).length,
                         torrentFiles: Array.isArray(batch.torrent_files) ? batch.torrent_files : [],
                         totalItems,
                         completedItems: Math.max(0, Number(batch.completed_items) || 0),

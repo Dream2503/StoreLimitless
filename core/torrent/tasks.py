@@ -631,7 +631,6 @@ async def download_torrent_tasks(
             },
         )
 
-        max_file_size = max_staging_file_size(2 * piece_length)
         names_by_directory: dict[int, set[str]] = {}
         for index in requested_selected:
             directory_path = str(base_directory.path.joinpath(*destination_parts[index]))
@@ -645,7 +644,6 @@ async def download_torrent_tasks(
         # all matching chunk references. Avoid one full cache scan/link query per file.
         existing_files = await File.get_many_by_directory_names(file.username, names_by_directory)
         completed_existing = 0
-        rejected_oversized = 0
         for index in requested_selected:
             parts = file_paths[index]
             directory_path = str(base_directory.path.joinpath(*destination_parts[index]))
@@ -683,7 +681,7 @@ async def download_torrent_tasks(
                 "download_eta": None,
                 "upload_eta": None,
                 "status": "completed" if already_uploaded else "queued",
-                "message": "Already uploaded; skipped" if already_uploaded else "Waiting for global disk capacity",
+                "message": "Already uploaded; skipped" if already_uploaded else "Queued · waiting for transfer slot",
             }
             items.append(item)
             trackers[index] = (TransferRateTracker(), TransferRateTracker())
@@ -703,18 +701,6 @@ async def download_torrent_tasks(
                 sync_group_file_task(item)
                 completed_existing += 1
                 continue
-            if size > max_file_size:
-                rejected_oversized += 1
-                item.update(
-                    status="error",
-                    message=(
-                        f"File exceeds the individual torrent staging limit of {max_file_size} bytes "
-                        f"(file size: {size} bytes)"
-                    ),
-                )
-                sync_group_file_task(item)
-                continue
-
             models[index] = File(
                 directory_id=directory.id,
                 name=safe_torrent_component(parts[-1]),
