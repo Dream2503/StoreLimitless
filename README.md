@@ -447,9 +447,7 @@ counts, byte progress, and outcomes; mixed successful and skipped/cancelled chil
 `waiting_tasks`, all registered task records, parent jobs, dynamic queue ranks, current reservation
 bytes, per-file progress, and a capture timestamp. Queue position is a current rank (zero for admitted
 work), not an estimated wait duration. Pass an account username and/or user ID to scope the snapshot.
-`GET /auth/upload-batches` returns the existing `batches` payload together with an account-scoped
-`queue_snapshot`. The frontend maps canonical parent/child task state, progress, and live ranks into
-the existing tray model; the legacy batch fields remain available for compatibility.
+The upload tray uses two read endpoints: `GET /auth/upload-batches/full` returns the complete account-scoped snapshot on initial load or recovery; normal polling uses `GET /auth/upload-batches?since=REVISION` and transfers only changed batches, deleted IDs, and changed queue fields. Deltas carry base/current revisions. The frontend applies a delta only when its base revision matches its local revision, otherwise it requests a full snapshot. The backend keeps a bounded per-account delta history in process memory.
 
 The task registry is orchestration state only. It does not persist to Redis or SQLite and does not
 replace PostgreSQL as the authority for durable file metadata. Parent jobs group tasks for display and
@@ -539,7 +537,7 @@ transfer layer.
    with the parent batch. Pending file/session data also uses a time-to-live.
 4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
    `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
-5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard makes one `GET /auth/upload-batches` request every **500 ms while active** and every **5 seconds while idle**; that response includes every queue item, current child status, received bytes, storage bytes, speeds, and ETAs. The browser upload worker consumes
+5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard fetches the full tray once, then polls `GET /auth/upload-batches?since=REVISION` every **500 ms while active** and every **5 seconds while idle**; only changed batches and queue fields are returned. The browser upload worker consumes
    the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
    pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Cloudflare CDN is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
    `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
@@ -551,7 +549,7 @@ transfer layer.
    only after the complete transfer succeeds and the worker acquires the same finalization lock used by cancellation.
 9. The frontend waits for the active item to reach a terminal state through the same batch snapshot; it does not issue a separate
    `GET /auth/upload-jobs/{job_id}/status` poll.
-10. The dashboard polls `GET /auth/upload-batches` every 500 ms while a queue is active and every 5 seconds while idle. The backend includes the current child status and byte
+10. The dashboard fetches `/auth/upload-batches/full` once, then polls `/auth/upload-batches?since=REVISION` every 500 ms while active and every 5 seconds while idle. The backend includes the current child status and byte
     counters in that response, including bytes arriving inside unfinished chunk requests. This single snapshot drives the upload tray and wakes the
     browser worker when an item completes. The affected directory is refreshed after the whole batch reaches a terminal state.
 
@@ -1068,7 +1066,7 @@ usable until revoked; do not share bearer tokens between devices.
 
 ### Upload progress and job behavior
 
-The upload tray is held in backend process memory rather than a browser-local job list. `useUploadJobs.js` polls `GET /auth/upload-batches` every 500 ms while active and every 5 seconds while idle, with a single-flight guard and a minimum polling interval. The torrent import worker checks its child status every 100 ms. The same running backend process serves task state to authenticated devices; a backend restart discards batches, progress, and sessions, and interrupted workers are not resumed. The browser's `localStorage` holds the authentication token, but it is not the source of truth for upload tasks.
+The upload tray is held in backend process memory rather than a browser-local job list. `useUploadJobs.js` fetches `/auth/upload-batches/full` initially, then polls `/auth/upload-batches?since=REVISION` every 500 ms while active and every 5 seconds while idle, applying only changed rows and requesting a full snapshot after any revision mismatch. The torrent import worker checks its child status every 100 ms. The same running backend process serves task state to authenticated devices; a backend restart discards batches, progress, and sessions, and interrupted workers are not resumed. The browser's `localStorage` holds the authentication token, but it is not the source of truth for upload tasks.
 
 The batch API supports these shared actions:
 
@@ -1241,7 +1239,7 @@ changes.
 | Method and path                                                                                 | Purpose                                                                                                                                            |
 |-------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
 | `POST /auth/upload-batches`                                                                     | Register one account-shared task with the full list of queued files/links.                                                                         |
-| `GET /auth/upload-batches`                                                                      | List batch tasks and every per-item status for the authenticated account.                                                                          |
+| `GET /auth/upload-batches/full`                                                                 | Return the complete account-scoped upload tray for initial load and recovery.                                                                      |\n| `GET /auth/upload-batches?since=REVISION`                                                      | Return only changed batches, deleted IDs, changed queue fields, and revision metadata.                                                              |
 | `PATCH /auth/upload-batches/{batch_id}`                                                         | Update a batch's state, current child job, progress counters, or item status.                                                                      |
 | `POST /auth/upload-batches/{batch_id}/cancel`                                                   | Cancel the active child and stop subsequent queued items.                                                                                          |
 | `DELETE /auth/upload-batches/{batch_id}`                                                        | Remove one terminal batch and its child job records.                                                                                               |
