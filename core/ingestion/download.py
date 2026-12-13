@@ -297,14 +297,38 @@ async def download_unprocessed_link(
                 # prevents remote hosts from sending bytes for files whose progress
                 # cannot yet be sampled by upload_growing_file().
                 if response is None:
-                    response = await to_thread(
-                        get,
-                        link,
-                        stream=True,
-                        allow_redirects=True,
-                        headers=request_headers,
-                        timeout=(30, 60),
-                    )
+                    # A CDN may reset the TCP/TLS connection while Requests follows
+                    # MediaFire's redirect chain. This happens before a Response
+                    # exists, so stream_response() cannot perform its Range retry.
+                    # Retry the complete redirect chain; the public HTTP adapter
+                    # revalidates DNS and destination safety on every new connection.
+                    from requests.exceptions import RequestException
+                    from core.ingestion.http_stream import MAX_STREAM_RETRIES, STREAM_RETRY_MAX_DELAY
+
+                    last_connect_error: Exception | None = None
+                    for connect_attempt in range(MAX_STREAM_RETRIES + 1):
+                        try:
+                            response = await to_thread(
+                                get,
+                                link,
+                                stream=True,
+                                allow_redirects=True,
+                                headers=request_headers,
+                                timeout=(30, 60),
+                            )
+                            last_connect_error = None
+                            break
+                        except (RequestException, ConnectionResetError, TimeoutError, BrokenPipeError) as error:
+                            last_connect_error = error
+                            if connect_attempt >= MAX_STREAM_RETRIES:
+                                break
+                            await sleep(min(STREAM_RETRY_MAX_DELAY, 0.5 * (connect_attempt + 1)))
+
+                    if response is None:
+                        raise RuntimeError(
+                            f"Remote server could not establish a download connection "
+                            f"after {MAX_STREAM_RETRIES + 1} attempts: {last_connect_error}"
+                        ) from last_connect_error
 
                 if not response.ok:
                     remote_host = urlparse(response.url).hostname or parsed.hostname or "remote host"
