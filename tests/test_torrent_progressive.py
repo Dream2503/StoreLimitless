@@ -6,9 +6,12 @@ import asyncio
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
+from core.torrent.performance import DISK_QUEUE_LIMIT, torrent_performance_settings
 from core.torrent.pieces import (
     ProgressiveTorrentUploader,
     TorrentDownloadWindow,
@@ -115,6 +118,17 @@ async def _drain(uploader, timeout=2):
         await uploader.collect_completed()
         await asyncio.sleep(0.005)
     return uploader.complete
+
+
+class TorrentLowMemoryProfileTests(unittest.TestCase):
+    def test_single_file_profile_bounds_peer_disk_and_file_cache(self):
+        settings = torrent_performance_settings(profile="single_file")
+        self.assertEqual(settings["connections_limit"], 24)
+        self.assertEqual(settings["max_out_request_queue"], 96)
+        self.assertEqual(settings["request_queue_time"], 2)
+        self.assertEqual(settings["file_pool_size"], 16)
+        self.assertEqual(settings["cache_size"], 256)
+        self.assertEqual(DISK_QUEUE_LIMIT, 8 * 1024 * 1024)
 
 
 class TorrentPieceLayoutTests(unittest.TestCase):
@@ -340,6 +354,91 @@ class ProgressiveTorrentUploaderTests(unittest.IsolatedAsyncioTestCase):
             retry_delay=0.001,
         )
         return uploader, handle, storage
+
+    async def test_disk_backed_reader_uses_verified_staging_range_without_piece_buffers(self):
+        session = _Session()
+        torrent_bytes = b"0123456789ABCDEFGHIJ"
+        handle = _Handle(session, torrent_bytes, 4, ready={0, 1, 2, 3})
+        layout = TorrentPieceLayout(3, 7, 4, 4)
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "selected.bin"
+            staged.write_bytes(torrent_bytes[3:10])
+            reader = TorrentPieceReader(
+                handle, session, layout, staged_path=staged,
+            )
+            await reader.flush_verified_pieces(set(layout.file_pieces))
+            self.assertEqual(await reader.read_part(layout.parts[0]), b"3456")
+            self.assertEqual(await reader.read_part(layout.parts[1]), b"789")
+            self.assertEqual(handle.reads, [])
+            self.assertEqual(reader._piece_cache, {})
+
+    async def test_torrent_part_logs_actual_out_of_order_upload_numbers(self):
+        size = 200
+        session = _Session()
+        handle = _Handle(session, bytes(range(200)), 1)
+        layout = TorrentPieceLayout(0, size, 1, 1)
+        storage = _Storage()
+        progress = SimpleNamespace()
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "selected.bin"
+            staged.write_bytes(bytes(range(200)))
+            uploader = ProgressiveTorrentUploader(
+                handle=handle, session=session, layout=layout, storage=storage,
+                filename="episode.mkv", progress=progress, producer=object(),
+                staged_path=staged, max_in_flight_parts=1, retry_delay=0.001,
+            )
+            logged = []
+            try:
+                with patch("core.torrent.pieces.write_log", side_effect=lambda *args: logged.append(args)):
+                    for index in (154, 19, 86):
+                        handle.ready.add(index)
+                        await uploader.submit_ready_parts()
+                        deadline = asyncio.get_running_loop().time() + 1
+                        while index not in uploader.references and asyncio.get_running_loop().time() < deadline:
+                            await uploader.collect_completed()
+                            await asyncio.sleep(0.001)
+                        self.assertIn(index, uploader.references)
+                messages = [str(call[4]) for call in logged if len(call) > 4]
+                self.assertEqual(
+                    [message for message in messages if "Uploaded torrent part=" in message],
+                    [
+                        "Uploaded torrent part=155/200 bytes=1 file=episode.mkv",
+                        "Uploaded torrent part=20/200 bytes=1 file=episode.mkv",
+                        "Uploaded torrent part=87/200 bytes=1 file=episode.mkv",
+                    ],
+                )
+                self.assertEqual(uploader.uploaded_bytes, 3)
+                self.assertEqual(uploader.references[154], "channel/message-155")
+                self.assertEqual(uploader.references[19], "channel/message-20")
+                self.assertEqual(uploader.references[86], "channel/message-87")
+            finally:
+                await uploader.close()
+
+    async def test_disk_backed_torrent_uploader_keeps_only_one_part_payload_in_flight(self):
+        session = _Session()
+        handle = _Handle(session, b"abcdefghijkl", 4, ready={0, 1, 2})
+        layout = TorrentPieceLayout(0, 12, 4, 4)
+        storage = _Storage(block=True)
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "selected.bin"
+            staged.write_bytes(b"abcdefghijkl")
+            uploader = ProgressiveTorrentUploader(
+                handle=handle, session=session, layout=layout, storage=storage,
+                filename="memory-bound.mkv", progress=SimpleNamespace(),
+                producer=object(), staged_path=staged, max_in_flight_parts=1,
+            )
+            try:
+                self.assertEqual(await uploader.submit_ready_parts(), 1)
+                await asyncio.wait_for(storage.started.wait(), 1)
+                self.assertEqual(len(uploader._tasks), 1)
+                self.assertEqual(storage.active, 1)
+                self.assertEqual(storage.payloads[0], b"abcd")
+                self.assertEqual(await uploader.submit_ready_parts(), 0)
+                storage.release.set()
+                self.assertTrue(await _drain(uploader))
+                self.assertEqual(uploader.uploaded_bytes, 12)
+            finally:
+                await uploader.close()
 
     async def test_upload_starts_before_entire_file_finishes_downloading(self):
         uploader, handle, storage = self.make_uploader(size=12, chunk=4, ready={0})

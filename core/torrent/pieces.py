@@ -170,18 +170,23 @@ class TorrentPieceRetryableError(OSError):
 class TorrentPieceReader:
     """Read verified piece buffers from libtorrent without racing native writes."""
 
-    def __init__(self, handle, session, layout: TorrentPieceLayout, *, timeout: float = 45.0):
+    def __init__(
+        self, handle, session, layout: TorrentPieceLayout, *,
+        staged_path=None, timeout: float = 45.0,
+    ):
         self.handle = handle
         self.session = session
         self.layout = layout
+        self.staged_path = staged_path
         self.timeout = float(timeout)
         self._request_lock = asyncio.Lock()
         self._alert_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
         self._flush_future: asyncio.Future | None = None
         self._flushed_pieces: set[int] = set()
-        # Adjacent file chunks can share a boundary piece. Keep only two recent
-        # piece buffers so this optimization remains bounded independently of file size.
+        # The production torrent path reads hash-verified ranges from libtorrent's
+        # disk-backed staging file. Keep the bounded piece cache only for the
+        # compatibility/test reader that has no staging path.
         self._piece_cache: OrderedDict[int, bytes] = OrderedDict()
         self._pending_reads: dict[int, asyncio.Future[bytes]] = {}
 
@@ -404,6 +409,21 @@ class TorrentPieceReader:
                     raise TimeoutError("Timed out waiting for hash-verified torrent pieces after cache flush")
 
 
+    def _read_staged_part(self, part: TorrentPart) -> bytes:
+        """Read one verified file-relative part directly from its staged file."""
+        from pathlib import Path
+
+        path = Path(self.staged_path)
+        with path.open("rb", buffering=0) as source:
+            source.seek(part.offset)
+            payload = source.read(part.length)
+        if len(payload) != part.length:
+            raise OSError(
+                f"Staged torrent range for part {part.index + 1} is incomplete: "
+                f"expected={part.length}, got={len(payload)}"
+            )
+        return payload
+
     async def read_part(self, part: TorrentPart) -> bytes:
         """Assemble exactly one file-relative part from its verified absolute pieces."""
         if not self.layout.part_ready(self.handle, part):
@@ -412,6 +432,13 @@ class TorrentPieceReader:
             raise TorrentPieceRetryableError(f"Torrent upload part {part.index + 1} needs a fresh native cache flush")
         if part.length <= 0:
             return b""
+
+        # Production reads from the native staging file after have_piece() and
+        # cache_flushed_alert have confirmed that the complete range is verified
+        # and persisted. This avoids retaining piece buffers and assembling a
+        # second full-size bytearray in Python memory.
+        if self.staged_path is not None:
+            return await asyncio.to_thread(self._read_staged_part, part)
 
         # Recheck immediately before requesting buffers. A progress counter or
         # piece-finished alert is not a substitute for have_piece() readiness.
@@ -461,9 +488,14 @@ class ProgressiveTorrentUploader:
         on_acknowledged: Callable[[int], None] | None = None,
         on_part_acknowledged: Callable[[int, int], None] | None = None,
         retry_delay: float = 2.0,
+        staged_path=None,
+        max_in_flight_parts: int = 48,
     ):
         self.layout = layout
-        self.reader = TorrentPieceReader(handle, session, layout)
+        self.reader = TorrentPieceReader(
+            handle, session, layout, staged_path=staged_path,
+        )
+        self.max_in_flight_parts = max(1, int(max_in_flight_parts))
         self.storage = storage
         self.filename = filename
         self.progress = progress
@@ -487,7 +519,10 @@ class ProgressiveTorrentUploader:
 
     async def submit_ready_parts(self) -> int:
         """Flush and submit newly safe parts without loading payloads while queued."""
-        ready = self.layout.ready_parts(self.reader.handle, self.submitted)
+        capacity = self.max_in_flight_parts - len(self._tasks)
+        if capacity <= 0:
+            return 0
+        ready = self.layout.ready_parts(self.reader.handle, self.submitted)[:capacity]
         if not ready:
             return 0
         required_pieces = {
@@ -531,8 +566,8 @@ class ProgressiveTorrentUploader:
                     self.storage,
                     "UPLOAD",
                     self.username,
-                    f"Uploaded torrent part {part_number}/{total_parts} "
-                    f"({part.length} bytes) for {self.filename}",
+                    f"Uploaded torrent part={part_number}/{total_parts} "
+                    f"bytes={part.length} file={self.filename}",
                 )
                 return reference
             except OSError:

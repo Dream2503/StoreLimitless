@@ -346,7 +346,7 @@ async def download_torrent_tasks(
                 # failures, and cancellation cannot interfere with sibling files.
                 item.update(status="processing", message="Preparing isolated native torrent session")
                 sync_group_file_task(item)
-                native_session = create_torrent_session(libtorrent, profile="parallel_file")
+                native_session = create_torrent_session(libtorrent, profile="single_file")
                 categories = libtorrent.alert.category_t
                 current_settings = native_session.get_settings()
                 current_mask = int(current_settings["alert_mask"]) if "alert_mask" in current_settings else 0

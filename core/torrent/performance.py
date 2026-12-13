@@ -12,7 +12,7 @@ from time import monotonic
 
 
 MIB = 1024 * 1024
-DISK_QUEUE_FLOOR = 32 * MIB
+DISK_QUEUE_LIMIT = 8 * MIB
 DIAGNOSTIC_INTERVAL = 15.0
 
 
@@ -48,17 +48,19 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
             "max_out_request_queue": 1024,
             "file_pool_size": 80,
         })
-    elif profile == "parallel_file":
-        # Each admitted file owns a separate session. Keep per-session peer and
-        # request fan-out moderate so disk admission, not a hidden file-count
-        # semaphore, remains the concurrency authority.
+    elif profile in {"parallel_file", "single_file"}:
+        # A selected torrent child runs alone in its own native session. Bound
+        # peer requests, disk cache and open-file state for low-memory VMs.
+        # Libtorrent still chooses pieces peer-aware across the entire selected
+        # file; this is a memory bound, not sequential piece selection.
         settings.update({
-            "connections_limit": 64,
-            "connection_speed": 20,
-            "torrent_connect_boost": 20,
-            "request_queue_time": 5,
-            "max_out_request_queue": 256,
-            "file_pool_size": 40,
+            "connections_limit": 24,
+            "connection_speed": 12,
+            "torrent_connect_boost": 12,
+            "request_queue_time": 2,
+            "max_out_request_queue": 96,
+            "file_pool_size": 16,
+            "cache_size": 256,
         })
     return settings
 
@@ -68,14 +70,15 @@ def create_torrent_session(engine, *, metadata_only=False, profile=None):
     session = engine.session(settings)
     if "max_out_request_queue" not in settings:
         return session
-    # Older 1.2 builds can have a much smaller disk queue than current 2.x.
-    # Increase only when below the floor; never shrink a newer engine's queue.
-    # Use the actual installed binding's values, not a hard-coded version.
+    # Bound libtorrent's queued disk I/O on memory-constrained VMs. This
+    # controls pending native disk work, not the application's staging capacity.
     try:
         current = session.get_settings()
         changes = {}
-        if "max_queued_disk_bytes" in current and current["max_queued_disk_bytes"] < DISK_QUEUE_FLOOR:
-            changes["max_queued_disk_bytes"] = DISK_QUEUE_FLOOR
+        if "max_queued_disk_bytes" in current:
+            current_limit = int(current["max_queued_disk_bytes"])
+            if current_limit <= 0 or current_limit > DISK_QUEUE_LIMIT:
+                changes["max_queued_disk_bytes"] = DISK_QUEUE_LIMIT
         # Retain the default alert categories and opt into performance warnings.
         category = getattr(getattr(getattr(engine, "alert", None), "category_t", None), "performance_warning", None)
         if category is not None and "alert_mask" in current:
