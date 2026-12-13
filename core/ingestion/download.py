@@ -267,7 +267,17 @@ async def download_unprocessed_link(
             if not ticket.inherited:
                 yield progress
 
-        slot_context = _empty_upload_slot() if queue_slot_held else ingestion_upload_slot(ticket)
+        # This function never owns admission when queue_slot_held=True.
+        # The caller already entered the global Upload Manager slot; use a
+        # no-op async context instead of inventing a second ticket or lease.
+        if queue_slot_held:
+            from contextlib import nullcontext
+            slot_context = nullcontext()
+        else:
+            if ticket is None:
+                raise RuntimeError("The direct-link transfer queue ticket was not initialized.")
+            slot_context = ingestion_upload_slot(ticket)
+
         async with slot_context:
             if is_google_drive:
                 if output is None:
