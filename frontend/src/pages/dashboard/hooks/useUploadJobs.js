@@ -250,12 +250,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!response) {
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
+                    traySnapshot = null;
                     if (!cancelled) setUploadJobs([]);
                     return;
                 }
                 if (response.status === 401) {
                     // Drop an expired/revoked token so the dashboard stops polling
                     // with credentials the API has already rejected.
+                    traySnapshot = null;
                     if (requestedToken) endAuthSession(requestedToken);
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
@@ -263,6 +265,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     return;
                 }
                 if (response.status === 403) {
+                    traySnapshot = null;
                     hasActiveUploads.current = false;
                     syncNativeTransferState(false);
                     if (!cancelled) setUploadJobs([]);
@@ -277,8 +280,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 if (!nextSnapshot) {
                     // A missed/out-of-order delta must never corrupt local queue state.
                     traySnapshot = null;
-                    scheduleNextPoll(true);
-                    return;
+                    throw new Error("Upload tray revision mismatch; requesting a full snapshot");
                 }
                 const changedBatchIds = new Set((payload.batches || []).map((batch) => String(batch.batch_id)));
                 const deletedBatchIds = new Set(payload.deleted_batch_ids || []);
@@ -395,8 +397,12 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
 
                 // Active batches stay near-real-time; while idle, the longer interval
                 // still discovers work started by another device without constant empty polls.
-                const allVisibleBatches = payload.full ? visibleBatches
-                    : [...uploadJobs.filter((job) => !job.localFailure), ...visibleBatches];
+                const allVisibleBatches = payload.full
+                    ? visibleBatches
+                    : [...uploadJobs.filter((job) => !job.localFailure).map((job) => {
+                        const changed = visibleBatches.find((batch) => batch.jobId === job.jobId);
+                        return changed || job;
+                    }), ...visibleBatches.filter((job) => !uploadJobs.some((existing) => existing.jobId === job.jobId))];
                 const activeBatches = allVisibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
                 hasActiveUploads.current = activeBatches.length > 0;
                 const bridge = window.AndroidTransfers;
@@ -475,7 +481,14 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                     }
                 }
             } catch (error) {
-                if (!cancelled) deferFailedPoll(error);
+                if (!cancelled) {
+                    if (String(error?.message || "").includes("revision mismatch")) {
+                        traySnapshot = null;
+                        scheduleNextPoll(true);
+                    } else {
+                        deferFailedPoll(error);
+                    }
+                }
             } finally {
                 polling = false;
                 if (pollAgain) {
