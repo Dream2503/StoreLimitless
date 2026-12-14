@@ -800,9 +800,8 @@ without an account.
 FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Android application for file access. To retire the old WebDAV hostname in an existing deployment, disable the `webdav` Worker's workers.dev endpoint in the Cloudflare dashboard; retain the `cdn` Worker and shared registry KV namespace. `./build.sh proxy` now deploys only the CDN Worker.
 
 - Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
-- Browser file and folder share links use https://storelimitless.vercel.app/s/{share_id} and https://storelimitless.vercel.app/f/{share_id}.
-- Registry and raw public stream/download links use https://cdn.storelimitless.workers.dev.
-  Existing CDN /s/ and /f/ links continue redirecting to the frontend for compatibility.
+- Permanent file share links use https://cdn.storelimitless.workers.dev/s/{share_id}; folder share links use https://cdn.storelimitless.workers.dev/f/{share_id}. Browser navigation redirects to the Vercel frontend. VLC and other non-browser media clients opening a file share are sent directly to the active backend's progressive byte-range stream.
+- The CDN Worker also exposes registry and raw public stream/download routes. Existing Vercel `/s/{share_id}` links remain browser-compatible; Vercel redirects VLC, ranged, and non-HTML requests through the CDN Worker to the active backend stream.
 - Actual API calls, uploads, media and downloads use the random Quick Tunnel.
 - Registry: authenticated POST /api/register stores one validated HTTPS origin
   in Workers KV; GET /api/current-upstream returns api_url and updated_at.

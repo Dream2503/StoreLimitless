@@ -88,9 +88,23 @@ export default {
         if (!stored.ok) return json({error:"Registration failed"},503,request);
         return json({ok:true,registered:true,updatedAt:updated_at},200,request);
       }
-      // Share routes are React routes, not FastAPI routes. The permanent URL
-      // opens the existing frontend, which discovers the tunnel for data.
-      if (["GET","HEAD"].includes(request.method) && /^\/(s|f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
+      const sharePath = ["GET", "HEAD"].includes(request.method)
+        ? /^\/s\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname)
+        : null;
+      const acceptsHtml = (request.headers.get("Accept") || "").toLowerCase().includes("text/html");
+      const isVlc = (request.headers.get("User-Agent") || "").toLowerCase().includes("vlc");
+      const isMediaRequest = Boolean(sharePath) && (
+        !acceptsHtml || request.headers.has("Range") || isVlc
+      );
+
+      // Browser navigation opens the React share page. Media clients (including
+      // VLC) cannot execute that page, so resolve the current tunnel and send
+      // them directly to the signed-capability public stream endpoint instead.
+      if (sharePath && !isMediaRequest) {
+        const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target, request);
+      }
+      // Folder shares and legacy /view links remain frontend routes.
+      if (["GET","HEAD"].includes(request.method) && /^\/(f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname)) {
         const target=new URL(FRONTEND); target.pathname=url.pathname; target.search=url.search; return redirect(target, request);
       }
       const stored=await registry(env).fetch("https://registry.internal/");
@@ -100,6 +114,12 @@ export default {
       if (!origin) return json({error:"No backend tunnel is registered"},503,request);
       if (url.pathname==="/api/current-upstream" && request.method==="GET")
         return json({api_url:origin,updated_at:record.updated_at||null},200,request);
+      if (sharePath && isMediaRequest) {
+        const target=new URL(origin);
+        target.pathname=`/public/stream/${sharePath[1]}`;
+        target.searchParams.set("external", "1");
+        return redirect(target, request);
+      }
       // Only anonymous public reads redirect. Authenticated clients must
       // discover and connect directly; redirects can discard credentials.
       if (["GET","HEAD"].includes(request.method) && url.pathname.startsWith("/public/") && !request.headers.has("Authorization")) {
