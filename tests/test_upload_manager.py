@@ -310,6 +310,45 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async with queue.upload_manager.admit_file_task(torrent.task_id):
             self.assertEqual(torrent.status, FileTaskStatus.ADMITTED)
 
+    async def test_pre_registered_browser_batch_task_reuses_existing_ticket(self):
+        parent = queue.upload_manager.register_parent_job(
+            "browser-pre-registered-parent", username="alice",
+            source_type="browser_batch",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="browser-pre-registered-child",
+            parent_source_job_id=parent.job_id,
+            username="alice", source_type="browser",
+            original_filename="movie.mkv",
+            destination_directory="/home",
+            estimated_size=64 * queue._MIB,
+            peak_staging_requirement=64 * queue._MIB,
+            root=queue.TRANSFER_PATH / "alice" / "browser-pre-registered-child",
+        )
+
+        # Batch registration creates the ticket while the task remains PENDING.
+        self.assertEqual(task.status, FileTaskStatus.PENDING)
+        self.assertTrue(queue.upload_manager.has_file_task_ticket(task.task_id))
+        existing_ticket = queue.upload_manager._task_tickets[task.task_id]
+
+        # Mirror the /upload endpoint's admission guard: an already-ticketed
+        # pending task must reuse its ticket instead of enqueueing it again.
+        if (
+            task.status == FileTaskStatus.PENDING
+            and not queue.upload_manager.has_file_task_ticket(task.task_id)
+        ):
+            await queue.upload_manager.enqueue_file_task(
+                task.task_id, estimated_size=64 * queue._MIB,
+                peak_staging_requirement=64 * queue._MIB,
+            )
+        self.assertIs(queue.upload_manager._task_tickets[task.task_id], existing_ticket)
+
+        async with queue.upload_manager.admit_file_task(task.task_id):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.COMPLETED)
+        self.assertEqual(task.status, FileTaskStatus.COMPLETED)
+        self.assertFalse(queue.upload_manager.has_file_task_ticket(task.task_id))
+
     async def test_multiple_browser_batches_create_independent_file_tickets(self):
         first_parent = queue.upload_manager.register_parent_job(
             "batch-one", username="alice", source_type="browser_batch",
