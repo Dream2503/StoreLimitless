@@ -154,8 +154,8 @@ export default function ServerStatusModal({onClose}) {
                         <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[#9aa69e]">Network I/O</h3>
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                             <Metric label="Interface" value={network.interface || "—"}/>
-                            <Metric label="↓ Download" value={speed(network.download_bps)}/>
-                            <Metric label="↑ Upload" value={speed(network.upload_bps)}/>
+                            <Metric label="↓ Download" value={speed(network.download_bytes_per_second)}/>
+                            <Metric label="↑ Upload" value={speed(network.upload_bytes_per_second)}/>
                         </div>
                     </section>
                     <section>
