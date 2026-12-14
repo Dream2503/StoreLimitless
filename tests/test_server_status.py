@@ -4,7 +4,7 @@ from backend.server.routers.server_status import _health
 
 
 def test_server_status_health_is_healthy_under_normal_load() -> None:
-    process = {"state": "S"}
+    process = {"state": "running"}
     assert _health(42.0, 55.0, 60.0, 0.0, process) == "healthy"
 
 
