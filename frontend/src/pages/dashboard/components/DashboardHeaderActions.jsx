@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import {useTheme} from "../../../theme-context.js";
 import {ThemeToggle} from "../../../ThemeContext.jsx";
+import ServerStatusModal from "./ServerStatusModal.jsx";
 
 export default function DashboardHeaderActions({active}) {
     const navigate = useNavigate();
@@ -9,6 +10,7 @@ export default function DashboardHeaderActions({active}) {
     const openClipboard = () => navigate("/clipboard", {state: {returnTo: location.pathname + location.search}});
     const {theme, toggleTheme} = useTheme();
     const [menu, setMenu] = useState("");
+    const [showServerStatus, setShowServerStatus] = useState(false);
     const ref = useRef(null);
 
     useEffect(() => {
@@ -41,10 +43,15 @@ export default function DashboardHeaderActions({active}) {
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">more_vert</span>
         </button>
         {menu === "settings" && <div className="absolute right-0 top-full z-[80] mt-2 w-56 rounded-lg border border-[#344239] bg-[#151d18] p-1.5 text-[#e7eee9] shadow-xl">
+            <button type="button" onClick={() => { setShowServerStatus(true); setMenu(""); }} className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5">
+                <span className="material-symbols-outlined text-[18px] text-[#3ecf8e]" aria-hidden="true">monitor_heart</span>
+                Server status
+            </button>
             <button type="button" onClick={() => { toggleTheme(); setMenu(""); }} className="flex w-full items-center gap-2 rounded p-2 text-left text-sm hover:bg-white/5">
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
                 Switch to {theme === "dark" ? "light" : "dark"} mode
             </button>
         </div>}
+        {showServerStatus && <ServerStatusModal onClose={() => setShowServerStatus(false)}/>}
     </div>;
 }
