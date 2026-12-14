@@ -40,7 +40,8 @@ def _read_process() -> dict[str, object]:
         "threads": None,
         "open_fds": None,
         "uptime_seconds": None,
-        "state": "running",
+        "state": "UNKNOWN",
+        "process_state": None,
     }
     proc = Path("/proc") / str(pid)
     try:
@@ -53,7 +54,8 @@ def _read_process() -> dict[str, object]:
         clock_ticks = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
         uptime = float(Path("/proc/uptime").read_text().split()[0])
         result["uptime_seconds"] = max(0, int(uptime - start_ticks / clock_ticks))
-        result["state"] = fields[0]
+        result["process_state"] = fields[0]
+        result["state"] = "running" if fields[0] not in {"Z", "X"} else "stopped"
         now = time.monotonic()
         with _lock:
             previous = _previous.get("process_cpu")
@@ -162,7 +164,7 @@ def _system_cpu_percent() -> float | None:
 
 
 def _health(cpu: float | None, memory: float, disk: float, swap: float, process: dict[str, object]) -> str:
-    if process.get("state") in {None, "UNKNOWN"}:
+    if process.get("state") != "running":
         return "degraded"
     if disk >= 95 or memory >= 95 or (cpu is not None and cpu >= 95):
         return "critical"
