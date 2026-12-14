@@ -54,12 +54,13 @@ def _read_process() -> dict[str, object]:
         uptime = float(Path("/proc/uptime").read_text().split()[0])
         result["uptime_seconds"] = max(0, int(uptime - start_ticks / clock_ticks))
         result["state"] = fields[0]
-        key = "process_cpu_ticks"
+        now = time.monotonic()
         with _lock:
-            previous_ticks = _previous.get(key)
-            _previous[key] = ticks
-        if isinstance(previous_ticks, int):
-            elapsed = max(0.001, float(_previous.get("sample_time", time.monotonic())) - float(_previous.get("previous_sample_time", time.monotonic())))
+            previous = _previous.get("process_cpu")
+            _previous["process_cpu"] = (ticks, now)
+        if isinstance(previous, tuple):
+            previous_ticks, previous_time = previous
+            elapsed = max(0.001, now - previous_time)
             result["cpu_percent"] = round(max(0.0, (ticks - previous_ticks) / clock_ticks / elapsed * 100), 1)
     except (OSError, ValueError, IndexError, KeyError):
         pass
