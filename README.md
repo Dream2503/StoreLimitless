@@ -1039,7 +1039,7 @@ transfer keeps its backend. The ordinary video player retains its control layout
 
 ### Live server status
 
-The dashboard options menu includes **Server status** immediately before the theme switch. The dialog calls authenticated `GET /auth/server-status` and refreshes once per second while open. It reports the running backend process, host CPU/memory/disk/swap, network throughput, load average, host uptime, and process details. The endpoint is read-only, does not query PostgreSQL, and requires the same active device session as other private API routes. Metrics are collected from Linux `/proc` where available; unsupported host metrics are returned as unavailable rather than fabricated.
+The dashboard options menu includes **Server status** immediately before the theme switch. The dialog calls authenticated `GET /auth/server-status` and refreshes once per second while open. It reports the running backend process, host CPU/memory/disk/swap, network throughput, load average, host uptime, and process details. The endpoint is read-only and requires the same active device session as other private API routes; the metrics collector itself does not issue database queries. Metrics are collected from Linux `/proc` where available; unsupported host metrics are returned as unavailable rather than fabricated.
 
 ### Authentication session storage
 
