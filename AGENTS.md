@@ -400,3 +400,6 @@ Required maintenance procedure:
 - **2026-12-13:** Production progressive torrent uploads may keep up to four ready Discord part uploads in flight per active torrent child. Every send still passes through the shared process-wide fair Discord upload scheduler, whose global cap is `Discord.MAX_PARALLEL_UPLOADS` (8); no torrent-specific network pool is created. Staged part payloads are created only after a shared scheduler slot is granted, and every upload task is drained before native staging cleanup.
 
 
+
+
+- **2026-12-14:** Added an authenticated read-only `GET /auth/server-status` endpoint and dashboard options-menu Server status dialog. The dialog polls once per second only while open; metrics are sampled from Linux `/proc` and filesystem statistics, and unsupported host metrics remain unavailable. Preserve device-session authentication, avoid database queries in the monitoring endpoint, and keep metric polling scoped to the visible dialog.
