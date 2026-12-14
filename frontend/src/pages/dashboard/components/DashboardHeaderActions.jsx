@@ -26,7 +26,6 @@ export default function DashboardHeaderActions({active}) {
     }, [active, menu]);
 
     const toggle = value => setMenu(current => current === value ? "" : value);
-    const compactHeader = Boolean(window.AndroidTransfers && !window.AndroidTransfers.isHostedBackend?.());
 
     return <div ref={ref} className="relative ml-4 flex shrink-0 items-center gap-2">
         <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
