@@ -931,6 +931,7 @@ All dashboard-specific modules are under `src/pages/dashboard/`:
   currently being browsed.
 - `components/UploadModal.jsx` handles multi-file and nested-folder uploads, plus one-source-at-a-time HTTP(S), Google Drive, YouTube, and magnet imports. Local file/folder selections are registered as one batch; a remote URL is one import task. The dialog closes once the
   server has accepted the task, then work continues in the tray.
+- `components/DashboardHeaderActions.jsx` exposes the dashboard options menu, including the authenticated **Server status** dialog before the theme switch. `components/ServerStatusModal.jsx` displays host/process/resource metrics and polls the read-only `/auth/server-status` endpoint once per second while open.
 - `components/UploadJobsTray.jsx` renders the **Upload tray** for process-local state-backed upload/import jobs. It supports aggregate and per-file progress, upload cancellation, task dismissal, clearing upload history, minimize/maximize, and the full-screen route. The tray keeps terminal upload history visible until dismissed. A single-file upload uses the compact row layout; folders and multi-file batches retain nested per-item status. Torrent items show queued/downloading/downloaded/uploading/completed/failed/cancelled states and per-file progress. YouTube headings use the resolved media filename when available, with separate video-download, audio-download, merge, and storage-upload stages. Torrent selection checkboxes determine the import set; keyboard focus alone does not select a file.
 - `src/pages/UploadTrayPage.jsx` hosts the Upload tray at `/upload-tray` and returns to the dashboard directory from which it was opened.
 - `uploadFiles.js` extracts files and relative paths from file drops, including supported dropped directory trees.
@@ -1035,6 +1036,10 @@ private runtime assets are never exposed. If the probe fails, the existing embed
 FastAPI/frontend runtime starts on loopback. Hosted and local tokens are separate;
 backend selection stays fixed for the app startup session. An existing local
 transfer keeps its backend. The ordinary video player retains its control layout and folder return navigation.
+
+### Live server status
+
+The dashboard options menu includes **Server status** immediately before the theme switch. The dialog calls authenticated `GET /auth/server-status` and refreshes once per second while open. It reports the running backend process, host CPU/memory/disk/swap, network throughput, load average, host uptime, and process details. The endpoint is read-only, does not query PostgreSQL, and requires the same active device session as other private API routes. Metrics are collected from Linux `/proc` where available; unsupported host metrics are returned as unavailable rather than fabricated.
 
 ### Authentication session storage
 
