@@ -108,7 +108,7 @@ def _read_network() -> dict[str, object]:
     try:
         lines = Path("/proc/net/dev").read_text().splitlines()[2:]
     except OSError:
-        return {"interface": None, "download_bps": None, "upload_bps": None}
+        return {"interface": None, "download_bytes_per_second": None, "upload_bytes_per_second": None}
     counters: dict[str, tuple[int, int]] = {}
     for line in lines:
         if ":" not in line:
@@ -144,7 +144,7 @@ def _read_network() -> dict[str, object]:
         if elapsed > 0:
             download = max(0, int((rx - old_rx) / elapsed))
             upload = max(0, int((tx - old_tx) / elapsed))
-    return {"interface": interface, "download_bps": download, "upload_bps": upload}
+    return {"interface": interface, "download_bytes_per_second": download, "upload_bytes_per_second": upload}
 
 
 def _system_cpu_percent() -> float | None:
