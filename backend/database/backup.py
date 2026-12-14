@@ -1,9 +1,9 @@
 """
 Database maintenance and CSV backup utility.
 
-Before exporting, compact gaps in the numeric primary keys of directories and
-files while preserving the original row order and every directory/file link.
-Users are keyed by username in the current schema and have no numeric ID.
+Before exporting, compact IDs outside reserved ranges while preserving row
+order and every supported directory/file link. Directory IDs 1..100 and file
+IDs 1..999 are reserved and are never reassigned.
 
 Run from the repository root:
     python backend/database/backup.py
@@ -17,7 +17,6 @@ import csv
 import json
 import shutil
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,24 +28,34 @@ from core.utils.env import DATABASE_URL
 
 DIRECTORY_TABLE = "directories"
 FILE_TABLE = "files"
+DIRECTORY_RESERVED_MAX_ID = 100
+FILE_RESERVED_MAX_ID = 999
+DIRECTORY_COMPACTION_START_ID = DIRECTORY_RESERVED_MAX_ID + 1
+FILE_COMPACTION_START_ID = FILE_RESERVED_MAX_ID + 1
 CSV_BATCH_SIZE = 2_000
 
 
-def _create_id_map(connection: psycopg.Connection[Any], table_name: str) -> tuple[str | None, int]:
-    """Build an old-to-new mapping only when IDs are not already 1..N."""
+def _create_id_map(
+    connection: psycopg.Connection[Any],
+    table_name: str,
+    reserved_max_id: int,
+    compaction_start_id: int,
+) -> tuple[str | None, int]:
+    """Map only non-reserved IDs to a gap-free range after the reserved range.
+
+    IDs at or below reserved_max_id are left untouched. All other IDs are
+    ordered by their current value and assigned consecutive IDs beginning at
+    compaction_start_id. Negative temporary IDs make the update collision-safe.
+    """
 
     table = sql.Identifier("public", table_name)
-    count, minimum_id, maximum_id = connection.execute(
-        sql.SQL("SELECT COUNT(*), MIN(id), MAX(id) FROM {}").format(table)
-    ).fetchone()
-
-    if count == 0 or (minimum_id == 1 and maximum_id == count):
-        print(f"{table_name}: IDs are already continuous (1..{count}). No IDs changed.")
-        return None, 0
-
-    if minimum_id is None or minimum_id <= 0:
+    invalid_count = connection.execute(
+        sql.SQL("SELECT COUNT(*) FROM {} WHERE id <= 0").format(table)
+    ).fetchone()[0]
+    if invalid_count:
         raise RuntimeError(
-            f"{table_name}.id contains non-positive values. Refusing to use temporary IDs safely."
+            f"{table_name}.id contains {invalid_count} non-positive value(s). "
+            "Refusing to compact IDs safely."
         )
 
     mapping_name = f"_backup_{table_name}_id_map"
@@ -56,16 +65,27 @@ def _create_id_map(connection: psycopg.Connection[Any], table_name: str) -> tupl
             CREATE TEMP TABLE {} ON COMMIT DROP AS
             SELECT
                 id AS old_id,
-                ROW_NUMBER() OVER (ORDER BY id)::BIGINT AS new_id,
+                (%s + ROW_NUMBER() OVER (ORDER BY id) - 1)::BIGINT AS new_id,
                 -ROW_NUMBER() OVER (ORDER BY id)::BIGINT AS temporary_id
             FROM {}
+            WHERE id > %s
             """
-        ).format(sql.Identifier(mapping_name), table)
+        ).format(sql.Identifier(mapping_name), table),
+        (compaction_start_id, reserved_max_id),
     )
 
     changed = connection.execute(
-        sql.SQL("SELECT COUNT(*) FROM {} WHERE old_id <> new_id").format(sql.Identifier(mapping_name))
+        sql.SQL("SELECT COUNT(*) FROM {} WHERE old_id <> new_id").format(
+            sql.Identifier(mapping_name)
+        )
     ).fetchone()[0]
+
+    if not changed:
+        print(
+            f"{table_name}: IDs above {reserved_max_id} are already continuous "
+            f"from {compaction_start_id}. Reserved IDs were left unchanged."
+        )
+        return None, 0
 
     return mapping_name, int(changed)
 
@@ -109,9 +129,14 @@ def _foreign_keys_referencing(
 
 
 def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
-    """Compact directory IDs and update files.directory_id in the same transaction."""
+    """Compact non-reserved directory IDs and update files.directory_id."""
 
-    mapping_name, changed = _create_id_map(connection, DIRECTORY_TABLE)
+    mapping_name, changed = _create_id_map(
+        connection,
+        DIRECTORY_TABLE,
+        DIRECTORY_RESERVED_MAX_ID,
+        DIRECTORY_COMPACTION_START_ID,
+    )
     if mapping_name is None:
         return 0
 
@@ -148,8 +173,8 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
     files = sql.Identifier("public", FILE_TABLE)
     directories = sql.Identifier("public", DIRECTORY_TABLE)
 
-    # Remove the FK temporarily, then move both sides through unique negative IDs.
-    # This avoids primary-key collisions when compacting values such as 501 -> 500.
+    # Only references to rows in the mapping (non-reserved directories) change.
+    # Route both sides through temporary negative IDs to avoid PK collisions.
     connection.execute(
         sql.SQL(
             """
@@ -201,14 +226,23 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
             )
         )
 
-    print(f"{DIRECTORY_TABLE}: compacted {changed} ID(s); file directory references updated.")
+    print(
+        f"{DIRECTORY_TABLE}: compacted {changed} non-reserved ID(s) "
+        f"from {DIRECTORY_COMPACTION_START_ID}; reserved IDs 1.."
+        f"{DIRECTORY_RESERVED_MAX_ID} and file references preserved."
+    )
     return changed
 
 
 def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
-    """Compact file IDs while preserving the file_links reference."""
+    """Compact non-reserved file IDs while preserving file_links references."""
 
-    mapping_name, changed = _create_id_map(connection, FILE_TABLE)
+    mapping_name, changed = _create_id_map(
+        connection,
+        FILE_TABLE,
+        FILE_RESERVED_MAX_ID,
+        FILE_COMPACTION_START_ID,
+    )
     if mapping_name is None:
         return 0
 
@@ -217,11 +251,14 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
         ("public", "file_links", "file_links_file_id_fkey"),
     }
     unsupported = [
-        (schema, child, name) for name, schema, child, _ in references
+        (schema, child, name)
+        for name, schema, child, _ in references
         if (schema, child, name) not in allowed
     ]
     if unsupported:
-        descriptions = ", ".join(f"{schema}.{child} ({name})" for schema, child, name in unsupported)
+        descriptions = ", ".join(
+            f"{schema}.{child} ({name})" for schema, child, name in unsupported
+        )
         raise RuntimeError(
             "Cannot safely compact files.id because unsupported tables reference it: "
             f"{descriptions}. Extend the maintenance routine before renumbering IDs."
@@ -253,7 +290,7 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
         )
         dropped.append(reference)
 
-    # Move parent IDs through negative temporary values to avoid PK collisions.
+    # Reserved file IDs never enter the mapping and are not modified.
     connection.execute(
         sql.SQL(
             "UPDATE {} AS target SET id = mapping.temporary_id "
@@ -267,7 +304,6 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
         ).format(files, mapping)
     )
 
-    # Restore each child reference before re-adding its original foreign key.
     for constraint_name, child_schema, child_table, definition in dropped:
         child = sql.Identifier(child_schema, child_table)
         connection.execute(
@@ -282,7 +318,11 @@ def _compact_file_ids(connection: psycopg.Connection[Any]) -> int:
             )
         )
 
-    print(f"{FILE_TABLE}: compacted {changed} ID(s); file_links references preserved.")
+    print(
+        f"{FILE_TABLE}: compacted {changed} non-reserved ID(s) "
+        f"from {FILE_COMPACTION_START_ID}; reserved IDs 1.."
+        f"{FILE_RESERVED_MAX_ID} and file_links references preserved."
+    )
     return changed
 
 
@@ -383,12 +423,12 @@ def _export_table(
 
 
 def create_backup() -> Path:
-    """Compact IDs, export all public tables, and overwrite the single existing CSV backup set."""
+    """Compact non-reserved IDs, export all public tables, and overwrite the CSV backup set."""
 
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     print(
         "IMPORTANT: Stop the StoreLimitless API and background workers before running this maintenance backup. "
-        "Numeric IDs may be reassigned when gaps are found."
+        "Directory IDs 1..100 and file IDs 1..999 are reserved; only IDs above those ranges may be reassigned."
     )
     staging_directory = Path(tempfile.mkdtemp(prefix=".backup_staging_", dir=BACKUP_DIR))
     database_committed = False
@@ -418,7 +458,7 @@ def create_backup() -> Path:
                         "so process-local metadata caches are rebuilt from PostgreSQL."
                     )
                 else:
-                    print("No ID gaps found. Existing IDs were left unchanged.")
+                    print("No non-reserved ID gaps found. Existing IDs were left unchanged.")
 
                 tables = connection.execute(
                     """
