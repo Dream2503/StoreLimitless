@@ -28,17 +28,10 @@ export default function DashboardHeaderActions({active}) {
     const toggle = value => setMenu(current => current === value ? "" : value);
     const compactHeader = Boolean(window.AndroidTransfers && !window.AndroidTransfers.isHostedBackend?.());
 
-    if (compactHeader) return <div className="ml-4 flex shrink-0 items-center gap-2">
-        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
-        </button>
-        <ThemeToggle/>
-    </div>;
-
     return <div ref={ref} className="relative ml-4 flex shrink-0 items-center gap-2">
-        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
+        {!compactHeader && (        <button type="button" className="clipboard-nav-button" aria-label="Open cross-device clipboard" title="Cross-device clipboard" onClick={openClipboard}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">content_paste</span>
-        </button>
+        </button>) }
         <button type="button" className="clipboard-nav-button" aria-label="More options" aria-expanded={menu === "settings"} onClick={() => toggle("settings")}>
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">more_vert</span>
         </button>
