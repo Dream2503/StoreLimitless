@@ -256,7 +256,14 @@ async def upload_file(
                 source_metadata={"batch_id": batch_id, "upload_kind": "browser",
                                  "batch_item_index": active_item_index},
             )
-        elif managed_task.status == FileTaskStatus.PENDING:
+        elif (
+            managed_task.status == FileTaskStatus.PENDING
+            and not upload_manager.has_file_task_ticket(job_id)
+        ):
+            # Browser batches pre-register and enqueue every child before the
+            # browser starts streaming chunks. PENDING is therefore not proof
+            # that the task lacks a queue ticket. Reuse that ticket instead of
+            # trying to enqueue the same task a second time.
             await upload_manager.enqueue_file_task(
                 job_id, estimated_size=file_size,
                 peak_staging_requirement=file_size, root=file_path.parent,
