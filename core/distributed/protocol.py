@@ -97,7 +97,7 @@ class TransferResult(ProtocolModel):
 class WorkerHeartbeat(ProtocolModel):
     protocol_version: Literal[1] = PROTOCOL_VERSION
     worker_id: str = Field(min_length=1, max_length=128)
-    active_job_ids: list[str] = Field(default_factory=list, max_items=256)
+    active_job_ids: list[str] = Field(default_factory=list)
     capacity: int = Field(ge=0, le=256)
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

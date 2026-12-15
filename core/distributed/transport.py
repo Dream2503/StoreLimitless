@@ -49,6 +49,8 @@ class WorkerHTTPClient:
         if (not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path
                 or "\\" in path or any(part in {".", ".."} for part in path.split("/"))):
             raise ValueError("Worker request path must be a normalized absolute API path without query or fragment.")
+        if method.upper() not in {"GET", "POST", "DELETE"}:
+            raise ValueError("Worker HTTP method is not supported.")
         if self._session is None or self._session.closed:
             await self.start()
         body = b"" if payload is None else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
