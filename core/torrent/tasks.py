@@ -78,6 +78,13 @@ async def download_torrent_tasks(
     metadata_changed = False
     first_saved_id = None
 
+    def publish_items() -> None:
+        """Refresh the shared Progress snapshot whenever a child changes bytes."""
+        progress.torrent_items = [
+            {key: value for key, value in item.items() if not key.startswith("_")}
+            for item in items
+        ]
+
     def refresh(stage: str | None = None) -> None:
         progress.transfer = sum(int(item.get("upload_transfer") or 0) for item in items)
         progress.download_transfer = sum(int(item.get("download_transfer") or 0) for item in items)
@@ -113,10 +120,7 @@ async def download_torrent_tasks(
         )
         if stage:
             progress.message = stage
-        progress.torrent_items = [
-            {key: value for key, value in item.items() if not key.startswith("_")}
-            for item in items
-        ]
+        publish_items()
         for item in items:
             sync_group_file_task(item)
 
@@ -417,6 +421,7 @@ async def download_torrent_tasks(
                         item["status"] = "uploading"
                         item["message"] = "Uploading verified torrent parts to Discord"
                         sync_group_file_task(item)
+                        publish_items()
 
                     item.update(status="downloading", message="Downloading selected torrent file")
                     sync_group_file_task(item)
@@ -480,6 +485,7 @@ async def download_torrent_tasks(
                             await progressive.submit_ready_parts()
                             await progressive.collect_completed()
                             sync_group_file_task(item)
+                            publish_items()
 
                             if pieces_complete and progressive.complete:
                                 break
