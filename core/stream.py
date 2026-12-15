@@ -596,28 +596,25 @@ class Stream:
         queue: Queue[tuple[int | None, bytes | None, Exception | None]] = Queue(maxsize=_BROWSER_PREFETCH_PARTS)
 
         async def prefetch_into_queue() -> None:
-            iterator = _indexed_parallel_chunks(
-                ordered_parallel_downloads(
-                    range(first_index + 1, min(last_index + 1, first_index + 1 + _BROWSER_PREFETCH_PARTS)),
-                    lambda index: self._load_chunk(
-                        index,
-                        max(0, requested.start - self.chunks[index].start),
-                        min(requested.end, self.chunks[index].end) - self.chunks[index].start,
-                    ),
-                    concurrency=min(self.storage.MAX_PARALLEL_DOWNLOADS, _BROWSER_PREFETCH_PARTS),
-                    priority=PRIORITY_NEXT_CHUNK,
+            iterator = ordered_parallel_downloads(
+                range(first_index + 1, last_index + 1),
+                lambda index: self._load_chunk(
+                    index,
+                    max(0, requested.start - self.chunks[index].start),
+                    min(requested.end, self.chunks[index].end) - self.chunks[index].start,
                 ),
-                first_index + 1,
+                concurrency=min(self.storage.MAX_PARALLEL_DOWNLOADS, _BROWSER_PREFETCH_PARTS),
+                priority=PRIORITY_NEXT_CHUNK,
             )
             try:
-                async for index, data in iterator:
-                    await queue.put((index, data, None))
+                next_index = first_index + 1
+                async for data in iterator:
+                    await queue.put((next_index, data, None))
+                    next_index += 1
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 await queue.put((None, None, error))
-            else:
-                await queue.put((None, None, None))
             finally:
                 await iterator.aclose()
 
@@ -661,6 +658,10 @@ class Stream:
                             yielded_bytes += len(part)
                             self._record_delivered(len(part))
                             yield part
+                    # Refill the bounded prefetch window before the current
+                    # part is fully emitted, keeping up to four later parts in flight.
+                    if expected_index <= last_index and prefetch_task.done():
+                        raise OSError("Background prefetch stopped before the requested range completed")
 
             if yielded_bytes != expected_bytes:
                 raise OSError(f"Stream yielded {yielded_bytes} bytes; expected {expected_bytes}")
