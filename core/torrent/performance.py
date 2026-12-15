@@ -54,9 +54,9 @@ def torrent_performance_settings(*, metadata_only=False, profile=None):
         # Libtorrent still chooses pieces peer-aware across the entire selected
         # file; this is a memory bound, not sequential piece selection.
         settings.update({
-            "connections_limit": 16,
-            "connection_speed": 8,
-            "torrent_connect_boost": 8,
+            "connections_limit": 24,
+            "connection_speed": 12,
+            "torrent_connect_boost": 12,
             "request_queue_time": 2,
             "max_out_request_queue": 96,
             "file_pool_size": 16,
