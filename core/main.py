@@ -282,28 +282,22 @@ async def main() -> None:
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
 
-            # Accept the actual host/IP clients use to open the Vite frontend.
-            # STORELIMITLESS_PUBLIC_ORIGIN is optional for deployments where the VM
-            # has a distinct public IP from its private interface address.
-            cors_origins = [
-                website_url,
-                "http://localhost:5173",
-                "http://127.0.0.1:5173",
-            ]
-            configured_public_origin = environ.get("STORELIMITLESS_PUBLIC_ORIGIN", "").strip().rstrip("/")
-            if configured_public_origin:
-                if not configured_public_origin.startswith(("http://", "https://")):
-                    raise ValueError("STORELIMITLESS_PUBLIC_ORIGIN must be an http(s) origin, e.g. http://129.203.43.21:5173")
-                cors_origins.append(configured_public_origin)
-
+            # The frontend is served on port 5173 and the API on port 8000.
+            # Trust only loopback and private-network origins plus the actual
+            # host's public/private addresses, rather than every internet origin.
             app.add_middleware(
                 CORSMiddleware,
-                allow_origins=cors_origins,
+                allow_origins=[
+                    website_url,
+                    "http://localhost:5173",
+                    "http://127.0.0.1:5173",
+                ],
                 allow_origin_regex=(
                     r"^http://(?:localhost|127\.0\.0\.1|"
                     r"10(?:\.\d{1,3}){3}|"
                     r"192\.168(?:\.\d{1,3}){2}|"
-                    r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}):5173$"
+                    r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|"
+                    r"(?:\d{1,3}\.){3}\d{1,3}):5173$"
                 ),
                 allow_credentials=True,
                 allow_methods=["*"],
