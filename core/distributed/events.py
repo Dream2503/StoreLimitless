@@ -8,14 +8,18 @@ from dataclasses import dataclass, field
 
 @dataclass
 class EventSequencer:
-    """Generate strictly increasing sequence numbers per job execution attempt."""
+    """Generate increasing sequence numbers per attempt with bounded retained state."""
 
-    _sequences: dict[tuple[str, str], int] = field(default_factory=dict)
+    max_attempts: int = 20_000
+    _sequences: OrderedDict[tuple[str, str], int] = field(default_factory=OrderedDict)
 
     def next(self, job_id: str, attempt_id: str) -> int:
         key = (job_id, attempt_id)
         value = self._sequences.get(key, 0) + 1
         self._sequences[key] = value
+        self._sequences.move_to_end(key)
+        while len(self._sequences) > self.max_attempts:
+            self._sequences.popitem(last=False)
         return value
 
     def forget(self, job_id: str, attempt_id: str) -> None:
@@ -30,20 +34,29 @@ class EventDeduplicator:
             raise ValueError("max_events must be positive")
         self.max_events = max_events
         self._events: OrderedDict[tuple[str, str, str], int] = OrderedDict()
-        self._latest: dict[tuple[str, str], int] = {}
-        self._active_attempts: dict[str, str] = {}
+        self._latest: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self._active_attempts: OrderedDict[str, str] = OrderedDict()
 
     def begin_attempt(self, job_id: str, attempt_id: str) -> None:
         """Mark the only execution attempt whose events may update this job."""
-        current = self._active_attempts.get(job_id)
-        if current == attempt_id:
+        previous = self._active_attempts.get(job_id)
+        if previous == attempt_id:
+            self._active_attempts.move_to_end(job_id)
             return
+        if previous is not None:
+            self._latest.pop((job_id, previous), None)
         self._active_attempts[job_id] = attempt_id
-        self._latest.pop((job_id, attempt_id), None)
+        self._active_attempts.move_to_end(job_id)
+        self._latest[(job_id, attempt_id)] = 0
+        self._latest.move_to_end((job_id, attempt_id))
+        while len(self._active_attempts) > self.max_events:
+            old_job, old_attempt = self._active_attempts.popitem(last=False)
+            self._latest.pop((old_job, old_attempt), None)
+        while len(self._latest) > self.max_events:
+            self._latest.popitem(last=False)
 
     def accept(self, *, job_id: str, attempt_id: str, event_id: str, sequence_number: int) -> bool:
-        active_attempt = self._active_attempts.setdefault(job_id, attempt_id)
-        if active_attempt != attempt_id:
+        if self._active_attempts.get(job_id) != attempt_id:
             return False
         attempt_key = (job_id, attempt_id)
         event_key = (job_id, attempt_id, event_id)
@@ -53,6 +66,7 @@ class EventDeduplicator:
         if sequence_number <= latest:
             return False
         self._latest[attempt_key] = sequence_number
+        self._latest.move_to_end(attempt_key)
         self._events[event_key] = sequence_number
         while len(self._events) > self.max_events:
             self._events.popitem(last=False)
