@@ -840,8 +840,24 @@ class UploadManager:
     def update_task_progress(self, task_id: str, transferred: int,
                              total: int | None = None, message: str = "") -> FileTask:
         task = self._require_task(task_id)
+        parent_id = task.parent_source_job_id
+        parent = self._parent_jobs.get(parent_id) if parent_id else None
+        if parent is None:
+            task.update_progress(transferred, total, message)
+            return task
+
+        # Capture the old contribution before mutating the child. Parent progress
+        # is maintained incrementally so a 20-50ms torrent tick is O(1), not O(N).
+        old_bytes = task.progress_bytes
+        old_total = task.progress_total or task.estimated_size or 0
         task.update_progress(transferred, total, message)
-        self._refresh_parent(task.parent_source_job_id)
+        new_total = task.progress_total or task.estimated_size or 0
+        parent.progress_bytes += task.progress_bytes - old_bytes
+        parent.progress_total += new_total - old_total
+        parent.progress_percent = (
+            min(100.0, parent.progress_bytes * 100.0 / parent.progress_total)
+            if parent.progress_total else 0.0
+        )
         return task
 
     async def fail_file_task(self, task_id: str, *, error: str,
