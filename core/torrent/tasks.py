@@ -444,7 +444,7 @@ async def download_torrent_tasks(
                     try:
                         # file_progress() without piece_granularity exposes partial
                         # block bytes for responsive UI progress. Keep this relatively
-                        # expensive query at 10 Hz; piece readiness is still checked
+                        # expensive query at 20 Hz; piece readiness is still checked
                         # independently on every loop before any part can be uploaded.
                         last_progress_sample = 0.0
                         downloaded = 0
