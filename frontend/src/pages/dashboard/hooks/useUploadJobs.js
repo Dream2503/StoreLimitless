@@ -17,52 +17,47 @@ function applyUploadTrayDelta(previous, delta) {
     const byId = new Map(previous.batches.map((batch) => [String(batch.batch_id), batch]));
     for (const id of delta.deleted_batch_ids || []) byId.delete(String(id));
     for (const change of delta.batches || []) {
-        if (!change?.batch_id) continue;
-        const id = String(change.batch_id);
+        const id = String(change?.batch_id || "");
         const existing = byId.get(id);
         if (!existing) return null;
-        const metadata = {...existing};
-        for (const key of change.deleted_metadata_fields || []) delete metadata[key];
-        Object.assign(metadata, change.metadata || {});
-        const items = Array.isArray(existing.items) ? [...existing.items] : [];
+        const length = Number(change.items_length);
+        if (!Number.isInteger(length) || length < 0) return null;
+        const items = [...(existing.items || [])];
+        if (length < items.length) items.length = length;
         for (const update of change.items_upsert || []) {
-            const itemIndex = Number(update.index);
-            if (!Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= Number(change.items_length)) return null;
-            const oldItem = items[itemIndex] && typeof items[itemIndex] === "object" ? items[itemIndex] : {};
-            const nextItem = update.new ? {} : {...oldItem};
-            for (const key of update.deleted_fields || []) delete nextItem[key];
-            Object.assign(nextItem, update.fields || {});
-            items[itemIndex] = nextItem;
+            const index = Number(update.index);
+            if (!Number.isInteger(index) || index < 0 || index >= length) return null;
+            const item = update.new ? {} : {...(items[index] || {})};
+            for (const key of update.deleted_fields || []) delete item[key];
+            Object.assign(item, update.fields || {});
+            items[index] = item;
         }
-        if (items.length > Number(change.items_length)) items.length = Number(change.items_length);
-        else if (items.length < Number(change.items_length)) return null;
-        metadata.items = items;
-        byId.set(id, metadata);
+        if (items.length !== length) return null;
+        const batch = {...existing};
+        for (const key of change.deleted_metadata_fields || []) delete batch[key];
+        Object.assign(batch, change.metadata || {});
+        batch.items = items;
+        byId.set(id, batch);
     }
     const queueSnapshot = {...previous.queueSnapshot};
     for (const key of delta.deleted_queue_fields || []) delete queueSnapshot[key];
-    const queueDelta = delta.queue_snapshot || {};
-    for (const id of queueDelta.deleted_task_ids || []) {
-        queueSnapshot.tasks = (queueSnapshot.tasks || []).filter((task) => String(task.task_id) !== String(id));
+    const q = delta.queue_snapshot || {};
+    for (const id of q.deleted_task_ids || []) queueSnapshot.tasks = (queueSnapshot.tasks || []).filter(x => String(x.task_id) !== String(id));
+    if (Array.isArray(q.tasks_upsert) && q.tasks_upsert.length) {
+        const map = new Map((queueSnapshot.tasks || []).map(x => [String(x.task_id), x]));
+        for (const item of q.tasks_upsert) map.set(String(item.task_id), item);
+        queueSnapshot.tasks = [...map.values()];
     }
-    if (Array.isArray(queueDelta.tasks_upsert) && queueDelta.tasks_upsert.length) {
-        const tasks = new Map((queueSnapshot.tasks || []).map((task) => [String(task.task_id), task]));
-        for (const task of queueDelta.tasks_upsert) tasks.set(String(task.task_id), task);
-        queueSnapshot.tasks = [...tasks.values()];
+    for (const id of q.deleted_parent_job_ids || []) queueSnapshot.parent_jobs = (queueSnapshot.parent_jobs || []).filter(x => String(x.job_id) !== String(id));
+    if (Array.isArray(q.parent_jobs_upsert) && q.parent_jobs_upsert.length) {
+        const map = new Map((queueSnapshot.parent_jobs || []).map(x => [String(x.job_id), x]));
+        for (const item of q.parent_jobs_upsert) map.set(String(item.job_id), item);
+        queueSnapshot.parent_jobs = [...map.values()];
     }
-    for (const id of queueDelta.deleted_parent_job_ids || []) {
-        queueSnapshot.parent_jobs = (queueSnapshot.parent_jobs || []).filter((parent) => String(parent.job_id) !== String(id));
-    }
-    if (Array.isArray(queueDelta.parent_jobs_upsert) && queueDelta.parent_jobs_upsert.length) {
-        const parents = new Map((queueSnapshot.parent_jobs || []).map((parent) => [String(parent.job_id), parent]));
-        for (const parent of queueDelta.parent_jobs_upsert) parents.set(String(parent.job_id), parent);
-        queueSnapshot.parent_jobs = [...parents.values()];
-    }
-    const {tasks_upsert, deleted_task_ids, parent_jobs_upsert, deleted_parent_job_ids, ...queueFields} = queueDelta;
-    Object.assign(queueSnapshot, queueFields);
+    const {tasks_upsert, deleted_task_ids, parent_jobs_upsert, deleted_parent_job_ids, ...fields} = q;
+    Object.assign(queueSnapshot, fields);
     return {revision:Number(delta.revision)||previous.revision,
-        batches:[...byId.values()].sort((a,b)=>(Number(b.created_at)||0)-(Number(a.created_at)||0)),
-        queueSnapshot};
+        batches:[...byId.values()].sort((x,y)=>(Number(y.created_at)||0)-(Number(x.created_at)||0)), queueSnapshot};
 }
 function shallowRecordEqual(left, right) {
     if (left === right) return true;
