@@ -858,6 +858,10 @@ class UploadManager:
             min(100.0, parent.progress_bytes * 100.0 / parent.progress_total)
             if parent.progress_total else 0.0
         )
+        # The file task may start on the first progress callback. Preserve the
+        # parent's lifecycle timestamp without scanning sibling tasks.
+        if task.started_at is not None and parent.started_at is None:
+            parent.started_at = task.started_at
         return task
 
     async def fail_file_task(self, task_id: str, *, error: str,
