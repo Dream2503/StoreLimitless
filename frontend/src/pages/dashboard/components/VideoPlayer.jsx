@@ -2545,7 +2545,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 className="ytp-video"
                 crossOrigin="anonymous"
                 src={bridgePlayback || useBrowserShaka ? undefined : activeSource}
-                preload="metadata"
+                preload="auto"
                 playsInline
                 controls={false}
                 aria-label={file?.name || "Video preview"}
