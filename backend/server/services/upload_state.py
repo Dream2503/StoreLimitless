@@ -466,151 +466,154 @@ def _upload_tray_fingerprint(value: object) -> str:
     return dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+UPLOAD_TRAY_DELTA_GUARD = asyncio.Lock()
+UPLOAD_TRAY_DELTA_STATE: dict[str, dict[str, object]] = {}
+UPLOAD_TRAY_DELTA_LOCKS: dict[str, asyncio.Lock] = {}
+UPLOAD_TRAY_DELTA_HISTORY = 8
+
+
+def _upload_tray_fingerprint(value: object) -> str:
+    """Return a stable fingerprint for JSON-compatible API snapshot values."""
+    return dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _upload_batch_delta(old: dict[str, object] | None,
+                        new: dict[str, object]) -> dict[str, object]:
+    """Diff one batch without placing its full item array in a metadata update."""
+    old = old or {}
+    old_items = old.get("items") if isinstance(old.get("items"), list) else []
+    new_items = new.get("items") if isinstance(new.get("items"), list) else []
+    old_meta = {key: value for key, value in old.items() if key != "items"}
+    new_meta = {key: value for key, value in new.items() if key != "items"}
+    metadata_changed = {
+        key: value for key, value in new_meta.items()
+        if key not in old_meta or _upload_tray_fingerprint(value) != _upload_tray_fingerprint(old_meta[key])
+    }
+    deleted_metadata_fields = [key for key in old_meta if key not in new_meta]
+    changed_items = []
+    for index, item in enumerate(new_items):
+        if not isinstance(item, dict):
+            item = {"name": str(item)}
+        previous_item = old_items[index] if index < len(old_items) and isinstance(old_items[index], dict) else {}
+        fields = {
+            key: value for key, value in item.items()
+            if key not in previous_item or _upload_tray_fingerprint(value) != _upload_tray_fingerprint(previous_item[key])
+        }
+        deleted_fields = [key for key in previous_item if key not in item]
+        if fields or deleted_fields or index >= len(old_items):
+            changed_items.append({"index": index, "fields": fields, "deleted_fields": deleted_fields, "new": index >= len(old_items)})
+    return {
+        "batch_id": str(new.get("batch_id") or old.get("batch_id") or ""),
+        "metadata": metadata_changed,
+        "deleted_metadata_fields": deleted_metadata_fields,
+        "items_upsert": changed_items,
+        "items_length": len(new_items),
+    }
+
+
 async def build_upload_tray_delta(username: str, batches: list[dict[str, object]],
                                   queue_snapshot: dict[str, object],
                                   since_revision: int | None = None) -> dict[str, object]:
-    """Build a revisioned account-scoped delta or a complete recovery snapshot."""
+    """Build an account-scoped item-level delta or a full recovery snapshot."""
     async with UPLOAD_TRAY_DELTA_GUARD:
-        lock = UPLOAD_TRAY_DELTA_LOCKS.get(username)
-        if lock is None:
-            lock = asyncio.Lock()
-            UPLOAD_TRAY_DELTA_LOCKS[username] = lock
-        async with lock:
-            current = {"batches": batches, "queue_snapshot": queue_snapshot}
-            fingerprint = _upload_tray_fingerprint(current)
-            previous = UPLOAD_TRAY_DELTA_STATE.get(username)
-            if previous is None:
-                previous = {"revision": 0, "snapshot": None, "fingerprint": "", "history": []}
-            revision = int(previous["revision"])
-            history = list(previous["history"])
-            
-            if previous["fingerprint"] != fingerprint:
-                base_revision = revision
-                revision += 1
-                old = previous["snapshot"] if isinstance(previous["snapshot"], dict) else {}
-                old_batches = {
-                    str(item["batch_id"]): item
-                    for item in old.get("batches", [])
-                    if isinstance(item, dict) and item.get("batch_id")
-                }
-                new_batches = {
-                    str(item["batch_id"]): item
-                    for item in batches
-                    if isinstance(item, dict) and item.get("batch_id")
-                }
-                changed_batches = [
-                    item for key, item in new_batches.items()
-                    if key not in old_batches
-                    or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_batches[key])
-                ]
-                deleted_batches = [key for key in old_batches if key not in new_batches]
-                old_queue = old.get("queue_snapshot", {})
-                old_tasks = {str(item["task_id"]): item for item in old_queue.get("tasks", [])
-                             if isinstance(item, dict) and item.get("task_id")}
-                new_tasks = {str(item["task_id"]): item for item in queue_snapshot.get("tasks", [])
-                             if isinstance(item, dict) and item.get("task_id")}
-                old_parents = {str(item["job_id"]): item for item in old_queue.get("parent_jobs", [])
-                               if isinstance(item, dict) and item.get("job_id")}
-                new_parents = {str(item["job_id"]): item for item in queue_snapshot.get("parent_jobs", [])
-                               if isinstance(item, dict) and item.get("job_id")}
-                queue_changes = {
-                    key: value for key, value in queue_snapshot.items()
-                    if key not in {"tasks", "parent_jobs"}
-                    and _upload_tray_fingerprint(value) != _upload_tray_fingerprint(old_queue.get(key))
-                }
-                deleted_queue = [key for key in old_queue
-                                 if key not in queue_snapshot and key not in {"tasks", "parent_jobs"}]
-                queue_changes["tasks_upsert"] = [
-                    item for key, item in new_tasks.items()
-                    if key not in old_tasks
-                    or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_tasks[key])
-                ]
-                queue_changes["deleted_task_ids"] = [key for key in old_tasks if key not in new_tasks]
-                queue_changes["parent_jobs_upsert"] = [
-                    item for key, item in new_parents.items()
-                    if key not in old_parents
-                    or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_parents[key])
-                ]
-                queue_changes["deleted_parent_job_ids"] = [
-                    key for key in old_parents if key not in new_parents
-                ]
-                history.append({
-                    "base_revision": base_revision,
-                    "revision": revision,
-                    "batches": changed_batches,
-                    "deleted_batch_ids": deleted_batches,
-                    "queue_snapshot": queue_changes,
-                    "deleted_queue_fields": deleted_queue,
-                })
-                history = history[-UPLOAD_TRAY_DELTA_HISTORY:]
-                previous = {
-                    "revision": revision,
-                    "snapshot": current,
-                    "fingerprint": fingerprint,
-                    "history": history,
-                }
-                UPLOAD_TRAY_DELTA_STATE[username] = previous
-            
-            current_revision = int(previous["revision"])
-            snapshot = previous["snapshot"]
-            if since_revision is None or since_revision == 0 or since_revision > current_revision:
-                return {"full": True, "revision": current_revision, **snapshot}
-            if since_revision == current_revision:
-                return {
-                    "full": False,
-                    "base_revision": current_revision,
-                    "revision": current_revision,
-                    "batches": [],
-                    "deleted_batch_ids": [],
-                    "queue_snapshot": {},
-                    "deleted_queue_fields": [],
-                }
-            
-            deltas = [
-                item for item in previous["history"]
-                if int(item["base_revision"]) >= since_revision
-            ]
-            if not deltas or int(deltas[0]["base_revision"]) != since_revision:
-                return {"full": True, "revision": current_revision, **snapshot}
-            
-            changed: dict[str, dict[str, object]] = {}
-            deleted: set[str] = set()
-            queue_changes: dict[str, object] = {}
-            queue_deleted: set[str] = set()
-            expected = since_revision
-            for item in deltas:
-                if int(item["base_revision"]) != expected:
-                    return {"full": True, "revision": current_revision, **snapshot}
-                for batch_id in item["deleted_batch_ids"]:
-                    key = str(batch_id)
-                    changed.pop(key, None)
-                    deleted.add(key)
-                for batch in item["batches"]:
-                    key = str(batch["batch_id"])
-                    changed[key] = batch
-                    deleted.discard(key)
-                for key in item["deleted_queue_fields"]:
-                    queue_changes.pop(key, None)
-                    queue_deleted.add(str(key))
-                queue_changes.update(item["queue_snapshot"])
-                queue_deleted.difference_update(item["queue_snapshot"].keys())
-                expected = int(item["revision"])
-            
-            if expected != current_revision:
-                return {"full": True, "revision": current_revision, **snapshot}
-            return {
-                "full": False,
-                "base_revision": since_revision,
-                "revision": current_revision,
-                "batches": list(changed.values()),
-                "deleted_batch_ids": list(deleted),
-                "queue_snapshot": queue_changes,
-                "deleted_queue_fields": list(queue_deleted),
-            }
-            
-            
-            
+        lock = UPLOAD_TRAY_DELTA_LOCKS.setdefault(username, asyncio.Lock())
+    async with lock:
+        current = {"batches": batches, "queue_snapshot": queue_snapshot}
+        fingerprint = _upload_tray_fingerprint(current)
+        previous = UPLOAD_TRAY_DELTA_STATE.get(username)
+        if previous is None:
+            previous = {"revision": 0, "snapshot": None, "fingerprint": "", "history": []}
+        revision = int(previous["revision"])
+        history = list(previous["history"])
+        if previous["fingerprint"] != fingerprint:
+            old = previous["snapshot"] if isinstance(previous["snapshot"], dict) else {}
+            old_batches = {str(item["batch_id"]): item for item in old.get("batches", [])
+                           if isinstance(item, dict) and item.get("batch_id")}
+            new_batches = {str(item["batch_id"]): item for item in batches
+                           if isinstance(item, dict) and item.get("batch_id")}
+            batch_changes = []
+            for batch_id, batch in new_batches.items():
+                delta = _upload_batch_delta(old_batches.get(batch_id), batch)
+                if delta["metadata"] or delta["deleted_metadata_fields"] or delta["items_upsert"] or (
+                    old_batches.get(batch_id) is not None
+                    and len(old_batches[batch_id].get("items", [])) != delta["items_length"]
+                ):
+                    batch_changes.append(delta)
+            deleted_batches = [key for key in old_batches if key not in new_batches]
 
+            old_queue = old.get("queue_snapshot", {})
+            old_tasks = {str(item["task_id"]): item for item in old_queue.get("tasks", [])
+                         if isinstance(item, dict) and item.get("task_id")}
+            new_tasks = {str(item["task_id"]): item for item in queue_snapshot.get("tasks", [])
+                         if isinstance(item, dict) and item.get("task_id")}
+            old_parents = {str(item["job_id"]): item for item in old_queue.get("parent_jobs", [])
+                           if isinstance(item, dict) and item.get("job_id")}
+            new_parents = {str(item["job_id"]): item for item in queue_snapshot.get("parent_jobs", [])
+                           if isinstance(item, dict) and item.get("job_id")}
+            queue_changes = {
+                key: value for key, value in queue_snapshot.items()
+                if key not in {"tasks", "parent_jobs"}
+                and _upload_tray_fingerprint(value) != _upload_tray_fingerprint(old_queue.get(key))
+            }
+            deleted_queue_fields = [key for key in old_queue if key not in queue_snapshot and key not in {"tasks", "parent_jobs"}]
+            queue_changes["tasks_upsert"] = [
+                item for key, item in new_tasks.items()
+                if key not in old_tasks or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_tasks[key])
+            ]
+            queue_changes["deleted_task_ids"] = [key for key in old_tasks if key not in new_tasks]
+            queue_changes["parent_jobs_upsert"] = [
+                item for key, item in new_parents.items()
+                if key not in old_parents or _upload_tray_fingerprint(item) != _upload_tray_fingerprint(old_parents[key])
+            ]
+            queue_changes["deleted_parent_job_ids"] = [key for key in old_parents if key not in new_parents]
+            base_revision = revision
+            revision += 1
+            history.append({
+                "base_revision": base_revision, "revision": revision,
+                "batches": batch_changes, "deleted_batch_ids": deleted_batches,
+                "queue_snapshot": queue_changes, "deleted_queue_fields": deleted_queue_fields,
+            })
+            history = history[-UPLOAD_TRAY_DELTA_HISTORY:]
+            previous = {"revision": revision, "snapshot": current, "fingerprint": fingerprint, "history": history}
+            UPLOAD_TRAY_DELTA_STATE[username] = previous
+
+        current_revision = int(previous["revision"])
+        snapshot = previous["snapshot"]
+        if since_revision is None or since_revision == 0 or since_revision > current_revision:
+            return {"full": True, "revision": current_revision, **snapshot}
+        if since_revision == current_revision:
+            return {"full": False, "base_revision": current_revision, "revision": current_revision,
+                    "batches": [], "deleted_batch_ids": [], "queue_snapshot": {}, "deleted_queue_fields": []}
+        deltas = [item for item in previous["history"] if int(item["base_revision"]) >= since_revision]
+        if not deltas or int(deltas[0]["base_revision"]) != since_revision:
+            return {"full": True, "revision": current_revision, **snapshot}
+        changed: dict[str, dict[str, object]] = {}
+        deleted: set[str] = set()
+        queue_changes: dict[str, object] = {}
+        queue_deleted: set[str] = set()
+        expected = since_revision
+        for item in deltas:
+            if int(item["base_revision"]) != expected:
+                return {"full": True, "revision": current_revision, **snapshot}
+            for batch_id in item["deleted_batch_ids"]:
+                changed.pop(str(batch_id), None)
+                deleted.add(str(batch_id))
+            for batch in item["batches"]:
+                changed[str(batch["batch_id"])] = batch
+                deleted.discard(str(batch["batch_id"]))
+            for key in item["deleted_queue_fields"]:
+                queue_changes.pop(key, None)
+                queue_deleted.add(str(key))
+            queue_changes.update(item["queue_snapshot"])
+            queue_deleted.difference_update(item["queue_snapshot"].keys())
+            expected = int(item["revision"])
+        if expected != current_revision:
+            return {"full": True, "revision": current_revision, **snapshot}
+        return {
+            "full": False, "base_revision": since_revision, "revision": current_revision,
+            "batches": list(changed.values()), "deleted_batch_ids": list(deleted),
+            "queue_snapshot": queue_changes, "deleted_queue_fields": list(queue_deleted),
+        }
 
 async def register_upload_batch(batch_id: str, *, username: str, name: str, kind: str, directory: str,
                                 items: list[dict[str, object]]) -> None:
