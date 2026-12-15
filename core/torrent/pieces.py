@@ -489,7 +489,7 @@ class ProgressiveTorrentUploader:
         on_part_acknowledged: Callable[[int, int], None] | None = None,
         retry_delay: float = 2.0,
         staged_path=None,
-        max_in_flight_parts: int = 48,
+        max_in_flight_parts: int = 8,
     ):
         self.layout = layout
         self.reader = TorrentPieceReader(
