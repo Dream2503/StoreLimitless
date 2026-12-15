@@ -454,7 +454,7 @@ async def download_torrent_tasks(
                             raise_torrent_error(status)
                             pieces_complete = layout.all_pieces_ready(handle)
                             sample_at = monotonic()
-                            if pieces_complete or sample_at - last_progress_sample >= 0.1:
+                            if pieces_complete or sample_at - last_progress_sample >= 0.05:
                                 downloaded = selected_file_downloaded_bytes(handle, index, size)
                                 last_progress_sample = sample_at
                             if pieces_complete:
@@ -744,7 +744,7 @@ async def download_torrent_tasks(
             while any(not worker.done() for worker in workers):
                 refresh("Downloading and uploading selected torrent files")
                 yield progress
-                await sleep(.2)
+                await sleep(.05)
             await gather(*workers, return_exceptions=True)
 
         refresh()
