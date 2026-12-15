@@ -862,6 +862,9 @@ class UploadManager:
         # parent's lifecycle timestamp without scanning sibling tasks.
         if task.started_at is not None and parent.started_at is None:
             parent.started_at = task.started_at
+        # Terminal transitions still reconcile counters and final parent status.
+        if task.status in TERMINAL_TASK_STATUSES:
+            self._refresh_parent(parent_id)
         return task
 
     async def fail_file_task(self, task_id: str, *, error: str,
