@@ -842,27 +842,48 @@ class UploadManager:
         task = self._require_task(task_id)
         parent_id = task.parent_source_job_id
         parent = self._parent_jobs.get(parent_id) if parent_id else None
-        if parent is None:
-            task.update_progress(transferred, total, message)
-            return task
 
-        # Capture the old contribution before mutating the child. Parent progress
-        # is maintained incrementally so a 20-50ms torrent tick is O(1), not O(N).
+        # Clamp/normalize once and skip identical callbacks. Torrent refreshes
+        # can arrive every 50ms while a piece is stalled; doing no work for an
+        # unchanged snapshot avoids repeated float math and parent mutations.
+        normalized_bytes = max(0, int(transferred))
+        normalized_total = max(0, int(total)) if total is not None else None
+        normalized_message = message[:300] if message else ""
         old_bytes = task.progress_bytes
         old_total = task.progress_total or task.estimated_size or 0
-        task.update_progress(transferred, total, message)
+        old_message = task.message
+        if (
+            old_bytes == normalized_bytes
+            and (normalized_total is None or task.progress_total == normalized_total)
+            and (not normalized_message or old_message == normalized_message)
+        ):
+            return task
+
+        if parent is None:
+            task.update_progress(normalized_bytes, normalized_total, normalized_message)
+            return task
+
+        # Parent progress is maintained incrementally so a 20-50ms torrent tick
+        # is O(1), not O(N). Preserve the same effective total semantics used by
+        # _refresh_parent(), including estimated totals for unknown-size files.
+        task.update_progress(normalized_bytes, normalized_total, normalized_message)
         new_total = task.progress_total or task.estimated_size or 0
-        parent.progress_bytes += task.progress_bytes - old_bytes
-        parent.progress_total += new_total - old_total
+        parent.progress_bytes = max(
+            0, parent.progress_bytes + task.progress_bytes - old_bytes,
+        )
+        parent.progress_total = max(0, parent.progress_total + new_total - old_total)
         parent.progress_percent = (
             min(100.0, parent.progress_bytes * 100.0 / parent.progress_total)
             if parent.progress_total else 0.0
         )
-        # The file task may start on the first progress callback. Preserve the
-        # parent's lifecycle timestamp without scanning sibling tasks.
+
         if task.started_at is not None and parent.started_at is None:
             parent.started_at = task.started_at
-        # Terminal transitions still reconcile counters and final parent status.
+        if task.status in {
+            FileTaskStatus.ADMITTED, FileTaskStatus.DOWNLOADING,
+            FileTaskStatus.PROCESSING, FileTaskStatus.UPLOADING,
+        } and parent.status != "active":
+            parent.status = "active"
         if task.status in TERMINAL_TASK_STATUSES:
             self._refresh_parent(parent_id)
         return task
