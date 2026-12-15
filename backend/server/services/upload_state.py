@@ -1317,7 +1317,7 @@ async def list_user_upload_batches(username: str) -> list[dict[str, object]]:
                 # downloading, and uploading independently.
                 if (
                         str(metadata.get("kind") or "") == "link"
-                        and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist", "torrent"}
+                        and ingestion_type not in {"google_drive_folder", "http_directory", "youtube_playlist"}
                         and 0 <= current_index < len(items)
                 ):
                     managed_task = upload_manager.get_file_task(current_job_id)
