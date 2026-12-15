@@ -21,7 +21,7 @@ class _SharedStorage:
     """Small storage adapter that exercises upload_growing_file's real scheduler contract."""
 
     MAX_SIZE = 4
-    MAX_PARALLEL_UPLOADS = 48
+    MAX_PARALLEL_UPLOADS = 8
     NAME = "Discord"
     scheduler: FairUploadScheduler[bytes, str]
     active = 0
@@ -59,8 +59,8 @@ class _SharedStorage:
 
 
 class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_mixed_ordinary_sources_share_exactly_48_slots_and_keep_ordered_progress(self):
-        _SharedStorage.scheduler = FairUploadScheduler(48)
+    async def test_mixed_ordinary_sources_share_exactly_8_slots_and_keep_ordered_progress(self):
+        _SharedStorage.scheduler = FairUploadScheduler(8)
         _SharedStorage.active = 0
         _SharedStorage.peak = 0
         _SharedStorage.loaded = 0
@@ -108,15 +108,15 @@ class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 jobs.append(asyncio.create_task(run_upload()))
 
             await asyncio.wait_for(_SharedStorage.full.wait(), timeout=3)
-            self.assertEqual(_SharedStorage.active, 48)
-            self.assertEqual(_SharedStorage.scheduler.active_count, 48)
+            self.assertEqual(_SharedStorage.active, 8)
+            self.assertEqual(_SharedStorage.scheduler.active_count, 8)
             # Payload factories run only after a slot has been granted.
-            self.assertEqual(_SharedStorage.loaded, 48)
+            self.assertEqual(_SharedStorage.loaded, 8)
 
             _SharedStorage.release.set()
             await asyncio.wait_for(asyncio.gather(*jobs), timeout=10)
 
-        self.assertEqual(_SharedStorage.peak, 48)
+        self.assertEqual(_SharedStorage.peak, 8)
         self.assertEqual(_SharedStorage.active, 0)
         self.assertEqual(_SharedStorage.scheduler.active_count, 0)
         self.assertEqual(_SharedStorage.loaded, len(source_names) * chunk_count)
