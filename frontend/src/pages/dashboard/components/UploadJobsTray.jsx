@@ -315,10 +315,12 @@ export default function UploadJobsTray({
         Boolean(uploadJobs.length || selectionJob || fullscreen);
     useModalBack(trayVisible && Boolean(selectionJob && selectionJob.torrentFiles?.[selectionIndex]),
         () => { if (!starting) closeSelection(); }, 1000);
-    useModalBack(trayVisible && !fullscreen && !minimized, () => {
-        if (maximized) setMaximized(false);
-        else setMinimized(true);
-    }, maximized ? 500 : 10);
+    // Back/Escape only dismisses the expanded overlay back to its normal
+    // floating size. The compact/minimized pill is an explicit user action,
+    // never a side effect of browser, keyboard, or Android Back navigation.
+    useModalBack(trayVisible && !fullscreen && maximized, () => {
+        setMaximized(false);
+    }, 500);
 
     // Hide the portal, backdrop and picker without resetting tray or upload state.
     if (hidden || (!uploadJobs.length && !selectionJob && !fullscreen)) return null;
