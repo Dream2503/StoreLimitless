@@ -21,6 +21,7 @@ from core.cache import part_path
 
 _PLAYBACK_SESSION_TTL_SECONDS = 30 * 60
 _MAX_PLAYBACK_SESSIONS = 256
+_BROWSER_PREFETCH_PARTS = 4
 _PLAYBACK_SESSIONS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
 
 def _add_unique_interval(
@@ -573,8 +574,8 @@ class Stream:
     async def stream(self) -> AsyncGenerator[bytes]:
         """Yield the first requested range immediately, then prefetch in a bounded window."""
 
-        # Media3 explicitly opts into partial storage ranges.
-        # Browser, SDK and ordinary HTTP downloads retain the legacy path.
+        # Browser media responses explicitly opt into this bounded progressive path.
+        # SDK and ordinary attachment downloads retain the legacy ordered path.
         if not self.progressive:
             async for part in self._stream_legacy_range():
                 yield part
@@ -592,18 +593,18 @@ class Stream:
         expected_bytes = requested.end - requested.start + 1
         yielded_bytes = 0
         prefetch_task: Task[None] | None = None
-        queue: Queue[tuple[int | None, bytes | None, Exception | None]] = Queue(maxsize=1)
+        queue: Queue[tuple[int | None, bytes | None, Exception | None]] = Queue(maxsize=_BROWSER_PREFETCH_PARTS)
 
         async def prefetch_into_queue() -> None:
             iterator = _indexed_parallel_chunks(
                 ordered_parallel_downloads(
-                    range(first_index + 1, last_index + 1),
+                    range(first_index + 1, min(last_index + 1, first_index + 1 + _BROWSER_PREFETCH_PARTS)),
                     lambda index: self._load_chunk(
                         index,
                         max(0, requested.start - self.chunks[index].start),
                         min(requested.end, self.chunks[index].end) - self.chunks[index].start,
                     ),
-                    concurrency=self.storage.MAX_PARALLEL_DOWNLOADS,
+                    concurrency=min(self.storage.MAX_PARALLEL_DOWNLOADS, _BROWSER_PREFETCH_PARTS),
                     priority=PRIORITY_NEXT_CHUNK,
                 ),
                 first_index + 1,
@@ -645,12 +646,12 @@ class Stream:
 
             if prefetch_task is not None:
                 expected_index = first_index + 1
-                while True:
+                while expected_index <= last_index:
                     index, data, error = await queue.get()
                     if error is not None:
                         raise error
                     if index is None:
-                        break
+                        raise OSError("Background stream prefetch ended before the requested range was complete")
                     if index != expected_index or data is None:
                         raise OSError("Background stream prefetch returned chunks out of order")
                     expected_index += 1
