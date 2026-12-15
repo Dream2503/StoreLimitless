@@ -464,8 +464,6 @@ async def download_torrent_tasks(
                                 last_progress_sample = sample_at
                             if pieces_complete:
                                 downloaded = size
-                            if pieces_complete:
-                                downloaded = size
                             item["download_transfer"] = downloaded
                             item["download_total"] = size
                             item["download_complete"] = pieces_complete
@@ -484,7 +482,9 @@ async def download_torrent_tasks(
                             )
                             await progressive.submit_ready_parts()
                             await progressive.collect_completed()
-                            sync_group_file_task(item)
+                            # The parent refresh loop projects every child into the
+                            # canonical Upload Manager state at 50 ms intervals.
+                            # Syncing here as well repeated the same progress update.
                             publish_items()
 
                             if pieces_complete and progressive.complete:
