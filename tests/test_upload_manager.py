@@ -1122,5 +1122,72 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(ticket.ticket_id, queue._waiting)
         self.assertNotIn(ticket.ticket_id, queue.upload_manager._task_tickets)
 
+
+class UploadTrayDeltaTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from backend.server.services import upload_state
+        self.module = upload_state
+        self.username = "delta-test-" + str(id(self))
+        self.module.UPLOAD_TRAY_DELTA_STATE.pop(self.username, None)
+
+    async def asyncTearDown(self):
+        self.module.UPLOAD_TRAY_DELTA_STATE.pop(self.username, None)
+        self.module.UPLOAD_TRAY_DELTA_LOCKS.pop(self.username, None)
+
+    async def test_one_changed_item_does_not_send_sibling_items(self):
+        initial = {"batch_id": "batch-a", "name": "Large queue", "status": "uploading",
+                   "total_items": 3, "items": [
+                       {"name": "a.bin", "status": "completed"},
+                       {"name": "b.bin", "status": "uploading", "transfer": 10},
+                       {"name": "c.bin", "status": "queued"},
+                   ]}
+        await self.module.build_upload_tray_delta(self.username, [initial], {"tasks": [], "parent_jobs": []}, 0)
+        changed = {**initial, "items": [
+            initial["items"][0],
+            {**initial["items"][1], "transfer": 20},
+            initial["items"][2],
+        ]}
+        delta = await self.module.build_upload_tray_delta(self.username, [changed], {"tasks": [], "parent_jobs": []}, 1)
+        self.assertFalse(delta["full"])
+        self.assertNotIn("items", delta["batches"][0])
+        self.assertEqual(len(delta["batches"][0]["items_upsert"]), 1)
+        self.assertEqual(delta["batches"][0]["items_upsert"][0]["index"], 1)
+        self.assertEqual(delta["batches"][0]["items_upsert"][0]["fields"], {"transfer": 20})
+
+    async def test_append_and_truncate_are_indexed_item_changes(self):
+        initial = {"batch_id": "batch-b", "status": "uploading",
+                   "items": [{"name": "a"}, {"name": "b"}]}
+        await self.module.build_upload_tray_delta(self.username, [initial], {"tasks": [], "parent_jobs": []}, 0)
+        appended = {**initial, "items": initial["items"] + [{"name": "c"}]}
+        delta = await self.module.build_upload_tray_delta(self.username, [appended], {"tasks": [], "parent_jobs": []}, 1)
+        change = delta["batches"][0]
+        self.assertEqual(change["items_length"], 3)
+        self.assertEqual([item["index"] for item in change["items_upsert"]], [2])
+        truncated = {**appended, "items": appended["items"][:2]}
+        delta = await self.module.build_upload_tray_delta(self.username, [truncated], {"tasks": [], "parent_jobs": []}, 2)
+        self.assertEqual(delta["batches"][0]["items_length"], 2)
+        self.assertEqual(delta["batches"][0]["items_upsert"], [])
+
+    async def test_metadata_only_update_omits_item_records(self):
+        initial = {"batch_id": "batch-c", "status": "uploading",
+                   "message": "Working", "items": [{"name": "a", "status": "uploading"}]}
+        await self.module.build_upload_tray_delta(self.username, [initial], {"tasks": [], "parent_jobs": []}, 0)
+        changed = {**initial, "message": "Still working"}
+        delta = await self.module.build_upload_tray_delta(self.username, [changed], {"tasks": [], "parent_jobs": []}, 1)
+        change = delta["batches"][0]
+        self.assertEqual(change["metadata"], {"message": "Still working"})
+        self.assertEqual(change["items_upsert"], [])
+
+    async def test_revision_gap_still_returns_full_recovery_snapshot(self):
+        initial = {"batch_id": "batch-d", "status": "uploading", "items": [{"name": "a"}]}
+        await self.module.build_upload_tray_delta(self.username, [initial], {"tasks": [], "parent_jobs": []}, 0)
+        for index in range(1, 11):
+            changed = {**initial, "message": str(index)}
+            await self.module.build_upload_tray_delta(self.username, [changed], {"tasks": [], "parent_jobs": []}, index)
+            initial = changed
+        recovery = await self.module.build_upload_tray_delta(self.username, [initial], {"tasks": [], "parent_jobs": []}, 1)
+        self.assertTrue(recovery["full"])
+        self.assertEqual(recovery["batches"], [initial])
+
 if __name__ == "__main__":
     unittest.main()
