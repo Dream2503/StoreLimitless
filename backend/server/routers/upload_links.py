@@ -741,6 +741,24 @@ async def upload_link(
                             if batch_updates:
                                 await update_upload_batch(batch_id, user.username, **batch_updates)
 
+                    # Persist the latest torrent child snapshot with each normal
+                    # progress publication so the batch endpoint never relies on a
+                    # stale item list between outer generator yields.
+                    if str(getattr(progress, "ingestion_type", "") or "") == "torrent" and batch_id:
+                        torrent_items = getattr(progress, "torrent_items", []) or []
+                        await update_upload_batch(
+                            batch_id, user.username,
+                            items=[
+                                {key: value for key, value in item.items() if not key.startswith("_")}
+                                for item in torrent_items if isinstance(item, dict)
+                            ],
+                            total_items=len(torrent_items),
+                            completed_items=sum(
+                                isinstance(item, dict) and item.get("status") == "completed"
+                                for item in torrent_items
+                            ),
+                        )
+
                     await MemoryManager.set(job_id, progress)
                     managed_task = upload_manager.get_file_task(job_id)
                     if managed_task is not None:
