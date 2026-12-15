@@ -325,6 +325,57 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent.progress_total, 320)
         self.assertAlmostEqual(parent.progress_percent, 90 * 100 / 320)
 
+    async def test_identical_parent_progress_callbacks_are_noops(self):
+        parent = queue.upload_manager.register_parent_job(
+            "identical-progress", username="alice", source_type="torrent",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="identical-progress-child",
+            parent_source_job_id=parent.job_id, username="alice",
+            source_type="torrent", original_filename="same.bin",
+            estimated_size=100, defer_admission=True,
+        )
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+        queue.upload_manager.update_task_progress(task.task_id, 25, 100, "Downloading")
+        before = (
+            parent.progress_bytes, parent.progress_total,
+            parent.progress_percent, parent.status,
+        )
+        with patch.object(
+            queue.upload_manager, "_refresh_parent",
+            side_effect=AssertionError("unchanged progress must not refresh parent"),
+        ):
+            for _ in range(100):
+                queue.upload_manager.update_task_progress(
+                    task.task_id, 25, 100, "Downloading",
+                )
+        self.assertEqual(
+            (parent.progress_bytes, parent.progress_total,
+             parent.progress_percent, parent.status),
+            before,
+        )
+
+    async def test_incremental_progress_marks_parent_active_without_full_scan(self):
+        parent = queue.upload_manager.register_parent_job(
+            "incremental-active", username="alice", source_type="torrent",
+        )
+        task = await queue.upload_manager.register_file_task(
+            task_id="incremental-active-child",
+            parent_source_job_id=parent.job_id, username="alice",
+            source_type="torrent", original_filename="active.bin",
+            estimated_size=100, defer_admission=True,
+        )
+        with patch.object(
+            queue.upload_manager, "_refresh_parent",
+            side_effect=AssertionError("progress path must remain O(1)"),
+        ):
+            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
+            queue.upload_manager.update_task_progress(task.task_id, 10, 100)
+        self.assertEqual(parent.status, "active")
+        self.assertIsNotNone(parent.started_at)
+        self.assertEqual(parent.progress_bytes, 10)
+        self.assertEqual(parent.progress_total, 100)
+
     async def test_incremental_parent_progress_preserves_unknown_and_estimated_totals(self):
         parent = queue.upload_manager.register_parent_job(
             "incremental-unknown", username="alice", source_type="torrent",
