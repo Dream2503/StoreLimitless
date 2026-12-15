@@ -16,7 +16,29 @@ function applyUploadTrayDelta(previous, delta) {
     if (!previous || Number(delta.base_revision) !== previous.revision) return null;
     const byId = new Map(previous.batches.map((batch) => [String(batch.batch_id), batch]));
     for (const id of delta.deleted_batch_ids || []) byId.delete(String(id));
-    for (const batch of delta.batches || []) if (batch?.batch_id) byId.set(String(batch.batch_id), batch);
+    for (const change of delta.batches || []) {
+        if (!change?.batch_id) continue;
+        const id = String(change.batch_id);
+        const existing = byId.get(id);
+        if (!existing) return null;
+        const metadata = {...existing};
+        for (const key of change.deleted_metadata_fields || []) delete metadata[key];
+        Object.assign(metadata, change.metadata || {});
+        const items = Array.isArray(existing.items) ? [...existing.items] : [];
+        for (const update of change.items_upsert || []) {
+            const itemIndex = Number(update.index);
+            if (!Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= Number(change.items_length)) return null;
+            const oldItem = items[itemIndex] && typeof items[itemIndex] === "object" ? items[itemIndex] : {};
+            const nextItem = update.new ? {} : {...oldItem};
+            for (const key of update.deleted_fields || []) delete nextItem[key];
+            Object.assign(nextItem, update.fields || {});
+            items[itemIndex] = nextItem;
+        }
+        if (items.length > Number(change.items_length)) items.length = Number(change.items_length);
+        else if (items.length < Number(change.items_length)) return null;
+        metadata.items = items;
+        byId.set(id, metadata);
+    }
     const queueSnapshot = {...previous.queueSnapshot};
     for (const key of delta.deleted_queue_fields || []) delete queueSnapshot[key];
     const queueDelta = delta.queue_snapshot || {};
@@ -42,7 +64,6 @@ function applyUploadTrayDelta(previous, delta) {
         batches:[...byId.values()].sort((a,b)=>(Number(b.created_at)||0)-(Number(a.created_at)||0)),
         queueSnapshot};
 }
-
 function shallowRecordEqual(left, right) {
     if (left === right) return true;
     if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
