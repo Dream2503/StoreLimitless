@@ -121,8 +121,10 @@ async def download_torrent_tasks(
         if stage:
             progress.message = stage
         publish_items()
-        for item in items:
-            sync_group_file_task(item)
+        # Child task progress is synchronized by the worker that owns the
+        # item, immediately after its state changes. Re-projecting every child
+        # on each 50ms aggregate refresh duplicated O(N) canonical updates and
+        # parent accounting without making the UI snapshot any fresher.
 
     async def wait_alert(session, success: str, failures: set[str], timeout: float = 30.0):
         deadline = monotonic() + timeout
