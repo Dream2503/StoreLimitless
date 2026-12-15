@@ -1,4 +1,4 @@
-"""Define filesystem locations, Discord settings, and process-wide logging configuration."""
+"""Define filesystem locations, deployment settings, and process-wide logging."""
 
 from __future__ import annotations
 
@@ -16,22 +16,40 @@ HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 IS_ANDROID: bool = os.environ.get("STORELIMITLESS_PLATFORM", "").strip().lower() == "android"
 FROZEN: bool = bool(getattr(sys, "frozen", False))
 
+
+def _read_bool(name: str, default: bool) -> bool:
+    """Read an environment boolean without silently accepting misspellings."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be a boolean value (true/false).")
+
+
+# Additive deployment switches. Defaults preserve the existing single-VM application.
+DISTRIBUTED: bool = _read_bool("DISTRIBUTED", False)
+WORKER: Literal["primary", "secondary"] = os.environ.get("WORKER", "primary").strip().lower()  # type: ignore[assignment]
+if WORKER not in {"primary", "secondary"}:
+    raise RuntimeError("WORKER must be either 'primary' or 'secondary'.")
+if not DISTRIBUTED and WORKER != "primary":
+    raise RuntimeError("WORKER='secondary' requires DISTRIBUTED=True.")
+
 if IS_ANDROID:
     configured_data_dir = os.environ.get("STORELIMITLESS_DATA_DIR", "").strip()
     if not configured_data_dir:
         raise RuntimeError("STORELIMITLESS_DATA_DIR must be set by the Android application.")
     BASE_DIR: Path = Path(configured_data_dir).expanduser().resolve()
     BASE_DIR.mkdir(parents=True, exist_ok=True)
-
 elif FROZEN:
     if platform.system() == "Windows":
         BASE_DIR: Path = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "StoreLimitless"
-
     else:
         BASE_DIR = Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "storeLimitless"
-
     BASE_DIR.mkdir(parents=True, exist_ok=True)
-
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -49,9 +67,7 @@ if not IS_ANDROID:
 RESOURCE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIST: Path = RESOURCE_DIR / "frontend" / "dist"
 
-# Android writes logs to its app-owned shared media directory
-# (Phone storage/Android/media/<applicationId>/logs) so users can retrieve them
-# with the device file manager. Other platforms retain the normal data path.
+# Android writes logs to its app-owned shared media directory.
 LOG_DIR: Path = Path(
     os.environ.get("STORELIMITLESS_LOG_DIR", str(BASE_DIR))
 ).expanduser().resolve()
@@ -59,9 +75,6 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH: Path = LOG_DIR / "logs.log"
 LOG_LOCK_PATH: Path = LOG_DIR / "logs.lock"
 LOG_HANDLER: TextIO = open(LOG_PATH, "a", encoding="utf-8")
-# Android runs the embedded backend in one application process. A thread lock
-# is sufficient there and avoids POSIX flock(), which Android shared storage
-# does not implement. Desktop keeps the inter-process FileLock.
 LOCK = RLock() if IS_ANDROID else FileLock(LOG_LOCK_PATH)
 
 basicConfig(level=INFO, filename=LOG_PATH, filemode="a", format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
