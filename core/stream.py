@@ -634,8 +634,8 @@ class Stream:
                         yielded_bytes += len(part)
                         self._record_delivered(len(part))
                         yield part
-                        # Start prefetch only once the first fragment has been
-                        # handed to Starlette and the consumer requests more.
+                        # Start prefetch immediately after the first fragment is
+                        # handed to Starlette, overlapping later Discord reads with delivery.
                         if prefetch_task is None and first_index < last_index:
                             prefetch_task = create_task(prefetch_into_queue())
             finally:
@@ -658,10 +658,6 @@ class Stream:
                             yielded_bytes += len(part)
                             self._record_delivered(len(part))
                             yield part
-                    # Refill the bounded prefetch window before the current
-                    # part is fully emitted, keeping up to four later parts in flight.
-                    if expected_index <= last_index and prefetch_task.done():
-                        raise OSError("Background prefetch stopped before the requested range completed")
 
             if yielded_bytes != expected_bytes:
                 raise OSError(f"Stream yielded {yielded_bytes} bytes; expected {expected_bytes}")
