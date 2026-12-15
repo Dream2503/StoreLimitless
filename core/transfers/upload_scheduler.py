@@ -28,7 +28,7 @@ class _UploadJob(Generic[PayloadT, ResultT]):
 class FairUploadScheduler(Generic[PayloadT, ResultT]):
     """Round-robin ready-part dispatcher with one global in-flight limit."""
 
-    def __init__(self, limit: int = 48) -> None:
+    def __init__(self, limit: int = 8) -> None:
         self.limit = max(1, int(limit))
         self._queues: dict[int, deque[_UploadJob[PayloadT, ResultT]]] = {}
         self._rotation: deque[int] = deque()
