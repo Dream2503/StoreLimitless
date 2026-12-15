@@ -23,7 +23,7 @@ class EventSequencer:
 
 
 class EventDeduplicator:
-    """Remember a bounded window of event IDs and reject stale attempt sequences."""
+    """Remember a bounded event window and reject events from stale attempts."""
 
     def __init__(self, *, max_events: int = 20_000) -> None:
         if max_events < 1:
@@ -31,8 +31,20 @@ class EventDeduplicator:
         self.max_events = max_events
         self._events: OrderedDict[tuple[str, str, str], int] = OrderedDict()
         self._latest: dict[tuple[str, str], int] = {}
+        self._active_attempts: dict[str, str] = {}
+
+    def begin_attempt(self, job_id: str, attempt_id: str) -> None:
+        """Mark the only execution attempt whose events may update this job."""
+        current = self._active_attempts.get(job_id)
+        if current == attempt_id:
+            return
+        self._active_attempts[job_id] = attempt_id
+        self._latest.pop((job_id, attempt_id), None)
 
     def accept(self, *, job_id: str, attempt_id: str, event_id: str, sequence_number: int) -> bool:
+        active_attempt = self._active_attempts.setdefault(job_id, attempt_id)
+        if active_attempt != attempt_id:
+            return False
         attempt_key = (job_id, attempt_id)
         event_key = (job_id, attempt_id, event_id)
         if event_key in self._events:
