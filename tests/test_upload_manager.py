@@ -221,6 +221,44 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(ticket.task_id, queue._active_leases)
 
 
+    async def test_group_progress_sync_updates_canonical_task_and_parent(self):
+        parent = ensure_group_parent(
+            "torrent-progress-sync", username="alice", source_type="torrent",
+            name="Example torrent", destination_directory="/home",
+        )
+        item = {
+            "file_index": 0,
+            "name": "Example/movie.mkv",
+            "size": 100,
+            "download_total": 100,
+            "download_transfer": 60,
+            "upload_total": 100,
+            "upload_transfer": 20,
+            "progress_transfer": 40,
+            "status": "downloading",
+            "message": "Downloading selected torrent file",
+        }
+        task = await register_group_file_task(
+            parent.job_id, item, username="alice", source_type="torrent",
+            destination_directory="/home",
+            estimated_size=100, peak_staging_requirement=100,
+        )
+        sync_group_file_task(item)
+        self.assertEqual(task.status, FileTaskStatus.DOWNLOADING)
+        self.assertEqual(task.progress_bytes, 40)
+        self.assertEqual(task.progress_total, 100)
+        self.assertEqual(parent.progress_bytes, 40)
+        self.assertEqual(parent.progress_total, 100)
+
+        item["download_transfer"] = 80
+        item["upload_transfer"] = 40
+        item["progress_transfer"] = 60
+        sync_group_file_task(item)
+        self.assertEqual(task.progress_bytes, 60)
+        self.assertEqual(parent.progress_bytes, 60)
+
+
+
     async def test_file_task_registration_parent_progress_and_snapshot(self):
         parent = queue.upload_manager.register_parent_job(
             "parent-1", user_id="user-1", username="alice",
