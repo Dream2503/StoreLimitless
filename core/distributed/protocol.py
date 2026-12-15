@@ -100,3 +100,9 @@ class WorkerHeartbeat(ProtocolModel):
     active_job_ids: list[str] = Field(default_factory=list, max_items=256)
     capacity: int = Field(ge=0, le=256)
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @validator("active_job_ids")
+    def active_jobs_are_bounded(cls, value: list[str]) -> list[str]:
+        if len(value) > 256:
+            raise ValueError("active_job_ids cannot contain more than 256 entries")
+        return value

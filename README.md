@@ -1308,6 +1308,18 @@ origin to verify actual backend readiness.
 
 The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
 
+### Distributed transfer mode (implementation in progress)
+
+The distributed deployment switches are additive and default to the existing standalone mode:
+
+- `DISTRIBUTED=false` (default) and `WORKER=primary` (default): use the existing single-machine application.
+- `DISTRIBUTED=true` and `WORKER=primary`: intended primary role; the primary will retain the application API, PostgreSQL, canonical UploadManager, and queue authority.
+- `DISTRIBUTED=true` and `WORKER=secondary`: intended transfer-worker role; the secondary will execute assigned downloads and Discord uploads only.
+
+The initial distributed foundation currently provides validated deployment settings, versioned message models, HMAC request signing with timestamp/nonce replay protection, bounded event sequencing/deduplication, and a private-IP HTTP client. **Job dispatch, the secondary service entry point, source execution adapters, browser chunk forwarding, durable execution recovery, and primary lifecycle integration are not wired yet.** Do not deploy a secondary based on this foundation alone.
+
+When the worker runtime is implemented, configure `PRIMARY_PRIVATE_URL`, `WORKER_PRIVATE_URL`, `WORKER_BIND_HOST`, `WORKER_PORT`, and a shared `WORKER_AUTH_TOKEN` of at least 32 characters. Keep the worker bound to a private interface and firewall it so only the primary can connect. Heartbeat defaults are `WORKER_HEARTBEAT_INTERVAL=5` and `WORKER_TIMEOUT=20` seconds.
+
 ### Runtime paths
 
 `core/config.py` creates or selects these paths:

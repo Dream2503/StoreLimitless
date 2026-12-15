@@ -46,8 +46,9 @@ class WorkerHTTPClient:
         self._session = None
 
     async def request_json(self, method: str, path: str, payload: dict | None = None) -> dict:
-        if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
-            raise ValueError("Worker request path must be an absolute API path without query or fragment.")
+        if (not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path
+                or "\\" in path or any(part in {".", ".."} for part in path.split("/"))):
+            raise ValueError("Worker request path must be a normalized absolute API path without query or fragment.")
         if self._session is None or self._session.closed:
             await self.start()
         body = b"" if payload is None else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

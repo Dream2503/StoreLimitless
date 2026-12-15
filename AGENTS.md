@@ -312,6 +312,7 @@ Required maintenance procedure:
 1. Re-check the relevant sections against the actual code after implementation.
 2. Update architecture, file maps, invariants, workflows, commands, configuration requirements, and known constraints wherever the change affects them.
 3. If the implementation changes code but does not change any standing instruction or architecture description, still add a concise entry to **Recent implementation notes** so this file is updated in the same task.
+- **2026-12-15:** Started the additive distributed-transfer foundation on the explicitly requested `distributed` branch. `core/config.py` defaults to `DISTRIBUTED=False` and `WORKER=primary`; `core/distributed/` contains versioned protocol models, HMAC/replay protection, bounded event sequencing, settings validation, and a private-IP HTTP client. This is protocol scaffolding only: dispatch, worker runtime, source adapters, durable recovery, and primary/secondary lifecycle wiring remain unimplemented and must not be described as deployable yet.
 4. Keep those notes useful and compact. Retain the latest 10 entries; consolidate or remove older entries when their information is already represented in the current guide.
 5. Do not document speculative behavior or claim a feature exists until it is implemented and verified.
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
