@@ -51,6 +51,37 @@ class HTTPStreamResumeTests(unittest.TestCase):
                 "bytes=3-",
             )
 
+    def test_resume_uses_effective_redirect_url_and_preserves_signed_query(self):
+        submitted_url = "https://source.example/download?id=42"
+        signed_target = (
+            "https://bucket.r2.example/object.bin?"
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=abc%2Fdef"
+            "&X-Amz-Signature=deadbeef"
+        )
+        first = _response(200, {"Content-Length": "6"}, [])
+        first.url = signed_target
+
+        def interrupted(chunk_size=1024 * 1024):
+            yield b"abc"
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+        first.iter_content = interrupted
+        resumed = _response(
+            206,
+            {"Content-Length": "3", "Content-Range": "bytes 3-5/6"},
+            [b"def"],
+        )
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "file.bin"
+            with patch(
+                "core.ingestion.http_stream.get", return_value=resumed
+            ) as get, patch("core.ingestion.http_stream.thread_sleep"):
+                stream_response(first, output, submitted_url)
+
+            self.assertEqual(output.read_bytes(), b"abcdef")
+            self.assertEqual(get.call_args.args[0], signed_target)
+            self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=3-")
+
     def test_connection_reset_before_response_retries_without_range(self):
         first = _response(200, {"Content-Length": "3"}, [])
         first.iter_content = lambda chunk_size=1024 * 1024: (_ for _ in ()).throw(
