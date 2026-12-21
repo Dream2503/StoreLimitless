@@ -81,8 +81,11 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
     const [composing, setComposing] = useState(false);
     const language = useMemo(() => sourceLanguage(fileName), [fileName]);
     const tokens = useMemo(() => composing ? null : tokenizeSource(text, language), [text, language, composing]);
-    const highlighted = tokens !== null;
-    const syntaxContent = useMemo(() => tokens ? renderSourceTokens(tokens) : null, [tokens]);
+    // Render the visible source in the same <pre> layer on every platform,
+    // including plain-text files. Native Android textarea text baselines can
+    // differ from ordinary div line boxes, which makes a separate line gutter
+    // drift. The textarea remains the scroll/selection/caret surface only.
+    const syntaxContent = useMemo(() => tokens ? renderSourceTokens(tokens) : text, [tokens, text]);
 
     const syncViewport = useCallback(() => {
         const input = inputRef.current;
@@ -175,13 +178,13 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
                 </div>
             </div>
             <div className="relative flex min-h-0 min-w-0 flex-1">
-                {highlighted && <div aria-hidden="true" className="source-syntax-layer pointer-events-none absolute left-0 top-0 select-none overflow-hidden"
+                <div aria-hidden="true" className="source-syntax-layer pointer-events-none absolute left-0 top-0 select-none overflow-hidden"
                     style={{width: viewport.width, height: viewport.height}}>
                     <pre style={{...SOURCE_TYPOGRAPHY, position: "absolute", top: -viewport.top, left: -viewport.left,
                         margin: 0, padding: SOURCE_PADDING, whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}>
                         {syntaxContent}
                     </pre>
-                </div>}
+                </div>
             <textarea
                 ref={inputRef}
                 aria-label={readOnly ? "File contents" : "Edit file content"}
@@ -220,8 +223,10 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
                 autoCapitalize="off"
                 autoComplete="off"
                 autoCorrect="off"
-                className={"relative min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-[#111111] text-[#d4d4d4] outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40" + (highlighted ? " source-syntax-input" : "")}
-                style={{...SOURCE_TYPOGRAPHY, padding: SOURCE_PADDING, margin: 0, whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
+                className="relative min-h-0 min-w-0 flex-1 resize-none overflow-auto border-0 bg-transparent text-transparent outline-none focus:ring-1 focus:ring-inset focus:ring-[#3ecf8e]/40 source-syntax-input"
+                style={{...SOURCE_TYPOGRAPHY, WebkitAppearance: "none", appearance: "none", display: "block", boxSizing: "border-box",
+                    textAlign: "left", textIndent: 0, borderRadius: 0, padding: SOURCE_PADDING, margin: 0,
+                    whiteSpace: "pre", overflowWrap: "normal", tabSize: 4}}
             />
             </div>
         </div>
@@ -267,18 +272,14 @@ export function TextPreviewSkeleton({description}) {
         </header>
         <div className="flex min-h-0 min-w-0 flex-1 overflow-auto bg-[#111111]" style={SOURCE_TYPOGRAPHY}>
             <div aria-hidden="true"
-                 className="relative sticky left-0 shrink-0 select-none overflow-hidden border-r border-[#2e2e2e] bg-[#171717] text-[#555]"
-                 style={{...SOURCE_TYPOGRAPHY, width: (digits + 3) + "ch"}}>
-                <div className="relative">
-                    {Array.from({length: lineCount}, (_, index) => (
-                        <div key={index}
-                             className="absolute inset-x-0 pr-3 text-right"
-                             style={{...SOURCE_TYPOGRAPHY, top: SOURCE_PADDING + index * SOURCE_LINE_HEIGHT, height: SOURCE_LINE_HEIGHT}}>
-                            {index + 1}
-                        </div>
-                    ))}
-                    <div style={{height: SOURCE_PADDING * 2 + lineCount * SOURCE_LINE_HEIGHT}}/>
-                </div>
+                 className="sticky left-0 z-10 shrink-0 self-start select-none border-r border-[#2e2e2e] bg-[#171717] text-[#555]"
+                 style={{...SOURCE_TYPOGRAPHY, width: (digits + 3) + "ch", paddingTop: SOURCE_PADDING, paddingBottom: SOURCE_PADDING}}>
+                {Array.from({length: lineCount}, (_, index) => (
+                    <div key={index} className="pr-3 text-right"
+                         style={{...SOURCE_TYPOGRAPHY, height: SOURCE_LINE_HEIGHT}}>
+                        {index + 1}
+                    </div>
+                ))}
             </div>
             <div className="relative min-w-0 flex-1" style={{padding: SOURCE_PADDING}}>
                 {Array.from({length: lineCount}, (_, index) => {
