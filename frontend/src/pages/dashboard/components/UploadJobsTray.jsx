@@ -233,7 +233,7 @@ export default function UploadJobsTray({
     }, [hidden, fullscreen, maximized, uploadJobs.length, selectionJob]);
 
     function openSelection(job) {
-        if (!job || !job.awaitingSelection || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
+        if (!job || job.status !== "queued" || job.currentJobId || !Array.isArray(job.torrentFiles) || job.torrentFiles.length !== 1) return;
         promptedRef.current.add(job.jobId);
         setSelectionJob(job);
         setSelectionIndex(0);
@@ -249,7 +249,7 @@ export default function UploadJobsTray({
     // Once torrent metadata has resolved, prompt for file selection automatically.
     useEffect(() => {
         if (selectionJob) return;
-        const queued = uploadJobs.find((job) => job.awaitingSelection === true && job.status === "queued" && job.torrentFiles?.length === 1 && ["torrent", "http-directory", "youtube-playlist", "google-drive-folder"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
+        const queued = uploadJobs.find((job) => job.status === "queued" && !job.currentJobId && job.torrentFiles?.length === 1 && ["torrent", "http-directory", "youtube-playlist", "google-drive-folder"].includes(String(job.torrentFiles[0]?.sourceType || "torrent")) && !promptedRef.current.has(job.jobId));
         if (queued) openSelection(queued);
     }, [uploadJobs, selectionJob]);
 
