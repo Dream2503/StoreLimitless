@@ -93,7 +93,14 @@ def stream_response(
     This matters because completed chunks may already be uploading to Discord.
     """
 
-    download_url: str = source_url or response.url
+    # Requests follows redirects before returning a streamed response. Resume
+    # against that effective URL so Range requests reach the same object that
+    # supplied the initial bytes (important for signed CDN/R2 redirect targets).
+    # Keep the response URL verbatim, including its query string; never parse,
+    # rebuild, or log a presigned URL.
+    download_url: str = response.url or source_url or ""
+    if not download_url:
+        raise ValueError("HTTP response is missing its effective URL")
     request_headers: dict[str, str] = {
         "User-Agent": "Mozilla/5.0",
         "Accept-Encoding": "identity",
