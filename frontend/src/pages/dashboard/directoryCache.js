@@ -227,7 +227,7 @@ export function clearPersistedDirectoryCounts(token) {
     const prefix = PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
     const legacyPrefix = LEGACY_PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
     const indexKey = directoryIndexKey(token);
-    const favoriteCountsKey = favoriteCountsKey(token);
+    const favoriteCountsStorageKey = favoriteCountsKey(token);
     // Logout clears this account's small count-only snapshots from both stores.
     // Other accounts' cached counts remain isolated and untouched.
     for (const storeName of ["localStorage", "sessionStorage"]) {
@@ -236,7 +236,7 @@ export function clearPersistedDirectoryCounts(token) {
         try {
             for (let index = store.length - 1; index >= 0; index -= 1) {
                 const key = store.key(index);
-                if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey || key === favoriteCountsKey) {
+                if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey || key === favoriteCountsStorageKey) {
                     store.removeItem(key);
                 }
             }
