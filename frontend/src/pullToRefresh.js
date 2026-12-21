@@ -123,7 +123,8 @@ export function installTopEdgeRefresh() {
             || !isAtTopOfScrollChain(event.target)) return;
         const touch = event.touches[0];
         gesture = {id: touch.identifier, x: touch.clientX, y: touch.clientY, target: event.target,
-            startedAt: event.timeStamp, claimed: false, state: "waiting"};
+            startedAt: event.timeStamp, allowLongPull: Boolean(event.target.closest("[data-pull-refresh-surface]")),
+            claimed: false, state: "waiting"};
     };
     const move = event => {
         const current = gesture;
@@ -138,7 +139,7 @@ export function installTopEdgeRefresh() {
         }
         const decision = pullDecision(touch.clientX - current.x, touch.clientY - current.y);
         // A stationary hold can start the dashboard's 430ms long-press action.
-        if (decision.state === "cancel" || (!current.claimed && event.timeStamp - current.startedAt >= 430)) {
+        if (decision.state === "cancel" || (!current.allowLongPull && !current.claimed && event.timeStamp - current.startedAt >= 430)) {
             reset();
             return;
         }
