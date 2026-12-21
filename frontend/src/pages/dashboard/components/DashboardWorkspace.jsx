@@ -655,6 +655,7 @@ export default function DashboardWorkspace(props) {
                             {filteredFiles.map((file, index) => {
                                 const {icon, color} = getFileIcon(file.name);
                                 const progressPercent = fileProgressPercent(file);
+                                const fileDescription = displayFileDescription(file);
                                 const totalPartsValue = file.total_parts
                                     ?? file.totalParts
                                     ?? file.part_count
@@ -722,8 +723,9 @@ export default function DashboardWorkspace(props) {
                                                 <span>{formatFileSize(file.size)}</span>
                                                 <span>{formatDate(file.modified_at)}</span>
                                                 <span>{totalParts == null ? "Parts —" : `${totalParts} parts`}</span>
-                                                {displayFileDescription(file.description) && <span className="text-[#b1c2b7]">{displayFileDescription(file.description)}</span>}
                                             </p>
+                                            {fileDescription !== "—" && <p className="mt-1 min-w-0 whitespace-normal break-words text-[11px] leading-relaxed text-[#b1c2b7] sm:hidden"
+                                                title={fileDescription}>{fileDescription}</p>}
                                         </div>
                                     </div>
 
@@ -743,7 +745,7 @@ export default function DashboardWorkspace(props) {
                                     </div>
 
                                     {/* Content description */}
-                                    <div className="hidden min-w-0 truncate text-xs tabular-nums text-[#a8b5ad] sm:block" title={displayFileDescription(file)}>{displayFileDescription(file)}</div>
+                                    <div className="hidden min-w-0 truncate text-xs tabular-nums text-[#a8b5ad] sm:block" title={fileDescription}>{fileDescription}</div>
                                     {/* File size */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {formatFileSize(file.size)}
