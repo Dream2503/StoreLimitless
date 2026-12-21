@@ -30,44 +30,16 @@ def _read_proc_stat() -> tuple[int, int] | None:
 
 
 def _read_process() -> dict[str, object]:
+    """Read this Python process with procfs and portable Android fallbacks."""
     pid = os.getpid()
     result: dict[str, object] = {
-        "pid": pid,
-        "name": "python -m core.main",
-        "cpu_percent": None,
-        "memory_bytes": None,
-        "virtual_memory_bytes": None,
-        "threads": None,
-        "open_fds": None,
-        "uptime_seconds": None,
-        "state": "UNKNOWN",
-        "process_state": None,
+        "pid": pid, "name": "StoreLimitless", "cpu_percent": None,
+        "memory_bytes": None, "virtual_memory_bytes": None,
+        "threads": None, "open_fds": None, "uptime_seconds": None,
+        "state": "UNKNOWN", "process_state": None,
     }
-    proc = Path("/proc") / str(pid)
     try:
-        stat = (proc / "stat").read_text()
-        close = stat.rfind(")")
-        fields = stat[close + 2:].split()
-        # Fields after comm start at proc stat field 3.
-        ticks = int(fields[11]) + int(fields[12])
-        start_ticks = int(fields[19])
-        clock_ticks = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
-        uptime = float(Path("/proc/uptime").read_text().split()[0])
-        result["uptime_seconds"] = max(0, int(uptime - start_ticks / clock_ticks))
-        result["process_state"] = fields[0]
-        result["state"] = "running" if fields[0] not in {"Z", "X"} else "stopped"
-        now = time.monotonic()
-        with _lock:
-            previous = _previous.get("process_cpu")
-            _previous["process_cpu"] = (ticks, now)
-        if isinstance(previous, tuple):
-            previous_ticks, previous_time = previous
-            elapsed = max(0.001, now - previous_time)
-            result["cpu_percent"] = round(max(0.0, (ticks - previous_ticks) / clock_ticks / elapsed * 100), 1)
-    except (OSError, ValueError, IndexError, KeyError):
-        pass
-    try:
-        for line in (proc / "status").read_text().splitlines():
+        for line in Path("/proc/self/status").read_text().splitlines():
             if line.startswith("VmRSS:"):
                 result["memory_bytes"] = int(line.split()[1]) * 1024
             elif line.startswith("VmSize:"):
@@ -77,11 +49,66 @@ def _read_process() -> dict[str, object]:
     except (OSError, ValueError, IndexError):
         pass
     try:
-        result["open_fds"] = len(list((proc / "fd").iterdir()))
+        result["threads"] = len(os.listdir("/proc/self/task"))
+    except OSError:
+        try:
+            import threading
+            result["threads"] = threading.active_count()
+        except Exception:
+            pass
+    try:
+        result["open_fds"] = len(os.listdir("/proc/self/fd"))
     except OSError:
         pass
+    try:
+        stat = Path("/proc/self/stat").read_text().strip()
+        close = stat.rfind(")")
+        fields = stat[close + 2:].split() if close >= 0 else []
+        if len(fields) >= 20:
+            state = fields[0]
+            result["process_state"] = state
+            result["state"] = "running" if state not in {"Z", "X"} else "stopped"
+            clock_ticks = int(os.sysconf("SC_CLK_TCK"))
+            start_ticks = int(fields[19])
+            uptime_fields = Path("/proc/uptime").read_text().split()
+            if clock_ticks > 0 and uptime_fields:
+                result["uptime_seconds"] = max(0, int(float(uptime_fields[0]) - start_ticks / clock_ticks))
+            ticks = int(fields[11]) + int(fields[12])
+            now = time.monotonic()
+            with _lock:
+                previous = _previous.get("process_cpu")
+                _previous["process_cpu"] = (ticks, now)
+            if isinstance(previous, tuple):
+                old_ticks, old_time = previous
+                elapsed = max(0.001, now - old_time)
+                result["cpu_percent"] = round(max(0.0, (ticks - old_ticks) / clock_ticks / elapsed * 100), 1)
+            result["virtual_memory_bytes"] = max(0, int(fields[20]))
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        pass
+    try:
+        import resource
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        now = time.monotonic()
+        cpu_seconds = float(usage.ru_utime) + float(usage.ru_stime)
+        with _lock:
+            previous = _previous.get("process_cpu_seconds")
+            _previous["process_cpu_seconds"] = (cpu_seconds, now)
+            started = _previous.setdefault("process_started_monotonic", now)
+        if isinstance(previous, tuple):
+            old_cpu, old_time = previous
+            elapsed = max(0.001, now - old_time)
+            result["cpu_percent"] = round(max(0.0, (cpu_seconds - old_cpu) / elapsed * 100), 1)
+        if result["uptime_seconds"] is None:
+            result["uptime_seconds"] = max(0, int(now - float(started)))
+        if result["memory_bytes"] is None:
+            rss = max(0, int(getattr(usage, "ru_maxrss", 0) or 0))
+            result["memory_bytes"] = rss * 1024
+    except (ImportError, OSError, ValueError, AttributeError, TypeError):
+        pass
+    if result["state"] == "UNKNOWN":
+        result["state"] = "running"
+        result["process_state"] = "running"
     return result
-
 
 def _read_memory() -> dict[str, int | float]:
     values: dict[str, int] = {}
@@ -164,11 +191,12 @@ def _system_cpu_percent() -> float | None:
 
 
 def _health(cpu: float | None, memory: float, disk: float, swap: float, process: dict[str, object]) -> str:
-    if process.get("state") != "running":
+    if process.get("state") not in {"running", "S", "R", "D", "I"}:
         return "degraded"
-    if disk >= 95 or memory >= 95 or (cpu is not None and cpu >= 95):
+    disk_known = isinstance(disk, (int, float))
+    if (disk_known and disk >= 95) or memory >= 95 or (cpu is not None and cpu >= 95):
         return "critical"
-    if disk >= 85 or memory >= 85 or swap >= 75 or (cpu is not None and cpu >= 85):
+    if (disk_known and disk >= 85) or memory >= 85 or swap >= 75 or (cpu is not None and cpu >= 85):
         return "warning"
     return "healthy"
 
@@ -177,16 +205,20 @@ def _health(cpu: float | None, memory: float, disk: float, swap: float, process:
 async def server_status(_: str = Depends(get_current_username)) -> dict[str, object]:
     """Return read-only host and application metrics for the authenticated dashboard."""
     memory = _read_memory()
-    try:
-        disk_usage = shutil.disk_usage(Path("/"))
-        disk = {
-            "total_bytes": disk_usage.total,
-            "used_bytes": disk_usage.used,
-            "free_bytes": disk_usage.free,
-            "percent": round(disk_usage.used / disk_usage.total * 100, 1) if disk_usage.total else 0.0,
-        }
-    except OSError:
-        disk = {}
+    # Android / is the app sandbox, not device-wide storage capacity.
+    if os.environ.get("STORELIMITLESS_ANDROID_RUNTIME") == "1" or platform.system() == "Android":
+        disk = {"total_bytes": None, "used_bytes": None, "free_bytes": None, "percent": None}
+    else:
+        try:
+            disk_usage = shutil.disk_usage(Path("/"))
+            disk = {
+                "total_bytes": disk_usage.total,
+                "used_bytes": disk_usage.used,
+                "free_bytes": disk_usage.free,
+                "percent": round(disk_usage.used / disk_usage.total * 100, 1) if disk_usage.total else None,
+            }
+        except OSError:
+            disk = {"total_bytes": None, "used_bytes": None, "free_bytes": None, "percent": None}
     try:
         load = list(os.getloadavg())
     except (AttributeError, OSError):
