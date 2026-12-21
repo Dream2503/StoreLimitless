@@ -2,12 +2,12 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 import {
-    readSessionDirectoryCounts,
-    readSessionDirectoryId,
-    readSessionFavoriteCounts,
-    writeSessionFavoriteCounts,
-    writeSessionDirectoryCounts,
-    writeSessionDirectoryCountsFromRecords,
+    readPersistedDirectoryCounts,
+    readPersistedDirectoryId,
+    readPersistedFavoriteCounts,
+    writePersistedFavoriteCounts,
+    writePersistedDirectoryCounts,
+    writePersistedDirectoryCountsFromRecords,
 } from "../directoryCache.js";
 
 const HOME_PATH = "/home";
@@ -80,7 +80,7 @@ export default function useDashboardData(currentFolder, navigate) {
     const [favoriteFiles, setFavoriteFiles] = useState([]);
     const [favoriteFolders, setFavoriteFolders] = useState([]);
     const [favoriteSkeletonCounts, setFavoriteSkeletonCounts] = useState(() =>
-        readSessionFavoriteCounts(getToken()) ?? {file_count: 0, folder_count: 0, known: false}
+        readPersistedFavoriteCounts(getToken()) ?? {file_count: 0, folder_count: 0, known: false}
     );
     const [directoryMetadata, setDirectoryMetadata] = useState([]);
     const [storageUsed, setStorageUsed] = useState(null);
@@ -131,7 +131,7 @@ export default function useDashboardData(currentFolder, navigate) {
 
     /** Fetch the complete tree and account storage total in one API request. */
     const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
-        // Show the previous sessionStorage-count skeleton immediately, even when
+        // Show the previous persistent-count skeleton immediately, even when
         // an initial cache hydration/tree request is already in flight.
         if (refreshFromPostgres) setLoadingFiles(true);
 
@@ -257,13 +257,13 @@ export default function useDashboardData(currentFolder, navigate) {
                 // Refresh the count snapshot before React swaps the visible
                 // listing, so every discovered nested directory has counts ready
                 // before its own listing is fetched.
-                writeSessionDirectoryCountsFromRecords(token, nextMetadata);
+                writePersistedDirectoryCountsFromRecords(token, nextMetadata);
                 setFiles(nextFiles);
                 setFolderRecords(nextFolders);
                 setFavoriteFiles(nextFavoriteFiles);
                 setFavoriteFolders(nextFavoriteFolders);
                 setFavoriteSkeletonCounts(nextFavoriteCounts);
-                writeSessionFavoriteCounts(token, nextFavoriteCounts);
+                writePersistedFavoriteCounts(token, nextFavoriteCounts);
                 setDirectoryMetadata(nextMetadata);
                 if (Number.isFinite(storageTotal) && storageTotal >= 0) {
                     setStorageUsed(storageTotal);
@@ -361,9 +361,9 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? directoryMetadataRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
             ?? folderRecordsRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.id
             ?? folderRecordsRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
-            ?? readSessionDirectoryId(token, path);
-        if (targetDirectoryId != null) writeSessionDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
-        writeSessionDirectoryCountsFromRecords(token, freshFolders);
+            ?? readPersistedDirectoryId(token, path);
+        if (targetDirectoryId != null) writePersistedDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
+        writePersistedDirectoryCountsFromRecords(token, freshFolders);
         const nextLoadedPaths = new Set(loadedDirectoryPathsRef.current);
         nextLoadedPaths.add(path);
         loadedDirectoryPathsRef.current = nextLoadedPaths;
@@ -396,11 +396,11 @@ export default function useDashboardData(currentFolder, navigate) {
         void fetchFiles(true);
     }, [fetchFiles, activeToken]);
 
-    // Keep only lightweight skeleton counts in sessionStorage. File/folder
+    // Keep only lightweight skeleton counts in localStorage. File/folder
     // records themselves are never persisted as a local cache.
     useEffect(() => {
         const token = getToken();
-        if (treeLoaded && token) writeSessionDirectoryCountsFromRecords(token, directoryMetadata);
+        if (treeLoaded && token) writePersistedDirectoryCountsFromRecords(token, directoryMetadata);
     }, [directoryMetadata, treeLoaded]);
 
     // Derive each folder's apparent size from unique file records in that
@@ -432,7 +432,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }), [folderRecords, files]);
 
     const currentDirectoryPath = normalizeDirectoryPath(currentFolder || HOME_PATH);
-    // Read sessionStorage synchronously so explicit refreshes can render from
+    // Read localStorage synchronously so explicit refreshes can render from
     // the last successful count snapshot without waiting for IndexedDB or SQL.
     const skeletonCounts = useMemo(() => {
         const record = directoryMetadata.find((directory) =>
@@ -442,11 +442,11 @@ export default function useDashboardData(currentFolder, navigate) {
         const directoryId = record?.id
             ?? record?.directory_id
             ?? folderRecords.find((folder) => normalizeDirectoryPath(folder.path) === currentDirectoryPath)?.id
-            ?? readSessionDirectoryId(token, currentDirectoryPath);
-        const previous = readSessionDirectoryCounts(token, directoryId, currentDirectoryPath);
-        // The session snapshot is the explicit-refresh skeleton source. Prefer
+            ?? readPersistedDirectoryId(token, currentDirectoryPath);
+        const previous = readPersistedDirectoryCounts(token, directoryId, currentDirectoryPath);
+        // The persistent snapshot is the explicit-refresh skeleton source. Prefer
         // it over potentially stale React metadata, then fall back to metadata
-        // when this directory has never had a session snapshot.
+        // when this directory has never had a persistent snapshot.
         const directoryCount = Number(previous?.directory_count ?? record?.directory_count ?? 0);
         const fileCount = Number(previous?.file_count ?? record?.file_count ?? 0);
         return {
