@@ -368,8 +368,12 @@ async def download_unprocessed_link(
                                   and "chunked" not in response.headers.get("Transfer-Encoding", "").lower()
                                   and response.headers.get("Content-Encoding", "identity").strip().lower() == "identity"
                                   else None)
+                    # A direct file URL may be chunked or omit Content-Length.
+                    # Validate the lease for known sizes; unknown streams are still
+                    # safe because guarded_write() enforces the physical free-space
+                    # check for every block as it is staged.
                     await require_staging_size(exact_size)
-                    total_size = exact_size if exact_size is not None else 0
+                    total_size = exact_size if exact_size is not None else response_size
                 else:
                     total_size = max(total_size, response_size)
                 output = temp_dir / file.name
