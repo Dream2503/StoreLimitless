@@ -326,17 +326,24 @@ async def get_full_upload_batches(user: User = Depends(get_current_user)) -> JSO
     queue_snapshot = await upload_manager.snapshot(username=user.username)
     queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
     payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=0)
+    payload["instance_id"] = INSTANCE_ID
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/upload-batches")
 async def get_upload_batches(since: int | None = Query(None, ge=0),
+                             instance_id: str | None = Query(None),
                              user: User = Depends(get_current_user)) -> JSONResponse:
-    """Return only changes since the caller's acknowledged upload tray revision."""
+    """Return deltas only when the client snapshot belongs to this backend process."""
     batches = await list_user_upload_batches(user.username)
     queue_snapshot = await upload_manager.snapshot(username=user.username)
     queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
-    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=since)
+    # Delta history is process-local. A Vercel/serverless request may land on a
+    # different instance, whose revision counter is unrelated to the browser's.
+    # Force a complete snapshot whenever the caller cannot prove instance affinity.
+    safe_since = since if instance_id == INSTANCE_ID else 0
+    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=safe_since)
+    payload["instance_id"] = INSTANCE_ID
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
