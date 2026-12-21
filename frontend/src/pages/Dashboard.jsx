@@ -19,7 +19,7 @@ import BulkActionConfirmModal from "./dashboard/components/BulkActionConfirmModa
 import useDashboardData, {clearDashboardTreeCache} from "./dashboard/hooks/useDashboardData.js";
 import useGlobalFileSearch from "./dashboard/hooks/useGlobalFileSearch.js";
 import useUploadJobs from "./dashboard/hooks/useUploadJobs.js";
-import {clearSessionDirectoryCounts, writeSessionFavoriteCounts} from "./dashboard/directoryCache.js";
+import {clearPersistedDirectoryCounts, writePersistedFavoriteCounts} from "./dashboard/directoryCache.js";
 import {API_URL, DASHBOARD_SELECTION_STORAGE_KEY, DASHBOARD_SELECTIONS_BY_VIEW_KEY,} from "./dashboard/constants.js";
 import {drawerBackdropTap, drawerProgress, sidebarSwipe} from "./dashboard/mobileGestures.js";
 import {openFileWith} from "./dashboard/openWith.js";
@@ -162,7 +162,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         };
         favoriteSkeletonCountsRef.current = next;
         setFavoriteSkeletonCounts(next);
-        writeSessionFavoriteCounts(getToken(), next);
+        writePersistedFavoriteCounts(getToken(), next);
     }, [setFavoriteSkeletonCounts]);
 
     const handleStorageClick = useCallback(() => {
@@ -401,7 +401,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     /** @type {[SelectableItem[] | null, import("react").Dispatch<import("react").SetStateAction<SelectableItem[] | null>>]} */
     const [moveDialogItems, setMoveDialogItems] = useState(null);
     const [clipboard, setClipboard] = useState(() => {
-        try { return JSON.parse(sessionStorage.getItem("storelimitless:file-clipboard") || "null"); }
+        try { return JSON.parse(localStorage.getItem("storelimitless:file-clipboard") || "null"); }
         catch { return null; }
     });
     const [pasteDialogOpen, setPasteDialogOpen] = useState(false);
@@ -456,7 +456,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const selectionSnapshotsByViewRef = useRef(null);
     if (selectionSnapshotsByViewRef.current === null) {
         try {
-            const stored = JSON.parse(sessionStorage.getItem(DASHBOARD_SELECTIONS_BY_VIEW_KEY) || "{}");
+            const stored = JSON.parse(localStorage.getItem(DASHBOARD_SELECTIONS_BY_VIEW_KEY) || "{}");
             selectionSnapshotsByViewRef.current = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
         } catch {
             selectionSnapshotsByViewRef.current = {};
@@ -481,7 +481,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         const entries = Object.entries(snapshots).sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0));
         for (const [key] of entries.slice(80)) delete snapshots[key];
         try {
-            sessionStorage.setItem(DASHBOARD_SELECTIONS_BY_VIEW_KEY, JSON.stringify(snapshots));
+            localStorage.setItem(DASHBOARD_SELECTIONS_BY_VIEW_KEY, JSON.stringify(snapshots));
         } catch (error) {
             console.warn("Could not preserve directory selection:", error);
         }
@@ -489,17 +489,17 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     if (!selectionRestoreRef.current.checked) {
         selectionRestoreRef.current.checked = true;
         try {
-            const rawSnapshot = sessionStorage.getItem(DASHBOARD_SELECTION_STORAGE_KEY);
+            const rawSnapshot = localStorage.getItem(DASHBOARD_SELECTION_STORAGE_KEY);
             if (rawSnapshot) {
                 const snapshot = JSON.parse(rawSnapshot);
                 if (snapshot?.pathname === location.pathname) {
                     selectionRestoreRef.current.snapshot = snapshot;
                 } else {
-                    sessionStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
+                    localStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
                 }
             }
         } catch {
-            sessionStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
+            localStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
         }
     }
 
@@ -513,7 +513,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         // Save the current selection before the dashboard unmounts for the viewer.
         // Backspace, Escape, and browser Back then restore the same selection.
         try {
-            sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({
+            localStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({
                 pathname: location.pathname, activeTab, searchQuery, keys: Array.from(selectedItems), anchor: selectionAnchorRef.current,
             }));
         } catch (error) {
@@ -1025,7 +1025,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         try {
             if (!await logoutAuthSession()) return;
             await clearDashboardTreeCache(token);
-            clearSessionDirectoryCounts(token);
+            clearPersistedDirectoryCounts(token);
             clearAllUploadJobs();
             navigate("/");
         } catch (error) {
@@ -1276,7 +1276,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             const value = item.object || {};
             const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0)};
             setClipboard(nextClipboard);
-            sessionStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
+            localStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
             return;
         }
 
@@ -2389,7 +2389,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         if (legacySnapshot && !legacyMatchesCurrentView) {
             selectionRestoreRef.current.snapshot = null;
-            sessionStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
+            localStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
         }
 
         const snapshot = legacyMatchesCurrentView ? legacySnapshot : selectionSnapshotsByViewRef.current?.[currentSelectionViewKey];
@@ -2409,7 +2409,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
         if (legacyMatchesCurrentView) {
             selectionRestoreRef.current.snapshot = null;
-            sessionStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
+            localStorage.removeItem(DASHBOARD_SELECTION_STORAGE_KEY);
         }
     }, [currentSelectionViewKey, dashboardPath, activeTab, searchQuery, currentFolder, loadedFolder, loadingFiles, searchLoading, selectableItems,]);
 
@@ -2573,7 +2573,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                     const value = item.object || {};
                     const nextClipboard = {fileId: String(item.id), name: item.name, size: Number(value.size || 0)};
                     setClipboard(nextClipboard);
-                    sessionStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
+                    localStorage.setItem("storelimitless:file-clipboard", JSON.stringify(nextClipboard));
                 }
                 return;
             }
@@ -3342,7 +3342,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             setShowLibrary(false);
             const path = folderPathToRoute(item.directory || "/home");
             try {
-                sessionStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
+                localStorage.setItem(DASHBOARD_SELECTION_STORAGE_KEY, JSON.stringify({pathname: path}));
             } catch { /* Navigation still works without session storage. */ }
             navigate("/view/" + encodeURIComponent(item.id), {state: {previewMetadata: {id: String(item.id), name: item.name, description: item.description ?? null}, returnTo: dashboardPath, returnIndex: window.history.state?.idx}});
         }}/>}
