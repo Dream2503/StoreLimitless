@@ -5,10 +5,11 @@ import {
     writeCachedDirectoryTree,
 } from "../../services/directoryCache/cacheManager.js";
 
-const SESSION_COUNTS_PREFIX = "storelimitless:counts:";
-const LEGACY_SESSION_COUNTS_PREFIX = "storelimitless:directory-counts:";
-
-const SESSION_FAVORITE_COUNTS_PREFIX = "storelimitless:favorite-counts:";
+// Lightweight row-count snapshots must survive browser/app restarts so the
+// dashboard can paint the right number of skeleton rows before PostgreSQL returns.
+const PERSISTED_COUNTS_PREFIX = "storelimitless:counts:";
+const LEGACY_PERSISTED_COUNTS_PREFIX = "storelimitless:directory-counts:";
+const PERSISTED_FAVORITE_COUNTS_PREFIX = "storelimitless:favorite-counts:";
 
 function accountKey(token) {
     const userId = getAccountId(token);
@@ -21,6 +22,48 @@ function normalizePath(value) {
     if (!path || path === "/" || path === "home" || path === "/home") return "/home";
     if (path.startsWith("home/")) return `/${path}`;
     return path.startsWith("/") ? path : `/home/${path}`;
+}
+
+function storage(name) {
+    try {
+        return typeof window !== "undefined" ? window[name] : null;
+    } catch {
+        return null;
+    }
+}
+
+// Prefer durable localStorage. Migrate values written by older versions to
+// sessionStorage so existing users keep their last known skeleton counts.
+function readStoredValue(key) {
+    const persistent = storage("localStorage");
+    try {
+        const current = persistent?.getItem(key);
+        if (current !== null && current !== undefined) return current;
+    } catch {
+        // Fall through to the previous session-only value.
+    }
+    const temporary = storage("sessionStorage");
+    try {
+        const legacy = temporary?.getItem(key);
+        if (legacy !== null && legacy !== undefined) {
+            try { persistent?.setItem(key, legacy); } catch { /* Storage may be unavailable or full. */ }
+            return legacy;
+        }
+    } catch {
+        // No usable browser storage; skeletons will use the safe default.
+    }
+    return null;
+}
+
+function writeStoredValue(key, value) {
+    const persistent = storage("localStorage");
+    if (!persistent) return false;
+    try {
+        persistent.setItem(key, value);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 export async function readDirectoryTreeCache(token) {
@@ -54,7 +97,7 @@ export async function deleteDirectoryTreeCache(token) {
 }
 
 function sessionCountKey(token, directoryId) {
-    return SESSION_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(String(directoryId));
+    return PERSISTED_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(String(directoryId));
 }
 
 function sessionDirectoryIndexKey(token) {
@@ -62,13 +105,13 @@ function sessionDirectoryIndexKey(token) {
 }
 
 function sessionFavoriteCountsKey(token) {
-    return SESSION_FAVORITE_COUNTS_PREFIX + encodeURIComponent(accountKey(token));
+    return PERSISTED_FAVORITE_COUNTS_PREFIX + encodeURIComponent(accountKey(token));
 }
 
 export function readSessionFavoriteCounts(token) {
-    if (!token || typeof sessionStorage === "undefined") return null;
+    if (!token) return null;
     try {
-        const raw = sessionStorage.getItem(sessionFavoriteCountsKey(token));
+        const raw = readStoredValue(sessionFavoriteCountsKey(token));
         if (!raw) return null;
         const value = JSON.parse(raw);
         const fileCount = Number(value?.file_count);
@@ -82,13 +125,13 @@ export function readSessionFavoriteCounts(token) {
 }
 
 export function writeSessionFavoriteCounts(token, counts) {
-    if (!token || typeof sessionStorage === "undefined" || !counts) return false;
+    if (!token || !counts) return false;
     const fileCount = Number(counts.favorite_file_count ?? counts.file_count);
     const folderCount = Number(counts.favorite_folder_count ?? counts.folder_count);
     if (!Number.isSafeInteger(fileCount) || fileCount < 0
         || !Number.isSafeInteger(folderCount) || folderCount < 0) return false;
     try {
-        sessionStorage.setItem(sessionFavoriteCountsKey(token), JSON.stringify({
+        writeStoredValue(sessionFavoriteCountsKey(token), JSON.stringify({
             file_count: fileCount,
             folder_count: folderCount,
         }));
@@ -99,9 +142,9 @@ export function writeSessionFavoriteCounts(token, counts) {
 }
 
 function readDirectoryIdIndex(token) {
-    if (!token || typeof sessionStorage === "undefined") return {};
+    if (!token) return {};
     try {
-        const value = JSON.parse(sessionStorage.getItem(sessionDirectoryIndexKey(token)) || "{}");
+        const value = JSON.parse(readStoredValue(sessionDirectoryIndexKey(token)) || "{}");
         return value && typeof value === "object" && !Array.isArray(value) ? value : {};
     } catch {
         return {};
@@ -115,11 +158,11 @@ export function readSessionDirectoryId(token, path) {
 }
 
 function writeSessionDirectoryId(token, path, directoryId) {
-    if (!token || typeof sessionStorage === "undefined" || !path || directoryId == null) return false;
+    if (!token || !path || directoryId == null) return false;
     try {
         const index = readDirectoryIdIndex(token);
         index[normalizePath(path)] = String(directoryId);
-        sessionStorage.setItem(sessionDirectoryIndexKey(token), JSON.stringify(index));
+        if (!writeStoredValue(sessionDirectoryIndexKey(token), JSON.stringify(index))) return false;
         return true;
     } catch {
         return false;
@@ -127,13 +170,13 @@ function writeSessionDirectoryId(token, path, directoryId) {
 }
 
 export function readSessionDirectoryCounts(token, directoryId, path = null) {
-    if (!token || directoryId == null || typeof sessionStorage === "undefined") return null;
+    if (!token || directoryId == null) return null;
     try {
-        let raw = sessionStorage.getItem(sessionCountKey(token, directoryId));
+        let raw = readStoredValue(sessionCountKey(token, directoryId));
         if (!raw && path) {
             // Migrate the earlier path-keyed snapshot without delaying skeleton
             // rendering or discarding the user's previous counts.
-            raw = sessionStorage.getItem(LEGACY_SESSION_COUNTS_PREFIX
+            raw = readStoredValue(LEGACY_PERSISTED_COUNTS_PREFIX
                 + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(normalizePath(path)));
             if (raw) {
                 const legacy = JSON.parse(raw);
@@ -153,13 +196,13 @@ export function readSessionDirectoryCounts(token, directoryId, path = null) {
 }
 
 export function writeSessionDirectoryCounts(token, directoryId, counts, path = null) {
-    if (!token || directoryId == null || typeof sessionStorage === "undefined" || !counts) return false;
+    if (!token || directoryId == null || !counts) return false;
     const directoryCount = Number(counts.directory_count);
     const fileCount = Number(counts.file_count);
     if (!Number.isSafeInteger(directoryCount) || directoryCount < 0
         || !Number.isSafeInteger(fileCount) || fileCount < 0) return false;
     try {
-        sessionStorage.setItem(sessionCountKey(token, directoryId), JSON.stringify({
+        writeStoredValue(sessionCountKey(token, directoryId), JSON.stringify({
             directory_count: directoryCount,
             file_count: fileCount,
         }));
@@ -180,19 +223,27 @@ export function writeSessionDirectoryCountsFromRecords(token, records) {
 }
 
 export function clearSessionDirectoryCounts(token) {
-    if (!token || typeof sessionStorage === "undefined") return;
+    if (!token) return;
     const accountPrefix = encodeURIComponent(accountKey(token));
-    const prefix = SESSION_COUNTS_PREFIX + accountPrefix + ":";
-    const legacyPrefix = LEGACY_SESSION_COUNTS_PREFIX + accountPrefix + ":";
+    const prefix = PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
+    const legacyPrefix = LEGACY_PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
     const indexKey = sessionDirectoryIndexKey(token);
     const favoriteCountsKey = sessionFavoriteCountsKey(token);
-    try {
-        for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
-            const key = sessionStorage.key(index);
-            if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey || key === favoriteCountsKey) sessionStorage.removeItem(key);
+    // Logout clears this account's small count-only snapshots from both stores.
+    // Other accounts' cached counts remain isolated and untouched.
+    for (const storeName of ["localStorage", "sessionStorage"]) {
+        const store = storage(storeName);
+        if (!store) continue;
+        try {
+            for (let index = store.length - 1; index >= 0; index -= 1) {
+                const key = store.key(index);
+                if (key?.startsWith(prefix) || key?.startsWith(legacyPrefix) || key === indexKey || key === favoriteCountsKey) {
+                    store.removeItem(key);
+                }
+            }
+        } catch {
+            // Storage cleanup must never block logout.
         }
-    } catch {
-        // Session storage is optional; cache cleanup must never block logout.
     }
 }
 
