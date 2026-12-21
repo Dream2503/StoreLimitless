@@ -7,7 +7,7 @@ export const REFRESH_THRESHOLD = 110;
 const DIRECTION_THRESHOLD = 12;
 const MARKER_KEY = "storelimitless:pull-refresh";
 const MARKER_TTL = 60_000;
-const BLOCKED = ".ytp-player, [data-no-pull-refresh], [role='dialog'], input, textarea, select, [contenteditable], [role='slider']";
+const BLOCKED = ".ytp-player, [data-no-pull-refresh], [role='dialog'], input, textarea:not([readonly]), select, [contenteditable], [role='slider']";
 const PHONE_QUERY = "(max-width: 767px) and (any-pointer: coarse)";
 
 // Pure gesture decision; a pull can be disarmed by moving back up.
