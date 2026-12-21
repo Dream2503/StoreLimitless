@@ -133,14 +133,14 @@ export default function ServerStatusModal({onClose}) {
                         <div className="space-y-4">
                             <Meter label="CPU" value={resources.cpu_percent} detail={host.cpu_cores ? host.cpu_cores + " logical cores · load " + (host.load_average || []).map(v => Number(v).toFixed(2)).join(" / ") : "CPU usage"}/>
                             <Meter label="Memory" value={memory.percent} detail={bytes(memory.used_bytes) + " used of " + bytes(memory.total_bytes)}/>
-                            <Meter label="Disk" value={disk.percent} detail={bytes(disk.used_bytes) + " used of " + bytes(disk.total_bytes)}/>
+                            {disk.percent == null ? <div className="grid grid-cols-[76px_minmax(0,1fr)_48px] items-center gap-3"><span className="text-xs text-[#a6b0aa]">Disk</span><div className="col-span-2 text-right text-xs text-[#829087]">Unavailable on Android</div></div> : <Meter label="Disk" value={disk.percent} detail={bytes(disk.used_bytes) + " used of " + bytes(disk.total_bytes)}/>}
                             <Meter label="Swap" value={memory.swap_percent} detail={bytes(memory.swap_used_bytes) + " used of " + bytes(memory.swap_total_bytes)}/>
                         </div>
                     </section>
                     <section>
                         <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[#9aa69e]">Application process</h3>
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                            <Metric label="Process" value={app.state === "running" ? "Running" : app.state || "—"}/>
+                            <Metric label="Process" value={app.name || (app.state === "running" ? "StoreLimitless" : app.state || "—")}/>
                             <Metric label="PID" value={app.pid}/>
                             <Metric label="CPU" value={app.cpu_percent == null ? "Sampling…" : app.cpu_percent + "%"}/>
                             <Metric label="RAM" value={bytes(app.memory_bytes)}/>
