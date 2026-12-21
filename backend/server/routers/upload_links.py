@@ -487,6 +487,11 @@ async def upload_link(
             size = await estimate_link_space(
                 link, user.username, selected_http_files, selected_playlist_videos,
             )
+            if size is None and is_direct_http_file:
+                write_log(
+                    "INFO", Database, "UPLOAD QUEUE", user.username,
+                    f"Direct HTTP source has no reliable size estimate; admitting as unknown-size stream job_id={job_id}",
+                )
             if is_managed_media_file:
                 task_root = managed_media_task_root
                 if task_root is None:
@@ -565,7 +570,7 @@ async def upload_link(
                 shared_unknown = size is None
                 await upload_manager.enqueue_file_task(
                     job_id, estimated_size=size, peak_staging_requirement=size,
-                    shared_unknown=shared_unknown,
+                    shared_unknown=shared_unknown, unknown_size=shared_unknown,
                 )
                 for attempt in range(3):
                     latest = await get_upload_job_metadata(job_id)
