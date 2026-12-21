@@ -740,7 +740,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         };
     }, [fileId, kind, navigate, publicToken, sourceKey]);
 
-    return (<div data-no-pull-refresh={kind === "text" || kind === "markdown" ? undefined : "true"} className={`absolute inset-0 z-10 flex h-screen flex-col ${kind === "video" && typeof window.AndroidTransfers?.openNativeVideo === "function" ? "bg-transparent" : "bg-[#0b0f0c]"} text-[#f3f7f4]`}
+    return (<div data-no-pull-refresh={kind === "text" || kind === "markdown" ? undefined : "true"} data-pull-refresh-surface={kind === "text" || kind === "markdown" ? "true" : undefined} className={`absolute inset-0 z-10 flex h-screen flex-col ${kind === "video" && typeof window.AndroidTransfers?.openNativeVideo === "function" ? "bg-transparent" : "bg-[#0b0f0c]"} text-[#f3f7f4]`}
                  style={{
                      fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
                      visibility: active ? "visible" : "hidden",
