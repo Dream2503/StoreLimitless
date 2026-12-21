@@ -1182,7 +1182,7 @@ function UploadJobCard({job, onSelectFiles, onPause, onResume, onCancel, onCance
         || job.isBatchItemCurrent
         || job.isBatchItem && job.status === "queued"
     );
-    const hasPicker = job.awaitingSelection === true && !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist", "google-drive-folder"].includes(String(torrents[0]?.sourceType || "torrent"));
+    const hasPicker = !job.currentJobId && !waitingPosition && torrents.length === 1 && job.status === "queued" && ["torrent", "http-directory", "youtube-playlist", "google-drive-folder"].includes(String(torrents[0]?.sourceType || "torrent"));
 
     return <article
         className="relative rounded-lg border border-[#212c25] bg-[#151d18]/50 px-3 py-2.5 transition-colors hover:border-[#2d4337] hover:bg-[#19231c]">
