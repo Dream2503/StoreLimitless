@@ -31,7 +31,7 @@ from core.ingestion.groups import request_group_cancel, cancel_group_file_tasks,
 from core.ingestion.http_directory import inspect_http_directory
 from core.ingestion.youtube_playlist import is_youtube_playlist, preview_youtube_playlist, parse_playlist_selection
 from core.transfers.progress import Progress
-from core.ingestion.queue import (INSTANCE_ID, cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
+from core.ingestion.queue import (cancel_ingestion_upload, enqueue_ingestion_upload, ingestion_upload_slot,
                                   is_active_ticket, guard_disk_space, drain_task, ReservationSizeChanged)
 from core.ingestion.space_estimate import estimate_link_space
 from core.ingestion.queue import upload_manager
@@ -326,24 +326,17 @@ async def get_full_upload_batches(user: User = Depends(get_current_user)) -> JSO
     queue_snapshot = await upload_manager.snapshot(username=user.username)
     queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
     payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=0)
-    payload["instance_id"] = INSTANCE_ID
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/upload-batches")
 async def get_upload_batches(since: int | None = Query(None, ge=0),
-                             instance_id: str | None = Query(None),
                              user: User = Depends(get_current_user)) -> JSONResponse:
-    """Return deltas only when the client snapshot belongs to this backend process."""
+    """Return only changes since the caller's acknowledged upload tray revision."""
     batches = await list_user_upload_batches(user.username)
     queue_snapshot = await upload_manager.snapshot(username=user.username)
     queue_snapshot["global_transfer"] = global_transfer_scheduler.snapshot(username=user.username)
-    # Delta history is process-local. A Vercel/serverless request may land on a
-    # different instance, whose revision counter is unrelated to the browser's.
-    # Force a complete snapshot whenever the caller cannot prove instance affinity.
-    safe_since = since if instance_id == INSTANCE_ID else 0
-    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=safe_since)
-    payload["instance_id"] = INSTANCE_ID
+    payload = await build_upload_tray_delta(user.username, batches, queue_snapshot, since_revision=since)
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
