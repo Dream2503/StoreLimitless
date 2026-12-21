@@ -81,6 +81,7 @@ function SourceEditor({value, onChange, readOnly = false, fileName, resumeKey, r
     const [composing, setComposing] = useState(false);
     const language = useMemo(() => sourceLanguage(fileName), [fileName]);
     const tokens = useMemo(() => composing ? null : tokenizeSource(text, language), [text, language, composing]);
+    const highlighted = tokens !== null;
     // Render the visible source in the same <pre> layer on every platform,
     // including plain-text files. Native Android textarea text baselines can
     // differ from ordinary div line boxes, which makes a separate line gutter
