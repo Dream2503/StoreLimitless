@@ -13,6 +13,7 @@ from core.ingestion.public_http import (
     _HTTP,
     _PublicAdapter,
     _public_addresses,
+    request,
     validate_public_url,
 )
 
@@ -78,6 +79,32 @@ class PublicHTTPTransportTests(unittest.TestCase):
             with self.assertRaises(ConnectionError):
                 session.get("https://source.example/file.zip", timeout=1)
             connect.assert_not_called()
+
+
+    def test_streamed_response_keeps_owning_session_open_until_close(self):
+        response = Response()
+        response.status_code = 200
+
+        class FakeSession:
+            def __init__(self):
+                self.closed = False
+
+            def mount(self, prefix, adapter):
+                pass
+
+            def request(self, method, url, **kwargs):
+                return response
+
+            def close(self):
+                self.closed = True
+
+        session = FakeSession()
+        with patch("core.ingestion.public_http.Session", return_value=session):
+            streamed = request("GET", "https://download.example/file.bin", stream=True)
+            self.assertIs(streamed, response)
+            self.assertFalse(session.closed)
+            streamed.close()
+            self.assertTrue(session.closed)
 
 
 if __name__ == "__main__":
