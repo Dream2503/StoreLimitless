@@ -96,22 +96,22 @@ export async function deleteDirectoryTreeCache(token) {
     }
 }
 
-function sessionCountKey(token, directoryId) {
+function directoryCountKey(token, directoryId) {
     return PERSISTED_COUNTS_PREFIX + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(String(directoryId));
 }
 
-function sessionDirectoryIndexKey(token) {
+function directoryIndexKey(token) {
     return "storelimitless:directory-index:" + encodeURIComponent(accountKey(token));
 }
 
-function sessionFavoriteCountsKey(token) {
+function favoriteCountsKey(token) {
     return PERSISTED_FAVORITE_COUNTS_PREFIX + encodeURIComponent(accountKey(token));
 }
 
-export function readSessionFavoriteCounts(token) {
+export function readPersistedFavoriteCounts(token) {
     if (!token) return null;
     try {
-        const raw = readStoredValue(sessionFavoriteCountsKey(token));
+        const raw = readStoredValue(favoriteCountsKey(token));
         if (!raw) return null;
         const value = JSON.parse(raw);
         const fileCount = Number(value?.file_count);
@@ -124,18 +124,17 @@ export function readSessionFavoriteCounts(token) {
     }
 }
 
-export function writeSessionFavoriteCounts(token, counts) {
+export function writePersistedFavoriteCounts(token, counts) {
     if (!token || !counts) return false;
     const fileCount = Number(counts.favorite_file_count ?? counts.file_count);
     const folderCount = Number(counts.favorite_folder_count ?? counts.folder_count);
     if (!Number.isSafeInteger(fileCount) || fileCount < 0
         || !Number.isSafeInteger(folderCount) || folderCount < 0) return false;
     try {
-        writeStoredValue(sessionFavoriteCountsKey(token), JSON.stringify({
+        return writeStoredValue(favoriteCountsKey(token), JSON.stringify({
             file_count: fileCount,
             folder_count: folderCount,
         }));
-        return true;
     } catch {
         return false;
     }
@@ -144,35 +143,35 @@ export function writeSessionFavoriteCounts(token, counts) {
 function readDirectoryIdIndex(token) {
     if (!token) return {};
     try {
-        const value = JSON.parse(readStoredValue(sessionDirectoryIndexKey(token)) || "{}");
+        const value = JSON.parse(readStoredValue(directoryIndexKey(token)) || "{}");
         return value && typeof value === "object" && !Array.isArray(value) ? value : {};
     } catch {
         return {};
     }
 }
 
-export function readSessionDirectoryId(token, path) {
+export function readPersistedDirectoryId(token, path) {
     if (!token || typeof path !== "string") return null;
     const directoryId = readDirectoryIdIndex(token)[normalizePath(path)];
     return directoryId == null || directoryId === "" ? null : String(directoryId);
 }
 
-function writeSessionDirectoryId(token, path, directoryId) {
+function writeDirectoryId(token, path, directoryId) {
     if (!token || !path || directoryId == null) return false;
     try {
         const index = readDirectoryIdIndex(token);
         index[normalizePath(path)] = String(directoryId);
-        if (!writeStoredValue(sessionDirectoryIndexKey(token), JSON.stringify(index))) return false;
+        if (!writeStoredValue(directoryIndexKey(token), JSON.stringify(index))) return false;
         return true;
     } catch {
         return false;
     }
 }
 
-export function readSessionDirectoryCounts(token, directoryId, path = null) {
+export function readPersistedDirectoryCounts(token, directoryId, path = null) {
     if (!token || directoryId == null) return null;
     try {
-        let raw = readStoredValue(sessionCountKey(token, directoryId));
+        let raw = readStoredValue(directoryCountKey(token, directoryId));
         if (!raw && path) {
             // Migrate the earlier path-keyed snapshot without delaying skeleton
             // rendering or discarding the user's previous counts.
@@ -180,7 +179,7 @@ export function readSessionDirectoryCounts(token, directoryId, path = null) {
                 + encodeURIComponent(accountKey(token)) + ":" + encodeURIComponent(normalizePath(path)));
             if (raw) {
                 const legacy = JSON.parse(raw);
-                writeSessionDirectoryCounts(token, directoryId, legacy, path);
+                writePersistedDirectoryCounts(token, directoryId, legacy, path);
             }
         }
         if (!raw) return null;
@@ -195,40 +194,40 @@ export function readSessionDirectoryCounts(token, directoryId, path = null) {
     }
 }
 
-export function writeSessionDirectoryCounts(token, directoryId, counts, path = null) {
+export function writePersistedDirectoryCounts(token, directoryId, counts, path = null) {
     if (!token || directoryId == null || !counts) return false;
     const directoryCount = Number(counts.directory_count);
     const fileCount = Number(counts.file_count);
     if (!Number.isSafeInteger(directoryCount) || directoryCount < 0
         || !Number.isSafeInteger(fileCount) || fileCount < 0) return false;
     try {
-        writeStoredValue(sessionCountKey(token, directoryId), JSON.stringify({
+        if (!writeStoredValue(directoryCountKey(token, directoryId), JSON.stringify({
             directory_count: directoryCount,
             file_count: fileCount,
-        }));
-        if (path) writeSessionDirectoryId(token, path, directoryId);
+        }))) return false;
+        if (path) writeDirectoryId(token, path, directoryId);
         return true;
     } catch {
         return false;
     }
 }
 
-export function writeSessionDirectoryCountsFromRecords(token, records) {
+export function writePersistedDirectoryCountsFromRecords(token, records) {
     if (!token || !Array.isArray(records)) return;
     for (const record of records) {
         const directoryId = record?.id ?? record?.directory_id;
         if (directoryId == null || typeof record?.path !== "string") continue;
-        writeSessionDirectoryCounts(token, directoryId, record, record.path);
+        writePersistedDirectoryCounts(token, directoryId, record, record.path);
     }
 }
 
-export function clearSessionDirectoryCounts(token) {
+export function clearPersistedDirectoryCounts(token) {
     if (!token) return;
     const accountPrefix = encodeURIComponent(accountKey(token));
     const prefix = PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
     const legacyPrefix = LEGACY_PERSISTED_COUNTS_PREFIX + accountPrefix + ":";
-    const indexKey = sessionDirectoryIndexKey(token);
-    const favoriteCountsKey = sessionFavoriteCountsKey(token);
+    const indexKey = directoryIndexKey(token);
+    const favoriteCountsKey = favoriteCountsKey(token);
     // Logout clears this account's small count-only snapshots from both stores.
     // Other accounts' cached counts remain isolated and untouched.
     for (const storeName of ["localStorage", "sessionStorage"]) {
@@ -248,12 +247,12 @@ export function clearSessionDirectoryCounts(token) {
 }
 
 export function saveFavoriteCounts(token, profile) {
-    return writeSessionFavoriteCounts(token, profile);
+    return writePersistedFavoriteCounts(token, profile);
 }
 
 export function saveHomeDirectoryCounts(token, profile) {
     const directoryId = profile?.home_directory_id ?? profile?.home_directory?.id;
-    return writeSessionDirectoryCounts(token, directoryId, {
+    return writePersistedDirectoryCounts(token, directoryId, {
         directory_count: profile?.home_directory_count,
         file_count: profile?.home_file_count,
     }, "/home");
