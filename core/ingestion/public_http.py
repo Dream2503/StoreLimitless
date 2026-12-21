@@ -107,6 +107,37 @@ class _PublicAdapter(HTTPAdapter):
 
 
 def request(method: str, url: str, **kwargs):
+    # A streamed Requests response still reads from its adapter/pool after
+    # session.request() returns. Closing the Session here tears down that pool
+    # before iter_content() has consumed the body, which can leave direct-link
+    # imports stuck at 0 B or fail on the first read. Keep the owning Session
+    # alive until the caller closes the response.
+    if kwargs.get("stream", False):
+        session = Session()
+        session.trust_env = False
+        session.mount("http://", _PublicAdapter())
+        session.mount("https://", _PublicAdapter())
+        try:
+            response = session.request(method, url, **kwargs)
+        except BaseException:
+            session.close()
+            raise
+
+        original_close = response.close
+        session_closed = False
+
+        def close_response() -> None:
+            nonlocal session_closed
+            try:
+                original_close()
+            finally:
+                if not session_closed:
+                    session_closed = True
+                    session.close()
+
+        response.close = close_response
+        return response
+
     with Session() as session:
         session.trust_env = False
         session.mount("http://", _PublicAdapter())
