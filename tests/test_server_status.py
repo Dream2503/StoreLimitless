@@ -25,3 +25,13 @@ def test_server_status_marks_critical_resource_pressure() -> None:
 
 def test_server_status_degrades_when_process_state_is_unavailable() -> None:
     assert _health(20.0, 30.0, 30.0, 0.0, {"state": "UNKNOWN"}) == "degraded"
+
+
+def test_server_status_unknown_disk_does_not_degrade_health() -> None:
+    process = {"state": "running"}
+    assert _health(10.0, 40.0, None, 10.0, process) == "healthy"
+
+
+def test_server_status_android_proc_state_values_are_running() -> None:
+    for state in ("S", "R", "D", "I"):
+        assert _health(10.0, 40.0, None, 10.0, {"state": state}) == "healthy"
