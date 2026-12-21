@@ -84,6 +84,7 @@ class PublicHTTPTransportTests(unittest.TestCase):
     def test_streamed_response_keeps_owning_session_open_until_close(self):
         response = Response()
         response.status_code = 200
+        response.raw = Mock()
 
         class FakeSession:
             def __init__(self):
