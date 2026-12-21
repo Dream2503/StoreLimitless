@@ -11,9 +11,10 @@ function applyUploadTrayDelta(previous, delta) {
     if (!delta || typeof delta !== "object") return null;
     if (delta.full === true) {
         if (!Array.isArray(delta.batches) || !delta.queue_snapshot || typeof delta.queue_snapshot !== "object") return null;
-        return {revision:Number(delta.revision)||0,batches:delta.batches,queueSnapshot:delta.queue_snapshot};
+        return {revision:Number(delta.revision)||0,instanceId:String(delta.instance_id || ""),batches:delta.batches,queueSnapshot:delta.queue_snapshot};
     }
-    if (!previous || Number(delta.base_revision) !== previous.revision) return null;
+    if (!previous || !previous.instanceId || String(delta.instance_id || "") !== previous.instanceId
+        || Number(delta.base_revision) !== previous.revision) return null;
     const byId = new Map(previous.batches.map((batch) => [String(batch.batch_id), batch]));
     for (const id of delta.deleted_batch_ids || []) byId.delete(String(id));
     for (const change of delta.batches || []) {
@@ -56,7 +57,7 @@ function applyUploadTrayDelta(previous, delta) {
     }
     const {tasks_upsert, deleted_task_ids, parent_jobs_upsert, deleted_parent_job_ids, ...fields} = q;
     Object.assign(queueSnapshot, fields);
-    return {revision:Number(delta.revision)||previous.revision,
+    return {revision:Number(delta.revision)||previous.revision,instanceId:previous.instanceId,
         batches:[...byId.values()].sort((x,y)=>(Number(y.created_at)||0)-(Number(x.created_at)||0)), queueSnapshot};
 }
 function shallowRecordEqual(left, right) {
@@ -278,7 +279,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             try {
                 const requestedToken = getToken();
                 const pollUrl = !forceFullSnapshot && traySnapshot
-                    ? `${API_URL}/auth/upload-batches?since=${encodeURIComponent(traySnapshot.revision)}`
+                    ? `${API_URL}/auth/upload-batches?since=${encodeURIComponent(traySnapshot.revision)}&instance_id=${encodeURIComponent(traySnapshot.instanceId)}`
                     : `${API_URL}/auth/upload-batches/full`;
                 const response = await authenticatedFetch(pollUrl);
                 if (cancelled || requestedToken !== getToken()) return;
