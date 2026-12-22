@@ -17,7 +17,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
             } else if (detail.status === "offline") {
                 setBackendNotice("Cloud mode is unavailable because the hosted backend or its tunnel is offline. Your local server is still running. Start the cloud backend and tunnel, then retry.");
             } else if (detail.status === "busy") {
-                setBackendNotice("Finish or cancel active transfers before switching backends. This keeps uploads and downloads connected to the server that started them.");
+                setBackendNotice("Another backend switch is already in progress.");
             } else if (detail.status === "error") {
                 setBackendNotice(detail.message || "The backend could not be switched.");
             }
@@ -27,16 +27,25 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
     }, []);
 
     const isAndroidApp = typeof window !== "undefined" && typeof window.AndroidTransfers?.requestBackendSwitch === "function";
-    const switchBackend = () => {
+    const switchBackend = async () => {
         const target = cloudMode ? "local" : "cloud";
         if (!isAndroidApp || switchingBackend) return;
-        setBackendNotice("");
+        setBackendNotice("Cancelling active transfers before switching…");
         setSwitchingBackend(true);
         try {
+            const cancelTransfers = window.__storeLimitlessCancelActiveTransfersForBackendSwitch;
+            if (typeof cancelTransfers !== "function") {
+                throw new Error("Transfer controls are still initializing. Try switching again in a moment.");
+            }
+            const result = await cancelTransfers();
+            setBackendNotice(result?.cancelled
+                ? `Cancelled ${result.cancelled} active transfer${result.cancelled === 1 ? "" : "s"}. Switching backend…`
+                : "Switching backend…");
             window.AndroidTransfers.requestBackendSwitch(target, window.location.pathname + window.location.search);
         } catch (error) {
+            window.__storeLimitlessBackendSwitching = false;
             setSwitchingBackend(false);
-            setBackendNotice(error?.message || "Could not request a backend switch.");
+            setBackendNotice(error?.message || "Could not cancel active transfers or request a backend switch.");
         }
     };
 
