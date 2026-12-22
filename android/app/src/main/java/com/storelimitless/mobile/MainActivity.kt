@@ -511,11 +511,6 @@ class MainActivity : Activity() {
                     dispatchBackendSwitchResult("switched", target)
                     return@execute
                 }
-                if (MobileTransferScheduler.hasActiveTransfers(this)) {
-                    dispatchBackendSwitchResult("busy")
-                    return@execute
-                }
-
                 val route = safeFrontendRoute(requestedRoute)
                 if (targetIsRemote) {
                     val hostedOrigin = BackendSelection.discoverHosted()
@@ -548,6 +543,12 @@ class MainActivity : Activity() {
                     }
                     BackendSelection.select(this, BackendSelection.LOCAL_API)
                 }
+
+                // Requests always belong to the backend that accepted them. Never
+                // migrate an in-flight transfer to the newly selected API origin.
+                MobileFileDownloader.cancelActiveDownloads()
+                if (::nativeMedia3Controller.isInitialized) nativeMedia3Controller.close()
+                MobileTransferScheduler.finish(this)
 
                 runOnUiThread {
                     if (isDestroyed || isFinishing) return@runOnUiThread
