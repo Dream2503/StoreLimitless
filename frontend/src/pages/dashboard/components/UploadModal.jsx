@@ -714,55 +714,79 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             // File selections share one batch with every selected item. Link imports keep
             // their existing per-link task behavior.
             const createdTasks = [];
-            const createBatch = async (taskName, items) => {
-                const batchResponse = await fetch(`${API_URL}/auth/upload-batches`, {
-                    method: "POST",
-                    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-                    body: JSON.stringify({
-                        name: taskName,
-                        kind: uploadMode,
-                        directory,
-                        items,
-                    }),
-                });
-                if (!batchResponse.ok) {
-                    let detail = `Could not create upload task (${batchResponse.status})`;
-                    try {
-                        const payload = await batchResponse.json();
-                        detail = payload.detail || detail;
-                    } catch {
-                        // Keep the HTTP status text if the response isn't JSON.
+            const createBatch = (taskName, items) => {
+                const pendingCreations = window.__storeLimitlessPendingUploadBatchCreations instanceof Set
+                    ? window.__storeLimitlessPendingUploadBatchCreations
+                    : (window.__storeLimitlessPendingUploadBatchCreations = new Set());
+                const creation = (async () => {
+                    if (window.__storeLimitlessBackendSwitching) return false;
+                    const batchResponse = await fetch(`${API_URL}/auth/upload-batches`, {
+                        method: "POST",
+                        headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+                        body: JSON.stringify({
+                            name: taskName,
+                            kind: uploadMode,
+                            directory,
+                            items,
+                        }),
+                    });
+                    if (!batchResponse.ok) {
+                        let detail = `Could not create upload task (${batchResponse.status})`;
+                        try {
+                            const payload = await batchResponse.json();
+                            detail = payload.detail || detail;
+                        } catch {
+                            // Keep the status message when no JSON response is available.
+                        }
+                        throw new Error(detail);
                     }
-                    throw new Error(detail);
-                }
-                const batchPayload = await batchResponse.json();
-                const createdBatchId = String(batchPayload.batch_id || "");
-                if (!createdBatchId) throw new Error("The server did not return an upload task ID.");
-                createdTasks.push({
-                    batchId: createdBatchId,
-                    transfer: {cancelToken: {cancelled: false, paused: false, pauseWaiters: []}, xhrs: new Set(), activeJobId: "", cancelledItemIndexes: new Set()},
-                });
-                // Publish the task to the tray immediately after the server accepts
-                // it. Do not wait for the child worker or the tray's next polling tick.
-                window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {
-                    detail: {
-                        jobId: createdBatchId,
-                        name: taskName,
-                        kind: uploadMode,
-                        directory,
-                        totalItems: items.length,
-                        items: items.map((item) => ({
-                            name: String(item.name || "Preparing upload"),
-                            size: Math.max(0, Number(item.size) || 0),
-                            directory: String(item.directory || directory),
-                            status: "queued",
-                            message: "Preparing upload",
-                        })),
-                    },
-                }));
+                    const batchPayload = await batchResponse.json();
+                    const createdBatchId = String(batchPayload.batch_id || "");
+                    if (!createdBatchId) throw new Error("The server did not return an upload task ID.");
+
+                    // A backend switch can begin while this POST is in flight. Cancel
+                    // its newly-created server task before it can enter the upload queue.
+                    if (window.__storeLimitlessBackendSwitching) {
+                        const cancelResponse = await fetch(`${API_URL}/auth/upload-batches/${encodeURIComponent(createdBatchId)}/cancel`, {
+                            method: "POST",
+                            headers: {Authorization: `Bearer ${token}`},
+                            cache: "no-store",
+                        });
+                        if (!cancelResponse.ok) {
+                            const cancelData = await cancelResponse.json().catch(() => ({}));
+                            throw new Error(cancelData.detail || "Could not cancel a newly registered transfer before switching backends.");
+                        }
+                        return false;
+                    }
+
+                    createdTasks.push({
+                        batchId: createdBatchId,
+                        transfer: {cancelToken: {cancelled: false, paused: false, pauseWaiters: []}, xhrs: new Set(), activeJobId: "", cancelledItemIndexes: new Set()},
+                    });
+                    // Publish the task to the tray immediately after the server accepts
+                    // it. Do not wait for the child worker or the tray's next polling tick.
+                    window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {
+                        detail: {
+                            jobId: createdBatchId,
+                            name: taskName,
+                            kind: uploadMode,
+                            directory,
+                            totalItems: items.length,
+                            items: items.map((item) => ({
+                                name: String(item.name || "Preparing upload"),
+                                size: Math.max(0, Number(item.size) || 0),
+                                directory: String(item.directory || directory),
+                                status: "queued",
+                                message: "Preparing upload",
+                            })),
+                        },
+                    }));
+                    return true;
+                })();
+                pendingCreations.add(creation);
+                return creation.finally(() => pendingCreations.delete(creation));
             };
 
-            if (uploadMode === "file") {
                 // One batch per file permits independent admission and cancellation.
                 // Register in selection order, then run each admitted transfer without
                 // waiting for a larger file ahead of it to finish.
@@ -772,10 +796,13 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 const directUploadApiUrl = await getDirectUploadApiUrl();
                 if (modal) onClose?.(); else navigate(directoryToRoute(directory));
                 for (const item of queueItems) {
+                    if (window.__storeLimitlessBackendSwitching) break;
                     const payload = batchItemPayload(item);
                     try {
-                        await createBatch(item.name, [payload]);
+                        const created = await createBatch(item.name, [payload]);
+                        if (created === false || window.__storeLimitlessBackendSwitching) break;
                     } catch (error) {
+                        if (window.__storeLimitlessBackendSwitching) break;
                         window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-created", {
                             detail: {jobId: `local-failure:${crypto.randomUUID()}`, name: item.name, kind: "file",
                                 directory: payload.directory, totalItems: 1, localFailure: true,
