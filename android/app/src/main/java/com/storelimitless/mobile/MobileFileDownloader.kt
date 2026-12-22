@@ -20,6 +20,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 
 /**
@@ -32,6 +33,44 @@ internal object MobileFileDownloader {
     private const val PROGRESS_NOTIFICATION_ID = 44026
     private const val RESULT_NOTIFICATION_ID = 44027
     private val executor = Executors.newFixedThreadPool(2)
+    private val cancellationLock = Any()
+    private var cancellationGeneration = 0L
+    private val activeConnections = LinkedHashSet<HttpURLConnection>()
+
+    private fun currentGeneration(): Long = synchronized(cancellationLock) { cancellationGeneration }
+
+    private fun isCurrent(generation: Long): Boolean =
+        synchronized(cancellationLock) { cancellationGeneration == generation }
+
+    private fun ensureCurrent(generation: Long) {
+        if (!isCurrent(generation)) throw CancellationException("Download cancelled because the backend is switching.")
+    }
+
+    private fun registerConnection(connection: HttpURLConnection, generation: Long) {
+        synchronized(cancellationLock) {
+            if (cancellationGeneration != generation) {
+                connection.disconnect()
+                throw CancellationException("Download cancelled because the backend is switching.")
+            }
+            activeConnections.add(connection)
+        }
+    }
+
+    private fun releaseConnection(connection: HttpURLConnection) {
+        synchronized(cancellationLock) { activeConnections.remove(connection) }
+    }
+
+    /** Stop native file/ZIP requests bound to the backend that is being left. */
+    fun cancelActiveDownloads() {
+        val connections = synchronized(cancellationLock) {
+            cancellationGeneration += 1
+            activeConnections.toList()
+        }
+        connections.forEach { connection -> runCatching { connection.disconnect() } }
+        if (connections.isNotEmpty()) {
+            Log.i(TAG, "Cancelled ${connections.size} native download connection(s) for backend switch.")
+        }
+    }
 
     private class DownloadDestination(
         val output: OutputStream,
@@ -46,17 +85,25 @@ internal object MobileFileDownloader {
     fun download(context: Context, fileId: Long, filename: String, accessToken: String) {
         val app = context.applicationContext
         val apiBase = BackendSelection.apiBase
+        val generation = currentGeneration()
         executor.execute {
             try {
+                ensureCurrent(generation)
                 require(fileId > 0) { "Invalid file ID." }
                 require(accessToken.isNotBlank()) { "Your login session is missing. Sign in again." }
                 val safeName = safeFilename(filename, fileId)
                 showProgress(app, "Preparing $safeName", "Connecting to StoreLimitless", 0, true)
-                val downloadToken = requestDownloadToken(apiBase, fileId, accessToken)
-                downloadStream(app, safeName, URL("$apiBase/public/download/$downloadToken"))
+                val downloadToken = requestDownloadToken(apiBase, fileId, accessToken, generation)
+                ensureCurrent(generation)
+                downloadStream(app, safeName, URL("$apiBase/public/download/$downloadToken"), generation)
             } catch (error: Exception) {
-                Log.e(TAG, "File download failed: ${error.message}", error)
-                showFailed(app, error.message ?: "Could not download the file.")
+                if (!isCurrent(generation)) {
+                    Log.i(TAG, "File download cancelled because the backend was switched.")
+                    showCancelled(app)
+                } else {
+                    Log.e(TAG, "File download failed: ${error.message}", error)
+                    showFailed(app, error.message ?: "Could not download the file.")
+                }
             }
         }
     }
@@ -74,8 +121,10 @@ internal object MobileFileDownloader {
     ) {
         val app = context.applicationContext
         val apiBase = BackendSelection.apiBase
+        val generation = currentGeneration()
         executor.execute {
             try {
+                ensureCurrent(generation)
                 require(accessToken.isNotBlank()) { "Your login session is missing. Sign in again." }
                 val archiveName = safeZipFilename(filename)
                 showProgress(app, "Preparing $archiveName", "Building your ZIP archive", 0, true)
@@ -87,21 +136,28 @@ internal object MobileFileDownloader {
                     "Select a folder or at least two files to download as a ZIP."
                 }
 
-                val zipToken = requestZipDownloadToken(apiBase, fileIds, folderIds, accessToken)
+                val zipToken = requestZipDownloadToken(apiBase, fileIds, folderIds, accessToken, generation)
+                ensureCurrent(generation)
                 val encodedName = java.net.URLEncoder.encode(archiveName, "UTF-8")
                 val zipUrl = URL("$apiBase/public/download-zip/$zipToken?filename=$encodedName")
-                downloadStream(app, archiveName, zipUrl)
+                downloadStream(app, archiveName, zipUrl, generation)
             } catch (error: Exception) {
-                Log.e(TAG, "ZIP download failed: ${error.message}", error)
-                showFailed(app, error.message ?: "Could not download the ZIP archive.")
+                if (!isCurrent(generation)) {
+                    Log.i(TAG, "ZIP download cancelled because the backend was switched.")
+                    showCancelled(app)
+                } else {
+                    Log.e(TAG, "ZIP download failed: ${error.message}", error)
+                    showFailed(app, error.message ?: "Could not download the ZIP archive.")
+                }
             }
         }
     }
 
-    private fun downloadStream(context: Context, filename: String, url: URL) {
+    private fun downloadStream(context: Context, filename: String, url: URL, generation: Long) {
         var destination: DownloadDestination? = null
         var connection: HttpURLConnection? = null
         try {
+            ensureCurrent(generation)
             val downloadConnection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 20_000
@@ -111,9 +167,10 @@ internal object MobileFileDownloader {
                 setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("Cache-Control", "no-store")
             }
+            registerConnection(downloadConnection, generation)
             connection = downloadConnection
-
             val responseCode = downloadConnection.responseCode
+            ensureCurrent(generation)
             if (responseCode !in 200..299) {
                 throw IOExceptionWithResponse(responseMessage(downloadConnection, responseCode))
             }
@@ -125,6 +182,7 @@ internal object MobileFileDownloader {
                 downloadConnection.contentType?.substringBefore(';')?.trim()
                     ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
             }
+            ensureCurrent(generation)
             val currentDestination = createDestination(context, filename, mimeType)
             destination = currentDestination
 
@@ -135,6 +193,7 @@ internal object MobileFileDownloader {
                 currentDestination.output.buffered().use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
                     while (true) {
+                        ensureCurrent(generation)
                         val count = input.read(buffer)
                         if (count < 0) break
                         if (count == 0) continue
@@ -168,16 +227,25 @@ internal object MobileFileDownloader {
                 )
             }
 
+            ensureCurrent(generation)
             currentDestination.commit()
             destination = null
             showFinished(context, filename, downloaded, currentDestination.openIntent)
             Log.i(TAG, "Saved $filename to Downloads (${downloaded} bytes)")
         } catch (error: Exception) {
             destination?.discard()
-            Log.e(TAG, "Download stream failed for $filename: ${error.message}", error)
-            showFailed(context, error.message ?: "Could not download the file.")
+            if (!isCurrent(generation)) {
+                Log.i(TAG, "Download stream cancelled because the backend was switched.")
+                showCancelled(context)
+            } else {
+                Log.e(TAG, "Download stream failed for $filename: ${error.message}", error)
+                showFailed(context, error.message ?: "Could not download the file.")
+            }
         } finally {
-            connection?.disconnect()
+            connection?.let {
+                releaseConnection(it)
+                it.disconnect()
+            }
         }
     }
 
@@ -201,9 +269,11 @@ internal object MobileFileDownloader {
         }
     }
 
-    private fun requestDownloadToken(apiBase: String, fileId: Long, accessToken: String): String {
+    private fun requestDownloadToken(apiBase: String, fileId: Long, accessToken: String, generation: Long): String {
         val connection = (URL("$apiBase/auth/file/$fileId/download-link").openConnection() as HttpURLConnection)
+        registerConnection(connection, generation)
         try {
+            ensureCurrent(generation)
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
             connection.readTimeout = 20_000
@@ -220,8 +290,10 @@ internal object MobileFileDownloader {
 
             val token = JSONObject(body).optString("public_token")
             if (token.isBlank()) throw IOExceptionWithResponse("The server did not return a download token.")
+            ensureCurrent(generation)
             return token
         } finally {
+            releaseConnection(connection)
             connection.disconnect()
         }
     }
@@ -230,10 +302,13 @@ internal object MobileFileDownloader {
         apiBase: String,
         fileIds: List<Long>,
         folderIds: List<Long>,
-        accessToken: String
+        accessToken: String,
+        generation: Long
     ): String {
         val connection = (URL("$apiBase/auth/files/zip-link").openConnection() as HttpURLConnection)
+        registerConnection(connection, generation)
         try {
+            ensureCurrent(generation)
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
             // Creating a ZIP token may validate many selected files and folders.
@@ -263,8 +338,10 @@ internal object MobileFileDownloader {
 
             val token = JSONObject(body).optString("public_token")
             if (token.isBlank()) throw IOExceptionWithResponse("The server did not return a ZIP download token.")
+            ensureCurrent(generation)
             return token
         } finally {
+            releaseConnection(connection)
             connection.disconnect()
         }
     }
@@ -420,6 +497,20 @@ internal object MobileFileDownloader {
             .setContentTitle("Download complete")
             .setContentText("$filename • Saved to Downloads (${formatBytes(bytes)})".take(140))
             .setContentIntent(openPendingIntent)
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        manager.notify(RESULT_NOTIFICATION_ID, notification)
+    }
+
+    private fun showCancelled(context: Context) {
+        createChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(PROGRESS_NOTIFICATION_ID)
+        val notification = notificationBuilder(context)
+            .setContentTitle("Download cancelled")
+            .setContentText("The active download was cancelled because the backend was switched.")
             .setAutoCancel(true)
             .setOngoing(false)
             .setCategory(Notification.CATEGORY_STATUS)
