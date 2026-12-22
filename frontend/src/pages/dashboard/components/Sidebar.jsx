@@ -11,6 +11,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
         const handleSwitchResult = event => {
             const detail = event.detail || {};
             setSwitchingBackend(false);
+            if (detail.status !== "switched") window.__storeLimitlessBackendSwitching = false;
             if (detail.status === "switched") {
                 setCloudMode(detail.mode === "cloud");
                 setBackendNotice("");
