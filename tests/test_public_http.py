@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import socket
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from requests import Response, Session
 from requests.exceptions import ConnectionError
