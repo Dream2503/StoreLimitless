@@ -787,6 +787,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 return creation.finally(() => pendingCreations.delete(creation));
             };
 
+            if (uploadMode === "file") {
                 // One batch per file permits independent admission and cancellation.
                 // Register in selection order, then run each admitted transfer without
                 // waiting for a larger file ahead of it to finish.
@@ -886,8 +887,10 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
             try {
                 {
                     for (const item of queueItems) {
+                        if (window.__storeLimitlessBackendSwitching) break;
                         const taskName = queueItems.length === 1 ? batchName : item.name;
-                        await createBatch(taskName, [item]);
+                        const created = await createBatch(taskName, [item]);
+                        if (created === false || window.__storeLimitlessBackendSwitching) break;
                     }
                 }
             } catch (error) {
@@ -900,6 +903,7 @@ export default function UploadPage({modal = false, targetDirectory = "", onClose
                 throw error;
             }
 
+            if (window.__storeLimitlessBackendSwitching) return;
             batchIds = createdTasks.map((task) => task.batchId);
             if (!batchIds.length) throw new Error("No upload tasks were created.");
             if (!window.__storeLimitlessUploadTransfers) window.__storeLimitlessUploadTransfers = new Map();
