@@ -54,7 +54,13 @@ function applyUploadTrayDelta(previous, delta) {
         for (const item of q.parent_jobs_upsert) map.set(String(item.job_id), item);
         queueSnapshot.parent_jobs = [...map.values()];
     }
-    const {tasks_upsert, deleted_task_ids, parent_jobs_upsert, deleted_parent_job_ids, ...fields} = q;
+    const {
+        tasks_upsert: _tasksUpsert,
+        deleted_task_ids: _deletedTaskIds,
+        parent_jobs_upsert: _parentJobsUpsert,
+        deleted_parent_job_ids: _deletedParentJobIds,
+        ...fields
+    } = q;
     Object.assign(queueSnapshot, fields);
     return {revision:Number(delta.revision)||previous.revision,
         batches:[...byId.values()].sort((x,y)=>(Number(y.created_at)||0)-(Number(x.created_at)||0)), queueSnapshot};
