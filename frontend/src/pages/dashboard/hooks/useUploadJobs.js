@@ -119,6 +119,72 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
     const [connectionUnavailable, setConnectionUnavailable] = useState(false);
     const [, refreshNetworkState] = useState(0);
     const [metricClock, setMetricClock] = useState(() => Date.now());
+
+    useEffect(() => {
+        const cancelActiveTransfersForBackendSwitch = async () => {
+            // Stop browser-owned queues first. This page remains on the current API
+            // origin until cancellation finishes, so requests reach their owning backend.
+            window.__storeLimitlessBackendSwitching = true;
+            const transfers = window.__storeLimitlessUploadTransfers;
+            if (transfers instanceof Map) {
+                for (const transfer of transfers.values()) {
+                    const control = transfer?.cancelToken;
+                    if (!control) continue;
+                    control.cancelled = true;
+                    control.paused = false;
+                    const waiters = Array.isArray(control.pauseWaiters) ? control.pauseWaiters.splice(0) : [];
+                    waiters.forEach((resolve) => resolve());
+                    for (const xhr of transfer.xhrs || []) {
+                        try { xhr.abort(); } catch { /* An already-finished request needs no action. */ }
+                    }
+                }
+            }
+
+            // Batch creation already in flight checks the switching flag after the
+            // server creates its record and cancels that record before returning.
+            const pendingCreations = window.__storeLimitlessPendingUploadBatchCreations;
+            while (pendingCreations instanceof Set && pendingCreations.size) {
+                await Promise.allSettled(Array.from(pendingCreations));
+            }
+
+            const token = getToken();
+            if (!token) throw new Error("Your session expired before active transfers could be cancelled.");
+            const response = await fetch(API_URL + "/auth/upload-batches/full", {
+                headers: {Authorization: "Bearer " + token},
+                cache: "no-store",
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(payload.detail || "Could not inspect active transfers (HTTP " + response.status + ").");
+            }
+
+            const activeBatches = (Array.isArray(payload.batches) ? payload.batches : [])
+                .filter((batch) => ["queued", "uploading", "paused"].includes(String(batch.status || "").toLowerCase()));
+            const results = await Promise.allSettled(activeBatches.map(async (batch) => {
+                const batchId = String(batch.batch_id || "");
+                if (!batchId) return;
+                const result = await fetch(API_URL + "/auth/upload-batches/" + encodeURIComponent(batchId) + "/cancel", {
+                    method: "POST",
+                    headers: {Authorization: "Bearer " + token},
+                    cache: "no-store",
+                });
+                const data = await result.json().catch(() => ({}));
+                if (!result.ok) {
+                    throw new Error(data.detail || "Could not cancel transfer " + batchId + " (HTTP " + result.status + ").");
+                }
+            }));
+            const failed = results.find((result) => result.status === "rejected");
+            if (failed) throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
+            return {cancelled: activeBatches.length};
+        };
+
+        window.__storeLimitlessCancelActiveTransfersForBackendSwitch = cancelActiveTransfersForBackendSwitch;
+        return () => {
+            if (window.__storeLimitlessCancelActiveTransfersForBackendSwitch === cancelActiveTransfersForBackendSwitch) {
+                delete window.__storeLimitlessCancelActiveTransfersForBackendSwitch;
+            }
+        };
+    }, []);
     useEffect(() => {
         if (!enabled || !connectionUnavailable) return undefined;
         const tick = () => setMetricClock(Date.now());
