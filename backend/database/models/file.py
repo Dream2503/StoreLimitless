@@ -147,8 +147,8 @@ class File(StoreLimitlessModel):
                 self.public_slug = str(inserted["public_slug"])
                 connection.execute(
                     """
-                    INSERT INTO public.file_links (file_id, links)
-                    VALUES (%s, %s)
+                    INSERT INTO public.file_links (file_id, links, metadata)
+                    VALUES (%s, %s, ARRAY[]::text[])
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     """,
                     (self.id, self.links),
@@ -447,8 +447,8 @@ class File(StoreLimitlessModel):
                     if include_links:
                         connection.execute(
                             """
-                            INSERT INTO public.file_links (file_id, links)
-                            VALUES (%s, %s)
+                            INSERT INTO public.file_links (file_id, links, metadata)
+                            VALUES (%s, %s, ARRAY[]::text[])
                             ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                             """,
                             (self.id, self.links),
@@ -528,8 +528,8 @@ class File(StoreLimitlessModel):
                         raise OSError("File changed before save; reopen and retry")
                     connection.execute(
                         """
-                        INSERT INTO public.file_links (file_id, links)
-                        VALUES (%s, %s)
+                        INSERT INTO public.file_links (file_id, links, metadata)
+                        VALUES (%s, %s, ARRAY[]::text[])
                         ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                         """,
                         (self.id, staged.links),
