@@ -68,6 +68,11 @@ def _schema_ready(connection) -> bool:
                   AND typname = '_text' AND attnotnull AND atthasdef
             )
             AND EXISTS (
+                SELECT 1 FROM attributes
+                WHERE relname = 'file_links' AND attname = 'metadata'
+                  AND typname = '_text' AND attnotnull AND atthasdef
+            )
+            AND EXISTS (
                 SELECT 1 FROM relations
                 WHERE relname = 'file_links' AND relrowsecurity
             )
@@ -76,6 +81,13 @@ def _schema_ready(connection) -> bool:
                 JOIN relations AS r ON r.oid = c.conrelid
                 WHERE r.relname = 'file_links' AND c.contype = 'c'
                   AND c.conname = 'file_links_links_array_check' AND c.convalidated
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_constraint AS c
+                JOIN relations AS r ON r.oid = c.conrelid
+                WHERE r.relname = 'file_links' AND c.contype = 'c'
+                  AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%array_position(metadata,%'
+                  AND c.convalidated
             )
             AND EXISTS (
                 SELECT 1 FROM pg_catalog.pg_constraint AS c
@@ -241,12 +253,43 @@ try:
             CREATE TABLE IF NOT EXISTS public.file_links (
                 file_id BIGINT PRIMARY KEY,
                 links TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
+                metadata TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
                 CONSTRAINT file_links_file_id_fkey
                     FOREIGN KEY (file_id) REFERENCES public.files(id)
                     ON UPDATE CASCADE ON DELETE CASCADE,
                 CONSTRAINT file_links_links_array_check
-                    CHECK (array_position(links, NULL::text) IS NULL)
+                    CHECK (array_position(links, NULL::text) IS NULL),
+                CONSTRAINT file_links_metadata_array_check
+                    CHECK (array_position(metadata, NULL::text) IS NULL)
             );
+
+            ALTER TABLE public.file_links
+                ADD COLUMN IF NOT EXISTS metadata TEXT[] NOT NULL DEFAULT ARRAY[]::text[];
+            UPDATE public.file_links
+                SET metadata = COALESCE(metadata, ARRAY[]::text[])
+                WHERE metadata IS NULL;
+            ALTER TABLE public.file_links
+                ALTER COLUMN metadata SET DEFAULT ARRAY[]::text[],
+                ALTER COLUMN metadata SET NOT NULL;
+
+            DO $file_links_metadata_check$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_constraint
+                    WHERE conrelid = 'public.file_links'::regclass
+                      AND contype = 'c'
+                      AND pg_catalog.pg_get_constraintdef(oid)
+                          LIKE '%array_position(metadata,%'
+                ) THEN
+                    ALTER TABLE public.file_links
+                        ADD CONSTRAINT file_links_metadata_array_check
+                        CHECK (array_position(metadata, NULL::text) IS NULL) NOT VALID;
+                    ALTER TABLE public.file_links
+                        VALIDATE CONSTRAINT file_links_metadata_array_check;
+                END IF;
+            END;
+            $file_links_metadata_check$;
 
             -- Upgrade existing JSONB [message_reference, CDN URL] pairs to
             -- ordered text[] message references. Only element zero survives.
@@ -324,7 +367,7 @@ try:
                 IF links_type IS NULL THEN
                     NULL;
                 ELSIF links_type = 'jsonb' THEN
-                    INSERT INTO public.file_links (file_id, links)
+                    INSERT INTO public.file_links (file_id, links, metadata)
                     SELECT f.id,
                            COALESCE(
                                (
@@ -333,13 +376,14 @@ try:
                                        WITH ORDINALITY AS item(value, ordinal)
                                ),
                                ARRAY[]::text[]
-                           )
+                           ),
+                           ARRAY[]::text[]
                     FROM public.files AS f
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     ALTER TABLE public.files DROP COLUMN links;
                 ELSIF links_type IN ('_text', '_varchar') THEN
-                    INSERT INTO public.file_links (file_id, links)
-                    SELECT f.id, COALESCE(f.links::text[], ARRAY[]::text[])
+                    INSERT INTO public.file_links (file_id, links, metadata)
+                    SELECT f.id, COALESCE(f.links::text[], ARRAY[]::text[]), ARRAY[]::text[]
                     FROM public.files AS f
                     ON CONFLICT (file_id) DO UPDATE SET links = EXCLUDED.links;
                     ALTER TABLE public.files DROP COLUMN links;
@@ -347,8 +391,8 @@ try:
                     RAISE EXCEPTION 'Unsupported files.links type: %', links_type;
                 END IF;
 
-                INSERT INTO public.file_links (file_id, links)
-                SELECT id, ARRAY[]::text[]
+                INSERT INTO public.file_links (file_id, links, metadata)
+                SELECT id, ARRAY[]::text[], ARRAY[]::text[]
                 FROM public.files
                 ON CONFLICT (file_id) DO NOTHING;
 
