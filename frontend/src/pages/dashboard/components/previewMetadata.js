@@ -70,7 +70,14 @@ export function previewMetadataHint({fileId, publicToken, privateFile, publicFil
         if (publicFile) return publicFile;
         return routeHint?.shareId === publicToken ? routeHint : null;
     }
+    const directoryEntry = navigationEntry && String(navigationEntry.id) === String(fileId)
+        ? navigationEntry
+        : null;
+    // The directory snapshot is the first source for description metadata.
+    // Merge it over the detail response so a video opens using the metadata
+    // already returned with the directory, without triggering another probe.
+    if (privateFile && directoryEntry) return {...privateFile, ...directoryEntry};
+    if (directoryEntry) return directoryEntry;
     if (privateFile) return privateFile;
-    if (navigationEntry && String(navigationEntry.id) === String(fileId)) return navigationEntry;
     return routeHint?.id != null && String(routeHint.id) === String(fileId) ? routeHint : null;
 }
