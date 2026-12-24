@@ -1,6 +1,7 @@
 import {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon, stripTextLineEstimate} from "../utils.js";
+import {storedDuration, formatDurationLabel} from "./previewMetadata.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
 
 /**
@@ -16,16 +17,15 @@ const FILE_SORT_OPTIONS = [
 ];
 
 function displayFileDescription(file) {
-    const description = stripTextLineEstimate(file?.description);
+    const description = file?.description;
     if (!description) return "—";
-    // Keep encoded dimensions in metadata for video aspect-ratio layout, but
-    // show only the duration in the dashboard's Description column.
+    // Keep dimensions in metadata for preview aspect-ratio layout, but show
+    // only the duration in the dashboard's Description column for videos.
     if (/\.(?:mp4|m4v|mov|mkv|webm|avi|mpeg|mpg|ts|m2ts|flv|wmv|3gp|3g2)$/i.test(String(file?.name ?? ""))) {
-        const duration = /^\d{2,5}\s*[×x]\s*\d{2,5}\s*px\s*[·•]\s*(.+)$/i.exec(description);
-        if (duration) return duration[1].trim() || "—";
-        if (/^\d{2,5}\s*[×x]\s*\d{2,5}\s*px$/i.test(description)) return "—";
+        const duration = storedDuration(description);
+        return duration ? formatDurationLabel(duration.seconds, duration.estimated) : "—";
     }
-    return description;
+    return stripTextLineEstimate(description) || "—";
 }
 
 function fileProgressLabel(file) {
