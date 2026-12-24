@@ -145,7 +145,7 @@ def normalize_description(value):
         )
         if duration:
             result.update(duration)
-        return result
+        return {"metadata": result}
 
     match = re.fullmatch(r"(\d+)\s*[×x]\s*(\d+)\s*px", value, re.IGNORECASE)
     if match:
