@@ -8,10 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import Field
+from pydantic import Field, validator
 from .base import StoreLimitlessModel
 
 from backend.database.connection import POOL
+from backend.database.postgres_types import Jsonb
 from backend.database.state_store import MemoryManager
 from core.storage import Database
 from core.utils import write_log
@@ -28,7 +29,7 @@ class File(StoreLimitlessModel):
     name: str
     type: str
     size: int
-    description: str | None = None
+    description: dict[str, Any] | None = None
     favorite: bool = False
     tags: list[str] = Field(default_factory=list)
     resume_state: dict[str, Any] = Field(default_factory=dict)
@@ -40,6 +41,14 @@ class File(StoreLimitlessModel):
     cached_part_count: int = Field(default=0, exclude=True)
     username: str
     public_slug: str = ""
+
+    @validator("description", pre=True)
+    def _normalize_description(cls, value):
+        """Accept stale cached text during rollout, but expose only JSON objects."""
+        if value is None or isinstance(value, dict):
+            return value
+        from core.file_metadata import normalize_description
+        return normalize_description(value)
 
     def __repr__(self) -> str:
         """Return a readable representation of the file metadata."""
@@ -134,7 +143,7 @@ class File(StoreLimitlessModel):
                         self.name,
                         self.type,
                         self.size,
-                        self.description,
+                        Jsonb(self.description) if self.description is not None else None,
                         self.modified_at,
                         self.deleted_at,
                     ),
@@ -336,7 +345,7 @@ class File(StoreLimitlessModel):
             self.modified_at, self.deleted_at,
         )
         if include_links:
-            params += (self.description,)
+            params += (Jsonb(self.description) if self.description is not None else None,)
         params += (self.id, self.username)
 
         with POOL.connection() as connection:
@@ -423,7 +432,7 @@ class File(StoreLimitlessModel):
                                 self.modified_at, self.deleted_at,
                             )
                             if include_links:
-                                params += (self.description,)
+                                params += (Jsonb(self.description) if self.description is not None else None,)
                             params += (self.id, self.username)
 
                     updated = connection.execute(
@@ -521,7 +530,8 @@ class File(StoreLimitlessModel):
                           AND name = %s AND modified_at = %s AND deleted_at IS NULL
                         RETURNING public_slug;
                         """,
-                        (staged.size, staged.type, modified, staged.description,
+                        (staged.size, staged.type, modified,
+                         Jsonb(staged.description) if staged.description is not None else None,
                          self.id, self.username, self.directory_id, self.name, previous_modified),
                     ).fetchone()
                     if row is None:
