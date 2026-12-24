@@ -43,7 +43,7 @@ class StructuredFileDescriptionTests(unittest.TestCase):
     def test_metadata_producers_return_objects(self):
         self.assertEqual(
             video_description(1280, 720, 90.4),
-            {"width": 1280, "height": 720, "duration_seconds": 90},
+            {"metadata": {"width": 1280, "height": 720, "duration_seconds": 90}},
         )
         self.assertEqual(duration_metadata(9.4, estimated=True), {
             "duration_seconds": 9,
