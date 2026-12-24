@@ -3,7 +3,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Link, useNavigate, useParams, useSearchParams} from "react-router-dom";
 import {API_URL, publicShareUrl} from "../api.js";
 import {ThemeToggle} from "../ThemeContext.jsx";
-import {formatDate, formatFileSize, getFileIcon} from "./dashboard/utils.js";
+import {formatDate, formatFileDescription, formatFileSize, getFileIcon} from "./dashboard/utils.js";
 
 function parentFolderPath(path) {
     const parts = String(path || "").split("/").filter(Boolean);
@@ -208,7 +208,7 @@ export default function PublicFolder() {
                 : sortState.key === "modified"
                     ? new Date(a.modified_at || 0).getTime() - new Date(b.modified_at || 0).getTime()
                     : sortState.key === "description"
-                        ? String(a.description || "").localeCompare(String(b.description || ""), undefined, {sensitivity: "base"})
+                        ? formatFileDescription(a.description).localeCompare(formatFileDescription(b.description), undefined, {sensitivity: "base"})
                         : String(a.name || "").localeCompare(String(b.name || ""), undefined, {sensitivity: "base"});
             return comparison * (sortState.direction === "desc" ? -1 : 1);
         });
@@ -961,12 +961,12 @@ export default function PublicFolder() {
                                                             <div className="min-w-0">
                                                                 <p className="block max-w-full truncate text-left text-sm text-[#fafafa] transition-colors hover:text-white" title={file.name}>{file.name}</p>
                                                                 <p className="mt-0.5 text-xs text-[#707070] sm:hidden">
-                                                                    {formatFileSize(file.size)} · {formatDate(file.modified_at)}{file.description ? " · " + file.description : ""}
+                                                                    {formatFileSize(file.size)} · {formatDate(file.modified_at)}{formatFileDescription(file.description) ? " · " + formatFileDescription(file.description) : ""}
                                                                 </p>
                                                                 {isSearching && <p className="mt-0.5 hidden truncate text-[11px] text-[#707070] sm:block" title={file.folder_path || rootFolderName}>{file.folder_path || rootFolderName}</p>}
                                                             </div>
                                                         </div>
-                                                        <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={file.description || "Metadata unavailable"}>{file.description || "—"}</div>
+                                                        <div className="hidden min-w-0 truncate text-xs text-[#a8b5ad] sm:block" title={formatFileDescription(file.description) || "Metadata unavailable"}>{formatFileDescription(file.description) || "—"}</div>
                                                         <div className="col-span-1 hidden font-mono text-xs text-[#898989] sm:col-auto sm:block">{formatFileSize(file.size)}</div>
                                                         <div className="col-span-3 min-w-0 text-xs text-[#898989] sm:col-auto">
                                                             <span className="inline-block max-w-full truncate">{formatDate(file.modified_at)}</span>
