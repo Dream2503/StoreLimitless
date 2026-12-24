@@ -181,6 +181,9 @@ class File(StoreLimitlessModel):
             from core.file_metadata import describe_remote
             self.description = await describe_remote(self)
             self.metadata_checked = True
+        from core.file_metadata import is_video_media, video_metadata_object
+        if is_video_media(self.name, self.type) and self.description is not None:
+            self.description = video_metadata_object(self.description)
         await to_thread(self._save_to_database)
 
         try:
@@ -516,6 +519,9 @@ class File(StoreLimitlessModel):
             from core.file_metadata import describe_remote
             staged.description = await describe_remote(staged)
             staged.metadata_checked = True
+        from core.file_metadata import is_video_media, video_metadata_object
+        if is_video_media(staged.name, staged.type) and staged.description is not None:
+            staged.description = video_metadata_object(staged.description)
         previous_modified = self.modified_at
         modified = datetime.now(timezone.utc)
 
