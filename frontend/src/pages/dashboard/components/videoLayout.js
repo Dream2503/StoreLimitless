@@ -1,7 +1,9 @@
 export function getVideoAspectRatio(description) {
     if (description && typeof description === "object" && !Array.isArray(description)) {
-        const width = Number(description.width);
-        const height = Number(description.height);
+        const metadata = description.metadata && typeof description.metadata === "object"
+            && !Array.isArray(description.metadata) ? description.metadata : description;
+        const width = Number(metadata.width);
+        const height = Number(metadata.height);
         return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
             ? width / height
             : null;
