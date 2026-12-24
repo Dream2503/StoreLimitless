@@ -1,24 +1,52 @@
 /** Display hints only: never use stored descriptions to authorize a seek or
  * allocate PDF pages. The loaded player/document remains authoritative. */
 export function storedDuration(description) {
-    const match = /^(~)?(\d{2,}):([0-5]\d):([0-5]\d)$/.exec(String(description ?? "").trim());
+    if (description && typeof description === "object" && !Array.isArray(description)) {
+        const seconds = Number(description.duration_seconds);
+        return Number.isSafeInteger(seconds) && seconds > 0
+            ? {seconds, estimated: Boolean(description.duration_estimated)}
+            : null;
+    }
+    const match = /^(~)?(\d{1,5}):([0-5]\d):([0-5]\d)$/.exec(String(description ?? "").trim());
     if (!match) return null;
     const seconds = Number(match[2])*3600 + Number(match[3])*60 + Number(match[4]);
     return Number.isSafeInteger(seconds) && seconds > 0 ? {seconds, estimated: Boolean(match[1])} : null;
 }
+
+export function formatDurationLabel(seconds, estimated = false) {
+    const total = Math.round(Number(seconds));
+    if (!Number.isSafeInteger(total) || total <= 0) return "";
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const remainder = total % 60;
+    const label = String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(remainder).padStart(2, "0");
+    return (estimated ? "~" : "") + label;
+}
 export function storedLineCount(description) {
+    if (description && typeof description === "object" && !Array.isArray(description)) {
+        const count = Number(description.lines);
+        return Number.isSafeInteger(count) && count > 0 ? count : 0;
+    }
     const match = /^([\d,]+)\s+lines?(?:\s*[·|,]\s*~?[\d,]+\s+chars?\/line)?$/i.exec(String(description ?? "").trim());
     if (!match) return 0;
     const count = Number(match[1].replaceAll(",", ""));
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
 export function storedAverageCharsPerLine(description) {
+    if (description && typeof description === "object" && !Array.isArray(description)) {
+        const count = Number(description.average_chars_per_line);
+        return Number.isSafeInteger(count) && count > 0 ? count : 0;
+    }
     const match = /(?:^|[·|,])\s*~?([\d,]+)\s+chars?\/line\s*$/i.exec(String(description ?? "").trim());
     if (!match) return 0;
     const count = Number(match[1].replaceAll(",", ""));
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
 export function storedPageCount(description) {
+    if (description && typeof description === "object" && !Array.isArray(description)) {
+        const count = Number(description.pages);
+        return Number.isSafeInteger(count) && count > 0 ? count : 0;
+    }
     const match = /^(\d+|\d{1,3}(?:,\d{3})+) pages?$/i.exec(String(description ?? "").trim());
     if (!match) return 0;
     const count = Number(match[1].replaceAll(",", ""));
@@ -31,7 +59,7 @@ export function previewLoadingHint(kind, description) {
     }
     if (kind === "video" || kind === "audio") {
         const duration = storedDuration(description);
-        return duration ? "0:00 / " + String(description).trim() : "";
+        return duration ? "0:00 / " + formatDurationLabel(duration.seconds, duration.estimated) : "";
     }
     return "";
 }
