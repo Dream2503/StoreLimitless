@@ -756,50 +756,60 @@ class RemoteMetadataReader(io.RawIOBase):
 
 
 async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None):
-    category = kind(file.name,file.type)
+    category = kind(file.name, file.type)
     report = diagnostic or (lambda message: None)
     if not category or not file.links_loaded:
         return None
     if category == "text" and file.size > budget:
         report("Text exceeds inspection budget")
         return None
-    reader = RemoteMetadataReader(file,asyncio.get_running_loop(),budget)
-    is_video = is_video_media(file.name, file.type)
-    if is_video:
-        try:
-            indexes = await reader.preload_video_metadata_parts()
-            report("Preloaded video metadata storage parts: " + ", ".join(str(index + 1) for index in indexes))
-        except Exception as error:
-            report("Video metadata part preload failed: " + type(error).__name__)
-            reader.stopped = True
-            return None
+
+    reader = RemoteMetadataReader(file, asyncio.get_running_loop(), budget)
 
     def run():
-        stream = io.BufferedReader(reader,buffer_size=BLOCK)
+        stream = io.BufferedReader(reader, buffer_size=BLOCK)
         try:
-            return describe(stream,file.name,file.type,file.size)
+            return describe(stream, file.name, file.type, file.size)
         finally:
             stream.detach()
+
     async with inspection_slots(_REMOTE_SLOTS, 4):
         try:
+            if is_video_media(file.name, file.type):
+                try:
+                    indexes = await reader.preload_video_metadata_parts()
+                    report(
+                        "Preloaded video metadata storage parts: "
+                        + ", ".join(str(index + 1) for index in indexes)
+                    )
+                except Exception as error:
+                    report("Video metadata part preload failed: " + type(error).__name__)
+                    return None
+
             try:
-                result = await asyncio.wait_for(asyncio.to_thread(run),timeout=120)
+                result = await asyncio.wait_for(asyncio.to_thread(run), timeout=120)
             except asyncio.TimeoutError:
                 # The parser thread may still be unwinding; do not share its reader.
                 report("Container parser timed out")
                 return None
-            except Exception as exc:
-                report("Container parser: " + type(exc).__name__)
+            except Exception as error:
+                report("Container parser: " + type(error).__name__)
                 result = None
+
             if is_video_media(file.name, file.type):
                 from core.metadata_probe import probe_remote_metadata
+
                 seconds, width, height, reason = await probe_remote_metadata(
                     reader, file.name, file.type
                 )
                 report(reason)
+                fallback_seconds = (
+                    result.get("duration_seconds") if isinstance(result, dict) else None
+                )
+                fallback_estimated = (
+                    bool(result.get("duration_estimated")) if isinstance(result, dict) else False
+                )
                 if width and height:
-                    fallback_seconds = result.get("duration_seconds") if isinstance(result, dict) else None
-                    fallback_estimated = bool(result.get("duration_estimated")) if isinstance(result, dict) else False
                     return video_description(
                         width,
                         height,
@@ -810,39 +820,48 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                     return video_description(None, None, seconds)
                 if result is not None:
                     return video_metadata_object(result)
+                if reader.last_read_error:
+                    report("Video metadata range read: " + reader.last_read_error)
                 return None
+
             if result is not None:
                 return result
             if reader.last_read_error:
                 report("Discord range read: " + reader.last_read_error)
+
             if category == "media" and reader.received < budget:
-                from core.metadata_probe import probe_remote_duration
-                from core.metadata_probe import container_format
+                from core.metadata_probe import probe_remote_duration, container_format
+
                 def identify():
                     reader.seek(0)
                     return container_format(reader.read(4096))
+
                 detected = None
                 try:
                     detected = await asyncio.to_thread(identify)
                     report("First-byte container: " + (detected or "unrecognized"))
-                    seconds, reason = await probe_remote_duration(reader,file.name,file.type)
+                    seconds, reason = await probe_remote_duration(reader, file.name, file.type)
                     report(reason)
-                except Exception as exc:
+                except Exception as error:
                     seconds = None
-                    report("Fallback read: " + type(exc).__name__)
+                    report("Fallback read: " + type(error).__name__)
+
                 if reader.last_read_error:
                     report("Last range read: " + reader.last_read_error)
                 if seconds is not None:
                     return duration_metadata(seconds)
+
                 if detected == "matroska" and reader.received < budget:
                     def tail_estimate():
                         from core.matroska_tail import estimate_tail_duration
+
                         stream = io.BufferedReader(reader, buffer_size=BLOCK)
                         try:
                             info = mkv_info(stream, file.size)
                             return estimate_tail_duration(stream, file.size, info[0]) if info else None
                         finally:
                             stream.detach()
+
                     try:
                         estimate = await asyncio.to_thread(tail_estimate)
                         if estimate is not None:
@@ -851,8 +870,8 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                                 report("Estimated duration from final complete Matroska cluster")
                                 return metadata
                         report("No complete terminal Matroska cluster found")
-                    except Exception as exc:
-                        report("Matroska tail inspection: " + type(exc).__name__)
+                    except Exception as error:
+                        report("Matroska tail inspection: " + type(error).__name__)
                 elif detected is None:
                     def inspect_prefix():
                         reader.seek(0)
@@ -862,15 +881,18 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                         if not any(data):
                             return "first inspected MiB is entirely zero-filled"
                         from core.matroska_tail import CLUSTER
-                        if data.find(b"\x1a\x45\xdf\xa3", 1) >= 0:
+
+                        if data.find(b"\\x1a\\x45\\xdf\\xa3", 1) >= 0:
                             return "EBML signature inside prefix, not at file start"
                         if CLUSTER in data:
                             return "Matroska cluster signature present but initial header is missing"
                         return "no recognized media header in inspected prefix"
+
                     try:
                         report(await asyncio.to_thread(inspect_prefix))
-                    except Exception as exc:
-                        report("Prefix inspection: " + type(exc).__name__)
+                    except Exception as error:
+                        report("Prefix inspection: " + type(error).__name__)
+
             if reader.received >= budget:
                 report("Network inspection budget exhausted")
             return None
