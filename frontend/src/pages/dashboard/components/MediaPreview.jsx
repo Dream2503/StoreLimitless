@@ -3,7 +3,7 @@ import {PreviewMessage, getPreviewUrl} from "./previewShared.jsx";
 import {queuePlaybackCheckpoint} from "./LibraryModal.jsx";
 import {getToken} from "../utils.js";
 import {PDFDocumentViewer} from "./PDFDocumentViewer.jsx";
-import {storedDuration} from "./previewMetadata.js";
+import {storedDuration, formatDurationLabel} from "./previewMetadata.js";
 
 /**
  * Format media playback time without showing invalid or infinite duration values.
@@ -653,7 +653,12 @@ export function MediaPreview({fileId, navigate, type, publicToken, fileName, des
     if (!active) return null;
     if (error) return <PreviewMessage message={error}/>;
     if (type === "pdf") return <PDFDocumentViewer streamUrl={streamUrl} description={description} resumeState={resumeState} onResumeStateChange={onResumeStateChange} resumeReady={resumeReady}/>;
-    if (!streamUrl) return <PreviewMessage message={type === "audio" && storedDuration(description) ? "Preparing audio… 0:00 / " + description : "Preparing preview…"}/>;
+    if (!streamUrl) {
+        const durationHint = storedDuration(description);
+        return <PreviewMessage message={type === "audio" && durationHint
+            ? "Preparing audio… 0:00 / " + formatDurationLabel(durationHint.seconds, durationHint.estimated)
+            : "Preparing preview…"}/>;
+    }
 
     if (type === "image") return <ImageFilePreview
         src={streamUrl}
