@@ -99,14 +99,24 @@ def duration_metadata(seconds, *, estimated=False):
 
 
 def video_description(width, height, duration=None, *, estimated=False):
-    """Build structured pixel dimensions and optional duration metadata."""
-    result = {}
+    """Return video stream details beneath the stable description.metadata key."""
+    metadata = {}
     if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
-        result.update({"width": width, "height": height})
+        metadata.update({"width": width, "height": height})
     duration_data = duration_metadata(duration, estimated=estimated)
     if duration_data:
-        result.update(duration_data)
-    return result or None
+        metadata.update(duration_data)
+    return {"metadata": metadata} if metadata else None
+
+
+def video_metadata_object(value):
+    """Normalize any duration/dimension result into the video metadata envelope."""
+    if not isinstance(value, dict) or not value:
+        return None
+    nested = value.get("metadata")
+    if isinstance(nested, dict):
+        return {"metadata": dict(nested)} if nested else None
+    return {"metadata": dict(value)}
 
 
 def normalize_description(value):
@@ -582,7 +592,7 @@ async def describe_local(path, name, mime, size):
             if video is not None:
                 return video
         if result is not None:
-            return result
+            return video_metadata_object(result) if is_video_media(name, mime) else result
         if kind(name,mime) == "media" and shutil.which("ffprobe"):
             try:
                 output = subprocess.run(
@@ -590,7 +600,8 @@ async def describe_local(path, name, mime, size):
                      "-of","default=noprint_wrappers=1:nokey=1",str(path.resolve())],
                     capture_output=True,text=True,timeout=12,check=True,
                 )
-                return duration_metadata(float(output.stdout.strip()))
+                fallback = duration_metadata(float(output.stdout.strip()))
+                return video_metadata_object(fallback) if is_video_media(name, mime) else fallback
             except Exception:
                 pass
         return None
@@ -605,6 +616,9 @@ class RemoteMetadataReader(io.RawIOBase):
         self.file, self.loop, self.budget = file, loop, budget
         self.position = self.received = 0
         self.cache = OrderedDict()
+        self.part_cache: dict[int, bytes] = {}
+        self.preloaded_only = False
+        self.part_size = 0
         self.stopped = False
         self.last_read_error = None
 
@@ -639,6 +653,35 @@ class RemoteMetadataReader(io.RawIOBase):
             start += count
         return bytes(result)
 
+    async def preload_video_metadata_parts(self) -> tuple[int, ...]:
+        """Download and retain complete first/last Discord parts for metadata probing."""
+        from core.discord_storage import Discord
+
+        self.part_size = int(Discord.MAX_SIZE)
+        if self.part_size <= 0 or self.file.size <= 0:
+            raise ValueError("Video metadata cannot be inspected for an empty file")
+        expected_parts = (self.file.size + self.part_size - 1) // self.part_size
+        if len(self.file.links) != expected_parts:
+            raise OSError(
+                f"Video size requires {expected_parts} storage parts, found {len(self.file.links)}"
+            )
+
+        indexes = (0,) if expected_parts == 1 else (0, expected_parts - 1)
+        for index in indexes:
+            start = index * self.part_size
+            end = min(start + self.part_size, self.file.size)
+            data = await self.fetch(start, end)
+            if len(data) != end - start:
+                raise OSError(
+                    f"Video metadata part {index + 1} returned {len(data)} bytes; expected {end - start}"
+                )
+            self.part_cache[index] = data
+
+        # FFprobe may seek within the first or last part, but it must not trigger
+        # a surprise Discord read of a middle part while the player is opening.
+        self.preloaded_only = True
+        return indexes
+
     def readinto(self, buffer):
         if self.stopped or self.closed:
             raise OSError("Metadata read cancelled")
@@ -647,6 +690,25 @@ class RemoteMetadataReader(io.RawIOBase):
         while copied < remaining:
             if self.stopped:
                 raise OSError("Metadata read cancelled")
+
+            if self.part_size > 0:
+                part_index, part_offset = divmod(self.position, self.part_size)
+                part_data = self.part_cache.get(part_index)
+                if part_data is not None:
+                    count = min(remaining - copied, len(part_data) - part_offset)
+                    if count <= 0:
+                        raise OSError("Cached video metadata part ended unexpectedly")
+                    buffer[copied:copied + count] = part_data[part_offset:part_offset + count]
+                    copied += count
+                    self.position += count
+                    continue
+
+            if self.preloaded_only:
+                self.last_read_error = "FFprobe requested a video part outside the preloaded first/last parts"
+                if copied:
+                    break
+                raise OSError("Video metadata probe attempted to read a non-preloaded storage part")
+
             start = self.position // BLOCK * BLOCK
             block = self.cache.get(start)
             if block is None:
@@ -702,6 +764,16 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
         report("Text exceeds inspection budget")
         return None
     reader = RemoteMetadataReader(file,asyncio.get_running_loop(),budget)
+    is_video = is_video_media(file.name, file.type)
+    if is_video:
+        try:
+            indexes = await reader.preload_video_metadata_parts()
+            report("Preloaded video metadata storage parts: " + ", ".join(str(index + 1) for index in indexes))
+        except Exception as error:
+            report("Video metadata part preload failed: " + type(error).__name__)
+            reader.stopped = True
+            return None
+
     def run():
         stream = io.BufferedReader(reader,buffer_size=BLOCK)
         try:
@@ -735,9 +807,9 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                         estimated=fallback_estimated,
                     )
                 if seconds is not None:
-                    return duration_metadata(seconds)
+                    return video_description(None, None, seconds)
                 if result is not None:
-                    return result
+                    return video_metadata_object(result)
                 return None
             if result is not None:
                 return result
