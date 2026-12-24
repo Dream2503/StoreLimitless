@@ -65,16 +65,109 @@ def is_video_media(name, mime=""):
     return extension in VIDEO_EXTENSIONS or normalized_mime.startswith("video/")
 
 
-def video_description(width, height, duration=None):
-    """Keep dimensions machine-readable while preserving the existing duration label."""
-    if not (isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0):
+def _duration_value(value):
+    """Return rounded duration seconds plus its legacy estimated marker."""
+    estimated = False
+    if isinstance(value, dict):
+        estimated = bool(value.get("duration_estimated"))
+        value = value.get("duration_seconds")
+    elif isinstance(value, str):
+        import re
+        match = re.fullmatch(r"\s*(~)?(\d+):([0-5]\d):([0-5]\d)\s*", value)
+        if match:
+            estimated = bool(match.group(1))
+            value = int(match.group(2)) * 3600 + int(match.group(3)) * 60 + int(match.group(4))
+        else:
+            return None, False
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None, False
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None, False
+    return int(seconds + 0.5), estimated
+
+
+def duration_metadata(seconds, *, estimated=False):
+    value, inherited_estimate = _duration_value(seconds)
+    if value is None:
+        return None
+    result = {"duration_seconds": value}
+    if estimated or inherited_estimate:
+        result["duration_estimated"] = True
+    return result
+
+
+def video_description(width, height, duration=None, *, estimated=False):
+    """Build structured pixel dimensions and optional duration metadata."""
+    result = {}
+    if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+        result.update({"width": width, "height": height})
+    duration_data = duration_metadata(duration, estimated=estimated)
+    if duration_data:
+        result.update(duration_data)
+    return result or None
+
+
+def normalize_description(value):
+    """Convert legacy display strings to the canonical key/value JSON object."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return dict(value)
+    if not isinstance(value, str):
+        raise TypeError("File description must be a JSON object or legacy string")
+    value = value.strip()
+    if not value:
+        return None
+
+    import re
+    match = re.fullmatch(
+        r"(\d+)\s*[×x]\s*(\d+)\s*px\s*[·•]\s*(~)?(\d+):([0-5]\d):([0-5]\d)",
+        value,
+        re.IGNORECASE,
+    )
+    if match:
+        result = {"width": int(match[1]), "height": int(match[2])}
+        duration = duration_metadata(
+            int(match[4]) * 3600 + int(match[5]) * 60 + int(match[6]),
+            estimated=bool(match[3]),
+        )
+        if duration:
+            result.update(duration)
+        return result
+
+    match = re.fullmatch(r"(\d+)\s*[×x]\s*(\d+)\s*px", value, re.IGNORECASE)
+    if match:
+        return {"width": int(match[1]), "height": int(match[2])}
+
+    duration = duration_metadata(value)
+    if duration:
         return duration
-    dimensions = f"{width} × {height} px"
-    return f"{dimensions} · {duration}" if duration else dimensions
 
+    match = re.fullmatch(r"([\d,]+)\s+lines?\s*[·|,]\s*~?([\d,]+)\s+chars?/line", value, re.IGNORECASE)
+    if match:
+        return {
+            "lines": int(match[1].replace(",", "")),
+            "average_chars_per_line": int(match[2].replace(",", "")),
+        }
 
-def count_label(number, noun):
-    return f"{number:,} {noun}" + ("" if number == 1 else "s")
+    match = re.fullmatch(r"([\d,]+)\s+lines?", value, re.IGNORECASE)
+    if match:
+        return {"lines": int(match[1].replace(",", ""))}
+
+    match = re.fullmatch(r"([\d,]+)\s+pages?(\s+\(saved\))?", value, re.IGNORECASE)
+    if match:
+        result = {"pages": int(match[1].replace(",", ""))}
+        if match[2]:
+            result["saved"] = True
+        return result
+
+    match = re.fullmatch(r"([\d,]+)\s+slides?", value, re.IGNORECASE)
+    if match:
+        return {"slides": int(match[1].replace(",", ""))}
+
+    return {"text": value}
 
 
 def duration_label(seconds):
@@ -100,21 +193,21 @@ def office_description(stream, ext):
         with olefile.OleFileIO(stream) as doc:
             if ext == "doc":
                 pages = doc.get_metadata().num_pages
-                return count_label(pages, "page") + " (saved)" if isinstance(pages, int) and pages > 0 else None
+                return {"pages": pages, "saved": True} if isinstance(pages, int) and pages > 0 else None
             props = doc.getproperties("\x05DocumentSummaryInformation")
             slides = props.get(7)
-            return count_label(slides, "slide") if isinstance(slides, int) and slides > 0 else None
+            return {"slides": slides} if isinstance(slides, int) and slides > 0 else None
     with zipfile.ZipFile(stream) as archive:
         if ext in {"pptx", "pptm", "ppsx", "ppsm"}:
             root = xml_part(archive, "ppt/presentation.xml")
             listing = root.find("{*}sldIdLst")
-            return count_label(sum(node.tag.rsplit("}", 1)[-1] == "sldId" for node in listing), "slide") if listing is not None else None
+            return {"slides": sum(node.tag.rsplit("}", 1)[-1] == "sldId" for node in listing)} if listing is not None else None
         root = xml_part(archive, "docProps/app.xml")
         pages = root.find("{*}Pages")
         if pages is not None and (pages.text or "").strip().isdigit():
             n = int(pages.text)
             if n > 0:
-                return count_label(n, "page") + " (saved)"
+                return {"pages": n, "saved": True}
     return None
 
 
@@ -133,7 +226,7 @@ def text_description(stream):
                 break
             count += text.count("\n")
             last = text[-1]
-        return count_label(count + int(bool(last) and last != "\n"), "line")
+        return {"lines": count + int(bool(last) and last != "\n")}
     finally:
         wrapper.detach()
 
@@ -213,19 +306,19 @@ def image_description(stream, ext):
                 box = re.search(r'\bviewBox\s*=\s*["\']([^"\']+)["\']', tag[0])
                 if box:
                     _, _, w, h = map(float, re.split(r"[\s,]+", box[1].strip()))
-                    return f"{w:g} × {h:g} viewBox" if w > 0 and h > 0 else None
+                    return {"width": w, "height": h, "unit": "viewBox"} if w > 0 and h > 0 else None
     elif ext in {"avif","heic","heif"}:
         # Optional primary image property parser via Pillow when installed.
         pass
     if width > 0 and height > 0:
-        return f"{width} × {height} px"
+        return {"width": width, "height": height}
     try:
         from PIL import Image
         stream.seek(0)
         with Image.open(stream) as image:
             width, height = image.size
         if width > 0 and height > 0:
-            return f"{width} × {height} px"
+            return {"width": width, "height": height}
     except Exception:
         pass
     return None
@@ -420,7 +513,7 @@ def media_description(stream, ext, size):
         stream.seek(0)
         info = mutagen.File(stream)
         seconds = getattr(getattr(info,"info",None),"length",None)
-    return duration_label(seconds) if seconds is not None and math.isfinite(seconds) and seconds > 0 else None
+    return duration_metadata(seconds) if seconds is not None and math.isfinite(seconds) and seconds > 0 else None
 
 
 def describe(stream, name, mime, size):
@@ -434,7 +527,7 @@ def describe(stream, name, mime, size):
         reader = PdfReader(stream, strict=False)
         if reader.is_encrypted and not reader.decrypt(""):
             return None
-        return count_label(len(reader.pages),"page")
+        return {"pages": len(reader.pages)}
     if category == "office":
         return office_description(stream,ext)
     if category == "image":
@@ -459,7 +552,14 @@ def probe_local_video_metadata(path, fallback_duration=None):
         data = json.loads(output.stdout)
         width, height = parse_video_dimensions(data)
         if width and height:
-            return video_description(width, height, duration_label(parse_duration(data)) or fallback_duration)
+            fallback_seconds = fallback_duration.get("duration_seconds") if isinstance(fallback_duration, dict) else None
+            fallback_estimated = bool(fallback_duration.get("duration_estimated")) if isinstance(fallback_duration, dict) else False
+            return video_description(
+                width,
+                height,
+                parse_duration(data) or fallback_seconds,
+                estimated=fallback_estimated,
+            )
     except Exception:
         pass
     return None
@@ -490,7 +590,7 @@ async def describe_local(path, name, mime, size):
                      "-of","default=noprint_wrappers=1:nokey=1",str(path.resolve())],
                     capture_output=True,text=True,timeout=12,check=True,
                 )
-                return duration_label(float(output.stdout.strip()))
+                return duration_metadata(float(output.stdout.strip()))
             except Exception:
                 pass
         return None
@@ -626,9 +726,16 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 )
                 report(reason)
                 if width and height:
-                    return video_description(width, height, duration_label(seconds) or result)
+                    fallback_seconds = result.get("duration_seconds") if isinstance(result, dict) else None
+                    fallback_estimated = bool(result.get("duration_estimated")) if isinstance(result, dict) else False
+                    return video_description(
+                        width,
+                        height,
+                        seconds or fallback_seconds,
+                        estimated=fallback_estimated,
+                    )
                 if seconds is not None:
-                    return duration_label(seconds)
+                    return duration_metadata(seconds)
                 if result is not None:
                     return result
                 return None
@@ -654,7 +761,7 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 if reader.last_read_error:
                     report("Last range read: " + reader.last_read_error)
                 if seconds is not None:
-                    return duration_label(seconds)
+                    return duration_metadata(seconds)
                 if detected == "matroska" and reader.received < budget:
                     def tail_estimate():
                         from core.matroska_tail import estimate_tail_duration
@@ -667,10 +774,10 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                     try:
                         estimate = await asyncio.to_thread(tail_estimate)
                         if estimate is not None:
-                            label = duration_label(estimate)
-                            if label:
+                            metadata = duration_metadata(estimate, estimated=True)
+                            if metadata:
                                 report("Estimated duration from final complete Matroska cluster")
-                                return "~" + label
+                                return metadata
                         report("No complete terminal Matroska cluster found")
                     except Exception as exc:
                         report("Matroska tail inspection: " + type(exc).__name__)
