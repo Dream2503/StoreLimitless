@@ -2,9 +2,11 @@
  * allocate PDF pages. The loaded player/document remains authoritative. */
 export function storedDuration(description) {
     if (description && typeof description === "object" && !Array.isArray(description)) {
-        const seconds = Number(description.duration_seconds);
+        const metadata = description.metadata && typeof description.metadata === "object"
+            && !Array.isArray(description.metadata) ? description.metadata : description;
+        const seconds = Number(metadata.duration_seconds);
         return Number.isSafeInteger(seconds) && seconds > 0
-            ? {seconds, estimated: Boolean(description.duration_estimated)}
+            ? {seconds, estimated: Boolean(metadata.duration_estimated)}
             : null;
     }
     const match = /^(~)?(\d{1,5}):([0-5]\d):([0-5]\d)$/.exec(String(description ?? "").trim());
