@@ -882,7 +882,7 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                             return "first inspected MiB is entirely zero-filled"
                         from core.matroska_tail import CLUSTER
 
-                        if data.find(b"\\x1a\\x45\\xdf\\xa3", 1) >= 0:
+                        if data.find(b"\x1a\x45\xdf\xa3", 1) >= 0:
                             return "EBML signature inside prefix, not at file start"
                         if CLUSTER in data:
                             return "Matroska cluster signature present but initial header is missing"
