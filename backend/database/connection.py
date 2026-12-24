@@ -814,55 +814,6 @@ except Exception as e:
         f"{sanitize_sensitive_urls(str(e))[:300]}",
     )
     raise
-,
-                    'i');
-                IF m IS NOT NULL THEN
-                    result := jsonb_build_object('pages', replace(m[1], ',', '')::INTEGER);
-                    IF m[2] IS NOT NULL THEN
-                        result := result || '{"saved":true}'::jsonb;
-                    END IF;
-                    RETURN result;
-                END IF;
-
-                m := regexp_match(value, '^[[:space:]]*([0-9,]+)[[:space:]]+slides?[[:space:]]*$', 'i');
-                IF m IS NOT NULL THEN
-                    RETURN jsonb_build_object('slides', replace(m[1], ',', '')::INTEGER);
-                END IF;
-
-                RETURN jsonb_build_object('text', value);
-            END;
-            $description_converter$;
-
-            ALTER TABLE public.files
-                ALTER COLUMN description TYPE JSONB
-                USING pg_temp.file_description_text_to_jsonb(description::TEXT);
-            DROP FUNCTION pg_temp.file_description_text_to_jsonb(TEXT);
-            """
-        )
-
-    check = connection.execute(
-        """
-        SELECT 1
-        FROM pg_catalog.pg_constraint
-        WHERE conrelid = 'public.files'::regclass
-          AND conname = 'ck_files_description_object'
-          AND contype = 'c' AND convalidated;
-        """
-    ).fetchone()
-    if check is None:
-        connection.execute(
-            """
-            ALTER TABLE public.files
-                DROP CONSTRAINT IF EXISTS ck_files_description_object;
-            ALTER TABLE public.files
-                ADD CONSTRAINT ck_files_description_object
-                CHECK (description IS NULL OR jsonb_typeof(description) = 'object') NOT VALID;
-            ALTER TABLE public.files
-                VALIDATE CONSTRAINT ck_files_description_object;
-            """
-        )
-
-
 
 try:
     with POOL.connection() as connection:
