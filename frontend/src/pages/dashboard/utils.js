@@ -54,11 +54,55 @@ export function getFileKind(filename, mime = "") {
     return null;
 }
 
+/** Format structured file metadata for compact listing surfaces. */
+export function formatFileDescription(description, {omitLineEstimate = false} = {}) {
+    if (description == null) return "";
+    if (typeof description === "string") {
+        const legacy = description.trim();
+        return omitLineEstimate
+            ? legacy.replace(/\s*[·|,]\s*~?[\d,]+\s+chars?\/line\s*$/i, "").trim()
+            : legacy;
+    }
+    if (typeof description !== "object" || Array.isArray(description)) return "";
+
+    const parts = [];
+    const width = Number(description.width);
+    const height = Number(description.height);
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+        parts.push(String(width) + " × " + String(height) + " " + (description.unit === "viewBox" ? "viewBox" : "px"));
+    }
+
+    const duration = Number(description.duration_seconds);
+    if (Number.isFinite(duration) && duration > 0) {
+        const total = Math.round(duration);
+        const hours = Math.floor(total / 3600);
+        const minutes = Math.floor((total % 3600) / 60);
+        const seconds = total % 60;
+        const label = String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
+        parts.push((description.duration_estimated ? "~" : "") + label);
+    }
+
+    for (const key of ["pages", "slides", "lines"]) {
+        const count = Number(description[key]);
+        if (Number.isSafeInteger(count) && count >= 0) {
+            const noun = count === 1 ? key.slice(0, -1) : key;
+            parts.push(count.toLocaleString() + " " + noun + (key === "pages" && description.saved ? " (saved)" : ""));
+        }
+    }
+
+    const averageChars = Number(description.average_chars_per_line);
+    if (!omitLineEstimate && Number.isSafeInteger(averageChars) && averageChars > 0) {
+        parts.push("~" + averageChars.toLocaleString() + " chars/line");
+    }
+    if (typeof description.text === "string" && description.text.trim()) {
+        parts.push(description.text.trim());
+    }
+    return parts.join(" · ");
+}
+
 /** Remove the estimated line-width hint from user-facing metadata labels. */
 export function stripTextLineEstimate(description) {
-    return String(description ?? "").trim()
-        .replace(/\s*[·|,]\s*~?[\d,]+\s+chars?\/line\s*$/i, "")
-        .trim();
+    return formatFileDescription(description, {omitLineEstimate: true});
 }
 
 /**
