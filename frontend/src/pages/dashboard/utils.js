@@ -65,37 +65,39 @@ export function formatFileDescription(description, {omitLineEstimate = false} = 
     }
     if (typeof description !== "object" || Array.isArray(description)) return "";
 
+    const fields = description.metadata && typeof description.metadata === "object"
+        && !Array.isArray(description.metadata) ? description.metadata : description;
     const parts = [];
-    const width = Number(description.width);
-    const height = Number(description.height);
+    const width = Number(fields.width);
+    const height = Number(fields.height);
     if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
         parts.push(String(width) + " × " + String(height) + " " + (description.unit === "viewBox" ? "viewBox" : "px"));
     }
 
-    const duration = Number(description.duration_seconds);
+    const duration = Number(fields.duration_seconds);
     if (Number.isFinite(duration) && duration > 0) {
         const total = Math.round(duration);
         const hours = Math.floor(total / 3600);
         const minutes = Math.floor((total % 3600) / 60);
         const seconds = total % 60;
         const label = String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
-        parts.push((description.duration_estimated ? "~" : "") + label);
+        parts.push((fields.duration_estimated ? "~" : "") + label);
     }
 
     for (const key of ["pages", "slides", "lines"]) {
-        const count = Number(description[key]);
+        const count = Number(fields[key]);
         if (Number.isSafeInteger(count) && count >= 0) {
             const noun = count === 1 ? key.slice(0, -1) : key;
-            parts.push(count.toLocaleString() + " " + noun + (key === "pages" && description.saved ? " (saved)" : ""));
+            parts.push(count.toLocaleString() + " " + noun + (key === "pages" && fields.saved ? " (saved)" : ""));
         }
     }
 
-    const averageChars = Number(description.average_chars_per_line);
+    const averageChars = Number(fields.average_chars_per_line);
     if (!omitLineEstimate && Number.isSafeInteger(averageChars) && averageChars > 0) {
         parts.push("~" + averageChars.toLocaleString() + " chars/line");
     }
-    if (typeof description.text === "string" && description.text.trim()) {
-        parts.push(description.text.trim());
+    if (typeof fields.text === "string" && fields.text.trim()) {
+        parts.push(fields.text.trim());
     }
     return parts.join(" · ");
 }
