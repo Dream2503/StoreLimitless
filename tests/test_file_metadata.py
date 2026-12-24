@@ -18,7 +18,7 @@ class StructuredFileDescriptionTests(unittest.TestCase):
     def test_video_dimensions_and_duration(self):
         self.assertEqual(
             normalize_description("1920 × 1080 px · 00:44:45"),
-            {"width": 1920, "height": 1080, "duration_seconds": 2685},
+            {"metadata": {"width": 1920, "height": 1080, "duration_seconds": 2685}},
         )
 
     def test_single_duration(self):
