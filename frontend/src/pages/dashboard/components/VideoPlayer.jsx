@@ -147,10 +147,25 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
-    const [duration, setDuration] = useState(0);
+    const startupMetadata = file?.description?.metadata && typeof file.description.metadata === "object"
+        ? file.description.metadata : {};
+    const [duration, setDuration] = useState(() => Number(startupMetadata.duration_seconds) > 0 ? Number(startupMetadata.duration_seconds) : 0);
     const durationHint = storedDuration(file?.description);
     const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
     const estimatedDuration = duration <= 0 && durationHint?.estimated;
+    const storedVideo = startupMetadata.video && typeof startupMetadata.video === "object"
+        ? startupMetadata.video : {};
+    const storedAspect = Number(storedVideo.width || startupMetadata.width)
+        / Number(storedVideo.height || startupMetadata.height);
+    useEffect(() => {
+        if (duration <= 0 && Number(startupMetadata.duration_seconds) > 0) {
+            setDuration(Number(startupMetadata.duration_seconds));
+        }
+        if (storedAspect > 0 && Number.isFinite(storedAspect)) {
+            aspectRef.current = validVideoAspect(storedAspect);
+            syncVideoLayout();
+        }
+    }, [duration, file?.description, storedAspect, startupMetadata.duration_seconds, syncVideoLayout]);
     const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 10));
     const volumeRef = useRef(volume);
     const volumeWheelAccumulatorRef = useRef(0);
