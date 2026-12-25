@@ -827,6 +827,7 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
     moved: list[dict[str, object]] = []
     unchanged: list[dict[str, object]] = []
     failed: list[dict[str, object]] = []
+    affected_directory_ids: set[int] = set()
     seen: set[tuple[str, int]] = set()
 
     for item_type, item_id in validated_items:
@@ -838,11 +839,17 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
         seen.add(identity)
 
         try:
-            result: dict[str, object] = await (
-                _move_file_to_directory(user, cast("int", item_id), destination, refresh_metadata=False)
-                if item_type == "file"
-                else _move_directory_to_destination(user, cast("int", item_id), destination)
-            )
+            if item_type == "file":
+                existing_file = await File.get(user.username, fid=cast("int", item_id), load_links=False)
+                if existing_file is None or existing_file.username != user.username:
+                    raise HTTPException(status_code=404, detail="File not found")
+                affected_directory_ids.add(int(existing_file.directory_id))
+                affected_directory_ids.add(int(destination.id))
+                result = await _move_file_to_directory(
+                    user, cast("int", item_id), destination, refresh_metadata=False
+                )
+            else:
+                result = await _move_directory_to_destination(user, cast("int", item_id), destination)
 
             if result.get("status") == "unchanged":
                 unchanged.append(result)
@@ -858,8 +865,13 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
                 "status_code": error.status_code,
             })
 
-    if any(item.get("type") == "file" for item in moved):
+    if affected_directory_ids:
         MemoryManager.mark_metadata_dirty(user.username)
+        try:
+            await _refresh_directory_archives(user.username, affected_directory_ids)
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Bulk move preview refresh deferred: {type(error).__name__}")
 
     write_log(
         "INFO" if not failed else "WARNING",
