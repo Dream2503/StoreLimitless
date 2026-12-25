@@ -276,7 +276,7 @@ async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
     from aiohttp import web
     executable = ffprobe_executable()
     if executable is None:
-        return None, None, None, "ffprobe not installed"
+        return None, "ffprobe not installed"
     def read_header():
         reader.seek(0)
         return reader.read(4096)
@@ -384,6 +384,22 @@ async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
         await runner.cleanup()
 
 
+
+async def probe_remote_video_inventory(reader, name, mime, timeout=90):
+    """Return the full versioned startup inventory for a video."""
+    return await _probe_remote_video_inventory(reader, name, mime, timeout)
+
+
+async def probe_remote_metadata(reader, name, mime, timeout=90):
+    """Backward-compatible dimensions/duration probe."""
+    metadata, reason = await _probe_remote_video_inventory(reader, name, mime, timeout)
+    video = metadata.get("video") if isinstance(metadata, dict) else None
+    return (
+        (metadata or {}).get("duration_seconds"),
+        (video or {}).get("width") or (metadata or {}).get("width"),
+        (video or {}).get("height") or (metadata or {}).get("height"),
+        reason,
+    )
 async def probe_remote_duration
 
 async def probe_remote_video_inventory(reader, name, mime, timeout=90):
