@@ -212,9 +212,12 @@ def _ensure_preview_metadata_schema(connection) -> None:
                   )
             )
             AND EXISTS (
-                SELECT 1 FROM pg_catalog.pg_trigger
-                WHERE tgname = 'trg_storelimitless_user_stats_files'
-                  AND NOT tgisinternal
+                SELECT 1
+                FROM pg_catalog.pg_trigger AS trg
+                JOIN pg_catalog.pg_proc AS proc ON proc.oid = trg.tgfoid
+                WHERE trg.tgname = 'trg_storelimitless_user_stats_files'
+                  AND NOT trg.tgisinternal
+                  AND proc.prosrc ILIKE '%skip_user_statistics%'
             )
             AND EXISTS (
                 SELECT 1 FROM pg_catalog.pg_trigger
