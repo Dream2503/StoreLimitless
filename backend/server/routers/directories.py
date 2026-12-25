@@ -843,11 +843,13 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
                 existing_file = await File.get(user.username, fid=cast("int", item_id), load_links=False)
                 if existing_file is None or existing_file.username != user.username:
                     raise HTTPException(status_code=404, detail="File not found")
-                affected_directory_ids.add(int(existing_file.directory_id))
-                affected_directory_ids.add(int(destination.id))
+                source_directory_id = int(existing_file.directory_id)
                 result = await _move_file_to_directory(
                     user, cast("int", item_id), destination, refresh_metadata=False
                 )
+                if result.get("status") != "unchanged":
+                    affected_directory_ids.add(source_directory_id)
+                    affected_directory_ids.add(int(destination.id))
             else:
                 result = await _move_directory_to_destination(user, cast("int", item_id), destination)
 
