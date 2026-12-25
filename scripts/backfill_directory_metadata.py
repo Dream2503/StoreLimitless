@@ -180,7 +180,6 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
 async def main() -> int:
     args = parse_args()
     from backend.database.connection import POOL
-    from backend.database.state_store import MemoryManager
     from core.discord_storage import Discord
     with POOL.connection() as connection:
         if args.directory_id is not None:
