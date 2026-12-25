@@ -363,6 +363,49 @@ class Directory(StoreLimitlessModel):
 
 
     @classmethod
+    async def set_preview_job(
+        cls, username: str, directory_id: int, file_id: int, status: str,
+        *, message: str | None = None,
+    ) -> None:
+        """Persist per-file preview work state without discarding the last usable archive."""
+        import json
+        now = datetime.now(timezone.utc)
+        with POOL.connection() as connection:
+            try:
+                row = connection.execute(
+                    """
+                    SELECT metadata FROM public.directories
+                    WHERE id = %s AND username = %s AND deleted_at IS NULL
+                    FOR UPDATE;
+                    """,
+                    (directory_id, username),
+                ).fetchone()
+                if row is None:
+                    return
+                metadata = dict(row.get("metadata") or {})
+                jobs = dict(metadata.get("preview_jobs") or {})
+                job = {"status": status, "updated_at": now.isoformat()}
+                if message:
+                    job["message"] = str(message)[:240]
+                jobs[str(file_id)] = job
+                metadata["preview_jobs"] = jobs
+                metadata["schema_version"] = max(2, int(metadata.get("schema_version") or 0))
+                if not metadata.get("archives"):
+                    metadata["status"] = "processing" if status == "processing" else "failed"
+                connection.execute(
+                    "UPDATE public.directories SET metadata = %s::jsonb WHERE id = %s AND username = %s",
+                    (json.dumps(metadata), directory_id, username),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        directory = await cls.get(username, did=directory_id)
+        if directory is not None:
+            directory.metadata = metadata
+            await MemoryManager.set(f"user:{username}:directories", directory)
+
+    @classmethod
     async def set_metadata_archives(
         cls, username: str, directory_id: int, archives: list[dict], manifest: dict,
     ) -> None:
