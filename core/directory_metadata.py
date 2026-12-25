@@ -189,7 +189,11 @@ def _text_preview(source: Path, destination: Path) -> bool:
 def _kind(name: str, mime: str) -> str:
     suffix = Path(name).suffix.casefold()
     content_type = (mime or mimetypes.guess_type(name)[0] or "").casefold()
-    if content_type.startswith("image/"):
+    image_extensions = {
+        ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".gif", ".webp",
+        ".bmp", ".dib", ".tif", ".tiff", ".avif", ".heic", ".heif", ".ico",
+    }
+    if content_type.startswith("image/") or suffix in image_extensions:
         return "image"
     if content_type == "application/pdf" or suffix == ".pdf":
         return "pdf"
@@ -439,6 +443,8 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
         except Exception:
             # A failed rebuild must leave the durable pointer stale, never publish
             # a ready archive for an incomplete source set.
+            from backend.database.connection import POOL
+
             def mark_stale():
                 with POOL.connection() as connection:
                     connection.execute(
