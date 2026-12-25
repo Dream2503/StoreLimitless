@@ -84,8 +84,8 @@ async def file_upload(
                 # Generate previews before removing the local source. Failures are
                 # isolated from the original upload and leave the archive marked stale.
                 try:
-                    from core.directory_metadata import refresh_directory_archive
-                    await refresh_directory_archive(file, file_path)
+                    from core.directory_metadata import schedule_directory_archive_refresh
+                    await schedule_directory_archive_refresh(file)
                 except Exception as metadata_error:
                     write_log(
                         "WARNING", storage, "DIRECTORY PREVIEW", file.username,
