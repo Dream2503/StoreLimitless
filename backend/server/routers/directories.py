@@ -223,7 +223,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     if directory is None or directory.id is None or directory.username != user.username:
         raise HTTPException(status_code=404, detail="Directory not found")
     metadata = await _refresh_directory_preview_pointer(directory)
-    if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
+    if int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))
@@ -263,6 +263,14 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                             "statistics": live_statistics,
                         }, separators=(",", ":")) + "\n"
                         stats_sent = True
+                    for file_id, job in (metadata.get("preview_jobs") or {}).items():
+                        if str(file_id) in current_file_ids:
+                            yield json.dumps({
+                                "type": "preview_job",
+                                "file_id": str(file_id),
+                                "status": str((job or {}).get("status") or "processing"),
+                                "message": str((job or {}).get("message") or ""),
+                            }, separators=(",", ":")) + "\n"
                     for record in manifest.get("files") or []:
                         file_id = str(record.get("file_id") or "")
                         if not file_id or file_id in emitted or file_id not in current_file_ids:
@@ -295,6 +303,14 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                     "generation": generation,
                     "statistics": live_statistics,
                 }, separators=(",", ":")) + "\n"
+                for file_id, job in (metadata.get("preview_jobs") or {}).items():
+                    if str(file_id) in current_file_ids:
+                        yield json.dumps({
+                            "type": "preview_job",
+                            "file_id": str(file_id),
+                            "status": str((job or {}).get("status") or "processing"),
+                            "message": str((job or {}).get("message") or ""),
+                        }, separators=(",", ":")) + "\n"
             yield json.dumps({"type": "complete"}) + "\n"
         except Exception as error:
             write_log(
