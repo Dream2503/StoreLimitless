@@ -233,7 +233,7 @@ async def generate_range_video_preview(
         "type": str(file_record.get("type") or ""),
         "size": max(0, int(file_record.get("size") or 0)),
         "kind": "video",
-        "video_metadata": {"preview_strategy": "matroska_http_range"},
+        "video_metadata": {"preview_strategy": "public_share_http_range" if source_url else "matroska_http_range"},
     }
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
@@ -319,7 +319,7 @@ async def generate_range_video_preview(
                 "video_preview": "range_sampling_failed",
                 "error": str(error)[:1600],
             }
-            record["video_metadata"]["range_sampling_error"] = str(error)[:240]
+            record["video_metadata"]["range_sampling_error"] = str(error)[:1600]
     _enforce_preview_asset_size(record, output_dir)
     metadata_path = root / "metadata.json"
     metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
