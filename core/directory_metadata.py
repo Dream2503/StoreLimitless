@@ -6,6 +6,7 @@ No directory is scanned recursively by this module.
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import mimetypes
 import os
@@ -17,6 +18,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 MAX_THUMBNAIL_EDGE = 360
 MAX_TEXT_BYTES = 16 * 1024
@@ -111,7 +113,7 @@ def _range_sampling_unavailable_record(file_record: dict[str, Any], reason: str)
         "kind": "video",
         "video_preview": None,
         "preview_warnings": {"video_preview": reason},
-        "video_metadata": {"preview_strategy": "matroska_http_range"},
+        "video_metadata": {"preview_strategy": "public_share_http_range" if source_url else "matroska_http_range"},
     }
 
 
@@ -217,9 +219,10 @@ class DiscordRangeVideoSource:
 
 async def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
-    *, max_bytes: int = 256 * 1024 * 1024,
+    *, source_url: str | None = None,
+    max_bytes: int = 256 * 1024 * 1024,
 ) -> dict[str, Any]:
-    """Generate 10%-90% one-second samples through a bounded, range-only source."""
+    """Generate 10%-90% samples using a public share URL or bounded Discord ranges."""
     output_dir = Path(workspace)
     file_id = str(int(file_record["id"]))
     root = output_dir / "files" / file_id
@@ -236,10 +239,28 @@ async def generate_range_video_preview(
         record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
     else:
         try:
-            async with DiscordRangeVideoSource(file, max_bytes=max_bytes) as source:
+            async with AsyncExitStack() as stack:
+                range_source = None
+                if source_url:
+                    parsed = urlsplit(source_url)
+                    if (
+                        parsed.scheme != "https"
+                        or parsed.hostname != "cdn.storelimitless.workers.dev"
+                        or not re.fullmatch(r"/s/[0-9a-f]{32}", parsed.path)
+                        or parsed.query
+                        or parsed.fragment
+                    ):
+                        raise ValueError("Video preview source must be a canonical StoreLimitless CDN share URL")
+                    input_url = source_url
+                else:
+                    range_source = await stack.enter_async_context(
+                        DiscordRangeVideoSource(file, max_bytes=max_bytes)
+                    )
+                    input_url = range_source.url
+
                 probe = await asyncio.to_thread(_run, [
                     "ffprobe", "-v", "error", "-show_format", "-show_streams",
-                    "-show_chapters", "-of", "json", "-seekable", "1", source.url,
+                    "-show_chapters", "-of", "json", "-seekable", "1", input_url,
                 ], timeout=90)
                 info = json.loads(probe.stdout.decode("utf-8", "replace"))
                 streams = info.get("streams") or []
@@ -263,7 +284,7 @@ async def generate_range_video_preview(
                         clip = clips_dir / f"{index:02d}.mp4"
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                            "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", source.url,
+                            "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
                             "-t", "1", "-map", "0:v:0", "-an", "-sn",
                             "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                             "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
@@ -290,7 +311,7 @@ async def generate_range_video_preview(
                     ], timeout=45)
                     record["video_preview"] = preview.relative_to(output_dir).as_posix()
                     record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
-                    record["video_metadata"]["range_bytes_read"] = source.budget["used"]
+                    record["video_metadata"]["range_bytes_read"] = range_source.budget["used"] if range_source else None
                 finally:
                     shutil.rmtree(clips_dir, ignore_errors=True)
         except Exception as error:
