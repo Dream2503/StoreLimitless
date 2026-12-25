@@ -568,6 +568,12 @@ async def get_directory_file_metadata(directory, file_id: int) -> dict[str, Any]
         if manifest_path.is_file():
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if (
+                    not isinstance(manifest, dict)
+                    or int(manifest.get("schema_version") or 0) < 2
+                    or not isinstance(manifest.get("files"), list)
+                ):
+                    manifest = None
             except Exception:
                 manifest = None
         if manifest is None:
