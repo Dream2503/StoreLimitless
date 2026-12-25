@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -248,8 +248,16 @@ async def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
     *, source_url: str | None = None,
     max_bytes: int = 256 * 1024 * 1024,
+    progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Generate 10%-90% samples using a public share URL or bounded Discord ranges."""
+    def report(stage: str, **details: Any) -> None:
+        if progress_callback is not None:
+            try:
+                progress_callback(stage, details)
+            except Exception:
+                pass
+
     output_dir = Path(workspace)
     file_id = str(int(file_record["id"]))
     root = output_dir / "files" / file_id
@@ -269,6 +277,7 @@ async def generate_range_video_preview(
             async with AsyncExitStack() as stack:
                 range_source = None
                 if source_url:
+                    report("ffprobe_started", source="public_stream")
                     parsed = urlsplit(source_url)
                     if (
                         parsed.scheme != "https"
@@ -282,11 +291,13 @@ async def generate_range_video_preview(
                         raise ValueError("Video preview source must be a direct StoreLimitless backend stream URL")
                     input_url = source_url
                 else:
+                    report("range_server_starting", source="discord_chunks")
                     range_source = await stack.enter_async_context(
                         DiscordRangeVideoSource(file, max_bytes=max_bytes)
                     )
                     input_url = range_source.url
 
+                report("ffprobe_started", source="discord_range" if range_source else "public_stream")
                 probe = await asyncio.to_thread(_run, [
                     "ffprobe", "-v", "error", "-show_format", "-show_streams",
                     "-show_chapters", "-of", "json", "-seekable", "1", input_url,
@@ -295,6 +306,7 @@ async def generate_range_video_preview(
                 streams = info.get("streams") or []
                 fmt = info.get("format") or {}
                 duration = float(fmt.get("duration") or 0)
+                report("ffprobe_complete", duration_seconds=duration, stream_count=len(streams))
                 record["video_metadata"] = {
                     "duration_seconds": max(0.0, duration),
                     "format": fmt.get("format_name"),
@@ -309,8 +321,13 @@ async def generate_range_video_preview(
                 clips_dir = Path(tempfile.mkdtemp(prefix="sl-range-clips-"))
                 clips = []
                 try:
-                    for index, timestamp in enumerate(_sample_times(duration)):
+                    sample_times = _sample_times(duration)
+                    for index, timestamp in enumerate(sample_times):
                         clip = clips_dir / f"{index:02d}.mp4"
+                        report(
+                            "sample_started", sample=index + 1, samples=len(sample_times),
+                            timestamp_seconds=round(timestamp, 3),
+                        )
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                             "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
@@ -321,8 +338,15 @@ async def generate_range_video_preview(
                         ], timeout=90)
                         if clip.is_file() and clip.stat().st_size:
                             clips.append(clip)
+                            report(
+                                "sample_complete", sample=index + 1, samples=len(sample_times),
+                                clip_bytes=clip.stat().st_size, completed_samples=len(clips),
+                            )
+                        else:
+                            report("sample_empty", sample=index + 1, samples=len(sample_times))
                     if not clips:
                         raise RuntimeError("FFmpeg did not produce any sample clips")
+                    report("assembling_preview", completed_samples=len(clips))
                     concat = clips_dir / "concat.txt"
                     concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
                     preview = root / "preview.mp4"
@@ -331,6 +355,7 @@ async def generate_range_video_preview(
                         "-f", "concat", "-safe", "0", "-i", str(concat),
                         "-c", "copy", "-movflags", "+faststart", str(preview),
                     ], timeout=120)
+                    report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
                     await asyncio.to_thread(_run, [
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -338,12 +363,22 @@ async def generate_range_video_preview(
                         "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
                         "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
                     ], timeout=45)
+                    report(
+                        "thumbnail_complete",
+                        thumbnail_bytes=thumbnail.stat().st_size if thumbnail.exists() else 0,
+                    )
                     record["video_preview"] = preview.relative_to(output_dir).as_posix()
                     record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
                     record["video_metadata"]["range_bytes_read"] = range_source.budget["used"] if range_source else None
+                    report(
+                        "preview_complete",
+                        preview_bytes=preview.stat().st_size,
+                        range_bytes_read=record["video_metadata"]["range_bytes_read"],
+                    )
                 finally:
                     shutil.rmtree(clips_dir, ignore_errors=True)
         except Exception as error:
+            report("preview_failed", error=str(error)[:800])
             record["preview_warnings"] = {
                 "video_preview": "range_sampling_failed",
                 "error": str(error)[:1600],
