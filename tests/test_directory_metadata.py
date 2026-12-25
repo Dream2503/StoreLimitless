@@ -65,3 +65,21 @@ def test_directory_archive_assets_are_cached_by_generation(tmp_path):
     cached = cached_asset_path(tmp_path / "cache", 9, 3, 77, "text_preview")
     assert cached is not None
     assert cached.read_text(encoding="utf-8").startswith("cached preview")
+
+
+def test_directory_archive_keeps_manifest_entry_when_source_is_missing(tmp_path):
+    missing = tmp_path / "missing.bin"
+    archives, manifest = build_directory_archives(
+        11,
+        "/home",
+        [({"id": 99, "name": "missing.bin", "type": "application/octet-stream", "size": 123}, missing)],
+        tmp_path / "package",
+    )
+
+    assert manifest["statistics"]["total_files"] == 1
+    archive_manifest = read_archive_manifest(archives[0])
+    record = archive_manifest["files"][0]
+    assert record["file_id"] == 99
+    assert record["preview_error"] == "FileNotFoundError"
+    metadata, _ = read_archive_asset(archives[0], record["metadata"])
+    assert json.loads(metadata)["file_id"] == 99
