@@ -487,6 +487,11 @@ def cache_archive_assets(
     """Extract only manifest-declared preview assets into a generation-scoped cache."""
     root = Path(cache_root) / str(int(directory_id)) / str(int(generation))
     manifest = read_archive_manifest(archive_path)
+    manifest_cache = root / f"{Path(archive_path).stem}.manifest.json"
+    manifest_cache.parent.mkdir(parents=True, exist_ok=True)
+    temporary_manifest = manifest_cache.with_name(manifest_cache.name + ".tmp")
+    temporary_manifest.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    os.replace(temporary_manifest, manifest_cache)
     for record in manifest["files"]:
         file_id = int(record.get("file_id") or 0)
         if file_id <= 0:
@@ -518,3 +523,45 @@ def cached_asset_path(
         / str(int(file_id)) / f"{asset_name}{suffix}"
     )
     return candidate if candidate.is_file() else None
+
+
+async def get_directory_file_metadata(directory, file_id: int) -> dict[str, Any] | None:
+    """Look up one file's metadata in its owning directory archive, using the local cache."""
+    import tempfile
+    from core.config import TRANSFER_PATH
+
+    if directory is None or directory.id is None:
+        return None
+    metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    if metadata.get("status") != "ready":
+        return None
+    generation = max(0, int(metadata.get("generation") or 0))
+    cache_root = TRANSFER_PATH / "directory-metadata"
+    generation_root = cache_root / str(int(directory.id)) / str(generation)
+
+    for archive in metadata.get("archives") or []:
+        archive_id = str(archive.get("archive_id") or "")
+        if not archive_id.replace("-", "").replace("_", "").isalnum():
+            continue
+        manifest_path = generation_root / f"{archive_id}.manifest.json"
+        manifest = None
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                manifest = None
+        if manifest is None:
+            with tempfile.TemporaryDirectory(prefix=f"sl-file-meta-{directory.id}-") as temporary:
+                zip_path = await download_archive_shard(archive, temporary)
+                manifest = await asyncio.to_thread(
+                    cache_archive_assets, zip_path, cache_root, int(directory.id), generation
+                )
+        if int(manifest.get("directory_id", -1)) != int(directory.id):
+            continue
+        record = next(
+            (item for item in manifest.get("files", []) if int(item.get("file_id", -1)) == int(file_id)),
+            None,
+        )
+        if record is not None:
+            return record
+    return None
