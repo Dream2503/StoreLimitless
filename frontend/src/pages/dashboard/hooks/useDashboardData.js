@@ -124,10 +124,24 @@ export default function useDashboardData(currentFolder, navigate) {
     const completedPreviewDirectoriesRef = useRef(new Set());
     const previewStreamControllerRef = useRef(null);
     const activeToken = getToken();
+    const previewCacheTokenRef = useRef(activeToken);
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
     directoryMetadataRef.current = directoryMetadata;
     folderRecordsRef.current = folderRecords;
+
+    useEffect(() => {
+        if (previewCacheTokenRef.current === activeToken) return;
+        previewCacheTokenRef.current = activeToken;
+        for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
+        previewObjectUrlsRef.current.clear();
+        previewAssetCacheRef.current.clear();
+        previewAssetRequestsRef.current.clear();
+        completedPreviewDirectoriesRef.current.clear();
+        videoPreviewRequestsRef.current.clear();
+        previewStreamControllerRef.current?.abort();
+        previewStreamControllerRef.current = null;
+    }, [activeToken]);
 
     useEffect(() => () => {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
