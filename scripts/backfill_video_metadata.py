@@ -62,7 +62,9 @@ def fetch_video_batch(
 ) -> list[dict[str, Any]]:
     """Read video candidates and their ordered Discord references."""
     conditions = [
-        "(lower(COALESCE(f.type, '')) LIKE 'video/%' OR lower(f.name) ~ %s)",
+        # Psycopg uses percent signs for placeholders; double SQL LIKE/regex
+        # pattern percent signs so they are treated as literal query characters.
+        "(lower(COALESCE(f.type, '') ) LIKE 'video/%%' OR lower(f.name) ~ %s)",
         "f.id > %s",
         "COALESCE(cardinality(fl.links), 0) > 0",
     ]
