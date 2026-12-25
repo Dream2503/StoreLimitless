@@ -116,10 +116,7 @@ async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, 
             "first_name": user.first_name,
             "last_name": user.last_name,
             "home_directory_id": home_directory.id,
-            "home_directory_count": user.home_directory_count,
-            "home_file_count": user.home_file_count,
-            "favorite_file_count": user.favorite_file_count,
-            "favorite_folder_count": user.favorite_folder_count,
+            "statistics": user.statistics,
         }
     )
 
