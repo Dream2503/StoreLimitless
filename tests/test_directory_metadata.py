@@ -157,3 +157,12 @@ def test_directory_archive_manifest_uses_current_directory_identity(tmp_path):
     manifest = read_archive_manifest(archives[0])
     assert manifest["directory_id"] == 812
     assert manifest["directory_path"] == "/home/renamed"
+
+
+def test_file_preview_invalidation_ignores_trashed_file_rows():
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "20261225030000_directory_preview_schema_cleanup.sql").read_text(encoding="utf-8")
+    file_branch = migration.split("IF TG_TABLE_NAME = 'files' THEN", 1)[1].split("END IF;", 1)[0]
+    assert "OLD.deleted_at IS NULL" in file_branch
+    assert "NEW.deleted_at IS NULL" in file_branch

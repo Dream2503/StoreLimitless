@@ -695,13 +695,6 @@ async def rename_directory(did: int, name: str = Query(..., min_length=1, max_le
         raise HTTPException(status_code=409, detail="A folder with that name already exists")
 
     await _rewrite_directory_tree_path(user, directory, new_path)
-    parent_directory = await Directory.get(user.username, path=new_path.parent)
-    if parent_directory is not None and parent_directory.id is not None:
-        try:
-            await _refresh_directory_archives(user.username, {int(parent_directory.id)})
-        except Exception as error:
-            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                      f"Parent preview refresh deferred after directory rename: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Renamed directory id={did} old_path={old_path} new_path={new_path}")
     return JSONResponse({
         "message": "Directory renamed successfully",
@@ -809,13 +802,6 @@ async def _move_directory_to_destination(user: User, did: int, destination: Dire
         raise HTTPException(status_code=409, detail=f'A folder named "{new_path.name}" already exists in the destination')
 
     await _rewrite_directory_tree_path(user, source, new_path)
-    parent_directory = await Directory.get(user.username, path=new_path.parent)
-    if parent_directory is not None and parent_directory.id is not None:
-        try:
-            await _refresh_directory_archives(user.username, {int(parent_directory.id)})
-        except Exception as error:
-            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                      f"Parent preview refresh deferred after directory move: {type(error).__name__}")
     return {
         "status": "moved", "type": "folder", "id": did, "name": new_path.name,
         "message": "Directory moved successfully", "path": str(new_path),
@@ -989,13 +975,7 @@ async def permanently_delete(fid: int, user: User = Depends(get_current_user)) -
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
-    parent_directory_id = int(file.directory_id)
     await file.delete()
-    try:
-        await _refresh_directory_archives(user.username, {parent_directory_id})
-    except Exception as error:
-        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                  f"Permanent-delete preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Permanently deleted file id={fid} name={file.name!r} bytes={file.size}")
     return JSONResponse({"message": "Permanently deleted"})
 

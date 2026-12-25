@@ -198,7 +198,9 @@ DECLARE
     parent_path TEXT;
 BEGIN
     IF TG_TABLE_NAME = 'files' THEN
-        IF TG_OP <> 'INSERT' AND OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
+        IF TG_OP <> 'INSERT'
+           AND OLD.deleted_at IS NULL
+           AND OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
             UPDATE public.directories
             SET metadata = jsonb_set(
                 COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
@@ -206,7 +208,9 @@ BEGIN
             )
             WHERE id = OLD.directory_id;
         END IF;
-        IF TG_OP <> 'DELETE' AND NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
+        IF TG_OP <> 'DELETE'
+           AND NEW.deleted_at IS NULL
+           AND NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
             UPDATE public.directories
             SET metadata = jsonb_set(
                 COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
