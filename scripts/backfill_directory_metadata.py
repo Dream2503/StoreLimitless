@@ -248,34 +248,37 @@ async def main() -> int:
         for row in rows:
             rows_by_username.setdefault(str(row["username"]), []).append(row)
 
-        # Keep only one directory's account snapshot resident. Accounts can have
-        # large file sets; reload and clear the process cache for each directory.
+        # One account snapshot is loaded once, reused for all of its folders,
+        # then released before the next account. MemoryManager currently hydrates
+        # the whole account when a User is cached, so doing this per directory
+        # would repeatedly scan every row without reducing the peak snapshot size.
         for username, user_rows in rows_by_username.items():
-            for row in user_rows:
-                try:
-                    await _load_account(username)
-                    result = await _process_directory(row, args)
-                    if result == "uploaded":
-                        completed += 1
-                    elif result == "skipped":
-                        skipped += 1
+            await _load_account(username)
+            try:
+                for row in user_rows:
+                    try:
+                        result = await _process_directory(row, args)
+                        if result == "uploaded":
+                            completed += 1
+                        elif result == "skipped":
+                            skipped += 1
+                            print(json.dumps({
+                                "directory_id": int(row["id"]),
+                                "status": "skipped",
+                                "reason": "metadata already ready (use --force to rebuild)",
+                            }), flush=True)
+                        else:
+                            dry_runs += 1
+                    except Exception as error:
+                        failures += 1
                         print(json.dumps({
                             "directory_id": int(row["id"]),
-                            "status": "skipped",
-                            "reason": "metadata already ready (use --force to rebuild)",
+                            "status": "failed",
+                            "error": type(error).__name__,
+                            "message": str(error)[:300],
                         }), flush=True)
-                    else:
-                        dry_runs += 1
-                except Exception as error:
-                    failures += 1
-                    print(json.dumps({
-                        "directory_id": int(row["id"]),
-                        "status": "failed",
-                        "error": type(error).__name__,
-                        "message": str(error)[:300],
-                    }), flush=True)
-                finally:
-                    await _clear_account(username)
+            finally:
+                await _clear_account(username)
 
         print(json.dumps({
             "summary": True,
