@@ -12,51 +12,54 @@ from core.directory_metadata import (
 )
 
 
-@pytest.mark.asyncio
-async def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
+def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
     import asyncio
-    from types import SimpleNamespace
+    async def scenario():
+        from types import SimpleNamespace
 
-    import core.directory_metadata as directory_metadata
-    from backend.database.models import Directory
-    from backend.server.services import upload_state
+        import core.directory_metadata as directory_metadata
+        from backend.database.models import Directory
+        from backend.server.services import upload_state
 
-    states = []
-    refreshed = []
-    tracked = []
+        states = []
+        refreshed = []
+        tracked = []
 
-    async def set_preview_job(cls, username, directory_id, file_id, status, *, message=None):
-        states.append((username, directory_id, file_id, status, message))
+        async def set_preview_job(cls, username, directory_id, file_id, status, *, message=None):
+            states.append((username, directory_id, file_id, status, message))
 
-    async def refresh_directory_archive(file_record, source_path=None):
-        refreshed.append(file_record.id)
+        async def refresh_directory_archive(file_record, source_path=None):
+            refreshed.append(file_record.id)
 
-    monkeypatch.setattr(Directory, "set_preview_job", classmethod(set_preview_job))
-    monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
-    monkeypatch.setattr(upload_state, "track_upload_task", tracked.append)
+        monkeypatch.setattr(Directory, "set_preview_job", classmethod(set_preview_job))
+        monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
+        monkeypatch.setattr(upload_state, "track_upload_task", tracked.append)
 
-    key = ("preview-test-user", 987654)
-    directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
-    directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, None)
-    first = SimpleNamespace(id=1001, directory_id=987654, username="preview-test-user")
-    second = SimpleNamespace(id=1002, directory_id=987654, username="preview-test-user")
-
-    try:
-        await directory_metadata.schedule_directory_archive_refresh(first)
-        await directory_metadata.schedule_directory_archive_refresh(second)
-
-        # Upload finalization only queues the work; it does not wait for FFmpeg/archive work.
-        assert refreshed == []
-        assert len(tracked) == 1
-        await asyncio.gather(*tracked)
-
-        # Both files are represented by one directory archive refresh.
-        assert refreshed == [1002]
-        assert ( "preview-test-user", 987654, 1001, "processing", None) in states
-        assert ( "preview-test-user", 987654, 1002, "processing", None) in states
-    finally:
+        key = ("preview-test-user", 987654)
         directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
         directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, None)
+        first = SimpleNamespace(id=1001, directory_id=987654, username="preview-test-user")
+        second = SimpleNamespace(id=1002, directory_id=987654, username="preview-test-user")
+
+        try:
+            await directory_metadata.schedule_directory_archive_refresh(first)
+            await directory_metadata.schedule_directory_archive_refresh(second)
+
+            # Upload finalization only queues the work; it does not wait for FFmpeg/archive work.
+            assert refreshed == []
+            assert len(tracked) == 1
+            await asyncio.gather(*tracked)
+
+            # Both files are represented by one directory archive refresh.
+            assert refreshed == [1002]
+            assert ( "preview-test-user", 987654, 1001, "processing", None) in states
+            assert ( "preview-test-user", 987654, 1002, "processing", None) in states
+        finally:
+            directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
+            directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, None)
+
+
+    asyncio.run(scenario())
 
 
 def test_directory_archive_contains_only_supplied_direct_file_records(tmp_path):
