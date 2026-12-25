@@ -184,11 +184,19 @@ export default function DashboardWorkspace(props) {
         (_, index) => index,
     );
     const favoriteFolderSkeletons = Array.from(
-        {length: Math.min(24, Math.max(0, Number(favoriteSkeletonCounts.folder_count) || 0))},
+        {length: Math.min(24, Math.max(0,
+            (loadingFiles || !favoriteSkeletonCounts.known)
+                ? Number(favoriteSkeletonCounts.folder_count) || 0
+                : Math.max(0, Number(favoriteSkeletonCounts.folder_count) - favoriteFolders.length)
+        ))},
         (_, index) => index,
     );
     const favoriteFileSkeletons = Array.from(
-        {length: Math.min(30, Math.max(0, Number(favoriteSkeletonCounts.file_count) || 0))},
+        {length: Math.min(30, Math.max(0,
+            (loadingFiles || !favoriteSkeletonCounts.known)
+                ? Number(favoriteSkeletonCounts.file_count) || 0
+                : Math.max(0, Number(favoriteSkeletonCounts.file_count) - favoriteFiles.length)
+        ))},
         (_, index) => index,
     );
     const hasFavoriteSkeletonItems = favoriteFolderSkeletons.length > 0 || favoriteFileSkeletons.length > 0;
@@ -691,14 +699,29 @@ export default function DashboardWorkspace(props) {
                                             ref={(node) => {
                                                 if (node) {
                                                     hoveredVideoRef.current = node;
-                                                    void node.play().catch(() => {});
+                                                    node.loop = false;
+                                                    const startPreview = () => {
+                                                        if (hoveredVideoRef.current !== node) return;
+                                                        if (node.currentTime > 0.08) {
+                                                            try { node.currentTime = 0; } catch { /* Metadata may still be loading. */ }
+                                                        }
+                                                        void node.play().catch(() => {});
+                                                    };
+                                                    if (node.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) startPreview();
+                                                    else node.addEventListener("canplay", startPreview, {once: true});
                                                 } else if (hoveredVideoRef.current) {
                                                     hoveredVideoRef.current.pause();
                                                     hoveredVideoRef.current.currentTime = 0;
                                                     hoveredVideoRef.current = null;
                                                 }
                                             }}
-                                            autoPlay muted loop playsInline preload="metadata"
+                                            onEnded={(event) => {
+                                                const node = event.currentTarget;
+                                                if (hoveredVideoRef.current !== node) return;
+                                                try { node.currentTime = 0; } catch { /* Wait for the next loaded frame. */ }
+                                                void node.play().catch(() => {});
+                                            }}
+                                            muted playsInline preload="auto"
                                             className="h-full w-full object-cover"/> : thumbnail ? <img
                                             src={thumbnail} alt="" loading="lazy" decoding="async"
                                             className="h-full w-full object-cover"/> : textPreview ? <pre
