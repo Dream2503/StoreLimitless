@@ -113,7 +113,7 @@ def _range_sampling_unavailable_record(file_record: dict[str, Any], reason: str)
         "kind": "video",
         "video_preview": None,
         "preview_warnings": {"video_preview": reason},
-        "video_metadata": {"preview_strategy": "public_share_http_range" if source_url else "matroska_http_range"},
+        "video_metadata": {"preview_strategy": "matroska_http_range"},
     }
 
 
