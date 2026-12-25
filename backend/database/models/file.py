@@ -31,6 +31,7 @@ class File(StoreLimitlessModel):
     size: int
     favorite: bool = False
     tags: list[str] = Field(default_factory=list)
+    description: dict[str, Any] | None = None
     resume_state: dict[str, Any] = Field(default_factory=dict)
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
@@ -121,9 +122,9 @@ class File(StoreLimitlessModel):
                 inserted = connection.execute(
                     """
                     INSERT INTO public.files (
-                        directory_id, username, name, type, size, modified_at, deleted_at
+                        directory_id, username, name, type, size, modified_at, deleted_at, description
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
                     (
@@ -134,6 +135,7 @@ class File(StoreLimitlessModel):
                         self.size,
                         self.modified_at,
                         self.deleted_at,
+                        Jsonb(self.description) if self.description is not None else None,
                     ),
                 ).fetchone()
 
@@ -325,7 +327,9 @@ class File(StoreLimitlessModel):
 
         params = (
             self.directory_id, self.name, self.type, self.size,
-            self.modified_at, self.deleted_at, self.id, self.username,
+            self.modified_at, self.deleted_at,
+            Jsonb(self.description) if self.description is not None else None,
+            self.id, self.username,
         )
 
         with POOL.connection() as connection:
@@ -410,6 +414,7 @@ class File(StoreLimitlessModel):
                             params = (
                                 self.directory_id, self.name, self.type, self.size,
                                 self.modified_at, self.deleted_at,
+                                Jsonb(self.description) if self.description is not None else None,
                             )
                             params += (self.id, self.username)
 
@@ -421,7 +426,8 @@ class File(StoreLimitlessModel):
                             type = %s,
                             size = %s,
                             modified_at = %s,
-                            deleted_at = %s
+                            deleted_at = %s,
+                            description = %s
                         WHERE id = %s AND username = %s
                         RETURNING public_slug;
                         """,
