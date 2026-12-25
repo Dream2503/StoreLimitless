@@ -357,15 +357,38 @@ async def generate_range_video_preview(
                     ], timeout=120)
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
-                    await asyncio.to_thread(_run, [
-                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                        "-i", str(clips[0]), "-frames:v", "1",
-                        "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
-                        "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
-                    ], timeout=45)
+                    attached_pictures = [
+                        stream for stream in streams
+                        if stream.get("codec_type") == "video"
+                        and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
+                    ]
+                    thumbnail_source = "generated_frame"
+                    if attached_pictures:
+                        try:
+                            await asyncio.to_thread(_run, [
+                                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                "-i", input_url, "-map", f"0:{int(attached_pictures[0]['index'])}",
+                                "-frames:v", "1", "-an",
+                                "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                                "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                            ], timeout=45)
+                            if not thumbnail.is_file() or not thumbnail.stat().st_size:
+                                raise RuntimeError("Embedded artwork extraction produced an empty image")
+                            thumbnail_source = "embedded_attachment"
+                        except Exception as error:
+                            thumbnail.unlink(missing_ok=True)
+                            report("embedded_thumbnail_unavailable", error=str(error)[:500])
+                    if thumbnail_source != "embedded_attachment":
+                        await asyncio.to_thread(_run, [
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                            "-i", str(clips[0]), "-frames:v", "1",
+                            "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                            "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                        ], timeout=45)
                     report(
                         "thumbnail_complete",
                         thumbnail_bytes=thumbnail.stat().st_size if thumbnail.exists() else 0,
+                        thumbnail_source=thumbnail_source,
                     )
                     record["video_preview"] = preview.relative_to(output_dir).as_posix()
                     record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
