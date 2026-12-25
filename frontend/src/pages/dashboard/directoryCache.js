@@ -247,13 +247,18 @@ export function clearPersistedDirectoryCounts(token) {
 }
 
 export function saveFavoriteCounts(token, profile) {
-    return writePersistedFavoriteCounts(token, profile);
+    const favorites = profile?.statistics?.favorites || {};
+    return writePersistedFavoriteCounts(token, {
+        file_count: favorites.file_count ?? profile?.favorite_file_count,
+        folder_count: favorites.directory_count ?? profile?.favorite_folder_count,
+    });
 }
 
 export function saveHomeDirectoryCounts(token, profile) {
     const directoryId = profile?.home_directory_id ?? profile?.home_directory?.id;
+    const home = profile?.statistics?.home || {};
     return writePersistedDirectoryCounts(token, directoryId, {
-        directory_count: profile?.home_directory_count,
-        file_count: profile?.home_file_count,
+        directory_count: home.directory_count ?? profile?.home_directory_count,
+        file_count: home.file_count ?? profile?.home_file_count,
     }, "/home");
 }
