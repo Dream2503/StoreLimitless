@@ -117,7 +117,7 @@ def describe_file(path: Path, name: str, mime_type: str) -> dict[str, Any] | Non
             with zipfile.ZipFile(path) as archive:
                 slides = sum(
                     1 for member in archive.namelist()
-                    if re.fullmatch(r"ppt/slides/slide[0-9]+\\.xml", member)
+                    if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", member)
                 )
             return {"slides": slides} if slides else None
         except (OSError, zipfile.BadZipFile):
@@ -170,7 +170,7 @@ async def _download_file(file, destination: Path, chunk_size: int) -> None:
 async def main() -> int:
     args = parse_args()
     from backend.database.connection import POOL
-    from backend.database.models import File, User
+    from backend.database.models import File
     from backend.database.postgres_types import Jsonb
     from backend.database.state_store import MemoryManager
     from core.discord_storage import Discord
