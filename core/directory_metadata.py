@@ -28,6 +28,7 @@ MAX_PREVIEW_ASSET_BYTES = 32 * 1024 * 1024
 MAX_SHARD_BYTES = 48 * 1024 * 1024
 VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_SAMPLE_SECONDS = 1.0
+SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
@@ -127,6 +128,17 @@ def _sample_times(duration: float) -> list[float]:
     return [
         min(max(0.0, duration * fraction), max(0.0, duration - VIDEO_SAMPLE_SECONDS))
         for fraction in VIDEO_SAMPLE_FRACTIONS
+    ]
+
+
+def _preview_plan(duration: float) -> tuple[str, list[tuple[float, float]]]:
+    """Use the entire low-resolution video up to 9 seconds; montage longer videos."""
+    if duration <= 0:
+        return "none", []
+    if duration <= SHORT_VIDEO_PREVIEW_MAX_SECONDS:
+        return "full_video", [(0.0, duration)]
+    return "sampled_montage", [
+        (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in _sample_times(duration)
     ]
 
 
@@ -321,29 +333,46 @@ async def generate_range_video_preview(
                 clips_dir = Path(tempfile.mkdtemp(prefix="sl-range-clips-"))
                 clips = []
                 try:
-                    sample_times = _sample_times(duration)
-                    for index, timestamp in enumerate(sample_times):
+                    preview_mode, preview_segments = _preview_plan(duration)
+                    record["video_metadata"]["preview_mode"] = preview_mode
+                    if preview_mode == "full_video":
+                        report("short_video_preview_started", duration_seconds=round(duration, 3))
+                    else:
+                        report("montage_sampling_started", samples=len(preview_segments))
+                    for index, (timestamp, clip_duration) in enumerate(preview_segments):
                         clip = clips_dir / f"{index:02d}.mp4"
-                        report(
-                            "sample_started", sample=index + 1, samples=len(sample_times),
-                            timestamp_seconds=round(timestamp, 3),
-                        )
+                        if preview_mode == "full_video":
+                            report("full_video_preview_encoding", duration_seconds=round(duration, 3))
+                        else:
+                            report(
+                                "sample_started", sample=index + 1, samples=len(preview_segments),
+                                timestamp_seconds=round(timestamp, 3),
+                            )
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                             "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
-                            "-t", "1", "-map", "0:v:0", "-an", "-sn",
+                            "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
                             "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                             "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
                             "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
                         ], timeout=90)
                         if clip.is_file() and clip.stat().st_size:
                             clips.append(clip)
-                            report(
-                                "sample_complete", sample=index + 1, samples=len(sample_times),
-                                clip_bytes=clip.stat().st_size, completed_samples=len(clips),
-                            )
+                            if preview_mode == "full_video":
+                                report(
+                                    "full_video_preview_encoded",
+                                    duration_seconds=round(duration, 3),
+                                    clip_bytes=clip.stat().st_size,
+                                )
+                            else:
+                                report(
+                                    "sample_complete", sample=index + 1, samples=len(preview_segments),
+                                    clip_bytes=clip.stat().st_size, completed_samples=len(clips),
+                                )
+                        elif preview_mode == "full_video":
+                            report("full_video_preview_empty")
                         else:
-                            report("sample_empty", sample=index + 1, samples=len(sample_times))
+                            report("sample_empty", sample=index + 1, samples=len(preview_segments))
                     if not clips:
                         raise RuntimeError("FFmpeg did not produce any sample clips")
                     report("assembling_preview", completed_samples=len(clips))
@@ -461,11 +490,12 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
     clip_dir = Path(tempfile.mkdtemp(prefix="sl-video-clips-"))
     clips: list[Path] = []
     try:
-        for index, start in enumerate(_sample_times(duration)):
+        _, preview_segments = _preview_plan(duration)
+        for index, (start, clip_duration) in enumerate(preview_segments):
             output = clip_dir / f"{index:02d}.mp4"
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{start:.3f}", "-i", str(source), "-t", "1",
+                "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{clip_duration:.6f}",
                 "-an", "-vf",
                 f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,"
                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
@@ -660,6 +690,7 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
     elif kind == "video":
         record["video_metadata"] = _probe(source)
         duration = float(record["video_metadata"].get("duration_seconds") or 0)
+        record["video_metadata"]["preview_mode"] = _preview_plan(duration)[0]
         target = root / "preview.mp4"
         if _video_montage(source, target, duration):
             record["video_preview"] = target.relative_to(output_dir).as_posix()
