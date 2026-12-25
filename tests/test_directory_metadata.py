@@ -175,3 +175,24 @@ def test_kind_detection_covers_frontend_text_and_backfill_video_extensions():
         assert _kind(name, "application/octet-stream") == "video", name
     for name in ("sample.ipynb", "sample.scss", "sample.go", "sample.cpp", "sample.jsonl", "sample.toml", "sample.markdown"):
         assert _kind(name, "application/octet-stream") == "text", name
+
+
+
+def test_video_sample_positions_are_one_second_at_ten_percent_intervals():
+    from core.directory_metadata import _sample_times
+
+    assert _sample_times(9.0) == pytest.approx([0.9, 1.8, 2.7, 3.6, 4.5, 5.4, 6.3, 7.2, 8.0])
+    assert _sample_times(0.5) == [0.0]
+    assert _sample_times(0.0) == []
+
+
+def test_backfill_video_is_marked_for_range_sampling_without_full_download():
+    from core.directory_metadata import _range_sampling_unavailable_record
+
+    record = _range_sampling_unavailable_record(
+        {"id": 5, "name": "clip.mp4", "type": "video/mp4", "size": 9000},
+        "container_aware_range_sampling_not_available",
+    )
+    assert record["kind"] == "video"
+    assert record["size"] == 9000
+    assert record["preview_warnings"]["video_preview"] == "container_aware_range_sampling_not_available"
