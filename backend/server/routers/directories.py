@@ -211,7 +211,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                             "directory_id": did,
                             "generation": generation,
                             "statistics": manifest.get("statistics") or {},
-                        }, separators=(",", ":")) + "\\n"
+                        }, separators=(",", ":")) + "\n"
                         stats_sent = True
                     for record in manifest.get("files") or []:
                         file_id = str(record.get("file_id") or "")
@@ -237,15 +237,15 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                                 "thumbnail": f"/auth/directory/{did}/metadata/assets/{file_id}/thumbnail?generation={generation}" if record.get("thumbnail") else None,
                                 "video_preview": f"/auth/directory/{did}/metadata/assets/{file_id}/video_preview?generation={generation}" if record.get("video_preview") else None,
                             },
-                        }, separators=(",", ":")) + "\\n"
+                        }, separators=(",", ":")) + "\n"
             if not stats_sent:
                 yield json.dumps({
                     "type": "directory_metadata",
                     "directory_id": did,
                     "generation": generation,
                     "statistics": metadata.get("statistics") or {},
-                }, separators=(",", ":")) + "\\n"
-            yield json.dumps({"type": "complete"}) + "\\n"
+                }, separators=(",", ":")) + "\n"
+            yield json.dumps({"type": "complete"}) + "\n"
         except Exception as error:
             write_log(
                 "WARNING", Database, "DIRECTORY METADATA", user.username,
@@ -254,7 +254,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
             yield json.dumps({
                 "type": "error",
                 "message": "Directory previews could not be loaded.",
-            }) + "\\n"
+            }) + "\n"
 
 
     return StreamingResponse(
