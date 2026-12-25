@@ -368,11 +368,11 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             estimated_size=100, defer_admission=True,
         )
         queue.upload_manager.transition_task(task.task_id, FileTaskStatus.ADMITTED)
+        queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
         with patch.object(
             queue.upload_manager, "_refresh_parent",
             side_effect=AssertionError("progress path must remain O(1)"),
         ):
-            queue.upload_manager.transition_task(task.task_id, FileTaskStatus.DOWNLOADING)
             queue.upload_manager.update_task_progress(task.task_id, 10, 100)
         self.assertEqual(parent.status, "active")
         self.assertIsNotNone(parent.started_at)
