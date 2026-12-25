@@ -29,6 +29,8 @@ MAX_SHARD_BYTES = 48 * 1024 * 1024
 VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_SAMPLE_SECONDS = 1.0
 SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
+# Keep remote range requests and HEVC decoding bounded while sampling independently.
+VIDEO_SAMPLE_CONCURRENCY = 4
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
@@ -339,40 +341,57 @@ async def generate_range_video_preview(
                         report("short_video_preview_started", duration_seconds=round(duration, 3))
                     else:
                         report("montage_sampling_started", samples=len(preview_segments))
-                    for index, (timestamp, clip_duration) in enumerate(preview_segments):
+                    sample_semaphore = asyncio.Semaphore(
+                        1 if preview_mode == "full_video" else VIDEO_SAMPLE_CONCURRENCY
+                    )
+                    completed_samples = 0
+
+                    async def encode_sample(index: int, timestamp: float, clip_duration: float):
+                        nonlocal completed_samples
                         clip = clips_dir / f"{index:02d}.mp4"
-                        if preview_mode == "full_video":
-                            report("full_video_preview_encoding", duration_seconds=round(duration, 3))
-                        else:
-                            report(
-                                "sample_started", sample=index + 1, samples=len(preview_segments),
-                                timestamp_seconds=round(timestamp, 3),
-                            )
-                        await asyncio.to_thread(_run, [
-                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                            "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
-                            "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
-                            "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-                            "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
-                            "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
-                        ], timeout=90)
-                        if clip.is_file() and clip.stat().st_size:
-                            clips.append(clip)
+                        async with sample_semaphore:
                             if preview_mode == "full_video":
-                                report(
-                                    "full_video_preview_encoded",
-                                    duration_seconds=round(duration, 3),
-                                    clip_bytes=clip.stat().st_size,
-                                )
+                                report("full_video_preview_encoding", duration_seconds=round(duration, 3))
                             else:
                                 report(
-                                    "sample_complete", sample=index + 1, samples=len(preview_segments),
-                                    clip_bytes=clip.stat().st_size, completed_samples=len(clips),
+                                    "sample_started", sample=index + 1, samples=len(preview_segments),
+                                    timestamp_seconds=round(timestamp, 3),
                                 )
-                        elif preview_mode == "full_video":
-                            report("full_video_preview_empty")
-                        else:
-                            report("sample_empty", sample=index + 1, samples=len(preview_segments))
+                            await asyncio.to_thread(_run, [
+                                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
+                                "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
+                                "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                                "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
+                                "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
+                            ], timeout=90)
+                            if clip.is_file() and clip.stat().st_size:
+                                completed_samples += 1
+                                if preview_mode == "full_video":
+                                    report(
+                                        "full_video_preview_encoded",
+                                        duration_seconds=round(duration, 3),
+                                        clip_bytes=clip.stat().st_size,
+                                    )
+                                else:
+                                    report(
+                                        "sample_complete", sample=index + 1, samples=len(preview_segments),
+                                        clip_bytes=clip.stat().st_size, completed_samples=completed_samples,
+                                    )
+                                return clip
+                            if preview_mode == "full_video":
+                                report("full_video_preview_empty")
+                            else:
+                                report("sample_empty", sample=index + 1, samples=len(preview_segments))
+                            return None
+
+                    # gather() preserves input order, so the final montage stays chronological
+                    # even though individual range-seek/encode jobs finish out of order.
+                    sample_results = await asyncio.gather(*(
+                        encode_sample(index, timestamp, clip_duration)
+                        for index, (timestamp, clip_duration) in enumerate(preview_segments)
+                    ))
+                    clips = [clip for clip in sample_results if clip is not None]
                     if not clips:
                         raise RuntimeError("FFmpeg did not produce any sample clips")
                     report("assembling_preview", completed_samples=len(clips))
