@@ -68,7 +68,7 @@ ALTER TABLE public.users
 
 ALTER TABLE public.directories
     ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
-    '{"schema_version":1,"status":"empty","generation":0,"archives":[]}'::jsonb;
+    '{"schema_version":2,"status":"empty","generation":0,"archives":[]}'::jsonb;
 
 CREATE OR REPLACE FUNCTION public.storelimitless_refresh_user_statistics(p_username TEXT)
 RETURNS VOID
