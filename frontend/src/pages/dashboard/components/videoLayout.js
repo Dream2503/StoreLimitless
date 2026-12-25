@@ -1,17 +1,15 @@
-export function getVideoAspectRatio(description) {
-    if (description && typeof description === "object" && !Array.isArray(description)) {
-        const metadata = description.metadata && typeof description.metadata === "object"
-            && !Array.isArray(description.metadata) ? description.metadata : description;
-        const width = Number(metadata.width);
-        const height = Number(metadata.height);
-        return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
-            ? width / height
-            : null;
-    }
-    const match = /(?:^|[^\d])(\d{2,5})\s*[×x]\s*(\d{2,5})\s*px\b/i.exec(String(description ?? ""));
-    if (!match) return null;
-    const width = Number(match[1]), height = Number(match[2]);
-    return width > 0 && height > 0 ? width / height : null;
+export function getVideoAspectRatio(preview) {
+    if (!preview || typeof preview !== "object" || Array.isArray(preview)) return null;
+    const metadata = preview.preview?.video_metadata
+        ?? preview.video_metadata
+        ?? preview.metadata
+        ?? preview;
+    const video = Array.isArray(metadata.video) ? metadata.video[0] || {} : metadata.video || {};
+    const width = Number(video.width || metadata.width);
+    const height = Number(video.height || metadata.height);
+    return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+        ? width / height
+        : null;
 }
 
 /** Fit the video to the available area; controls overlay the fitted picture. */

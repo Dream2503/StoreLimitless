@@ -54,59 +54,6 @@ export function getFileKind(filename, mime = "") {
     return null;
 }
 
-/** Format structured file metadata for compact listing surfaces. */
-export function formatFileDescription(description, {omitLineEstimate = false} = {}) {
-    if (description == null) return "";
-    if (typeof description === "string") {
-        const legacy = description.trim();
-        return omitLineEstimate
-            ? legacy.replace(/\s*[·|,]\s*~?[\d,]+\s+chars?\/line\s*$/i, "").trim()
-            : legacy;
-    }
-    if (typeof description !== "object" || Array.isArray(description)) return "";
-
-    const fields = description.metadata && typeof description.metadata === "object"
-        && !Array.isArray(description.metadata) ? description.metadata : description;
-    const parts = [];
-    const width = Number(fields.width);
-    const height = Number(fields.height);
-    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
-        parts.push(String(width) + " × " + String(height) + " " + (description.unit === "viewBox" ? "viewBox" : "px"));
-    }
-
-    const duration = Number(fields.duration_seconds);
-    if (Number.isFinite(duration) && duration > 0) {
-        const total = Math.round(duration);
-        const hours = Math.floor(total / 3600);
-        const minutes = Math.floor((total % 3600) / 60);
-        const seconds = total % 60;
-        const label = String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
-        parts.push((fields.duration_estimated ? "~" : "") + label);
-    }
-
-    for (const key of ["pages", "slides", "lines"]) {
-        const count = Number(fields[key]);
-        if (Number.isSafeInteger(count) && count >= 0) {
-            const noun = count === 1 ? key.slice(0, -1) : key;
-            parts.push(count.toLocaleString() + " " + noun + (key === "pages" && fields.saved ? " (saved)" : ""));
-        }
-    }
-
-    const averageChars = Number(fields.average_chars_per_line);
-    if (!omitLineEstimate && Number.isSafeInteger(averageChars) && averageChars > 0) {
-        parts.push("~" + averageChars.toLocaleString() + " chars/line");
-    }
-    if (typeof fields.text === "string" && fields.text.trim()) {
-        parts.push(fields.text.trim());
-    }
-    return parts.join(" · ");
-}
-
-/** Remove the estimated line-width hint from user-facing metadata labels. */
-export function stripTextLineEstimate(description) {
-    return formatFileDescription(description, {omitLineEstimate: true});
-}
-
 /**
  * Format a byte count using binary units (base 1024).
  * 1 KB = 1024 B, 1 MB = 1024 KB, and so on.

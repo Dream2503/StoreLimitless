@@ -1,18 +1,11 @@
-/** Display hints only: never use stored descriptions to authorize a seek or
- * allocate PDF pages. The loaded player/document remains authoritative. */
-export function storedDuration(description) {
-    if (description && typeof description === "object" && !Array.isArray(description)) {
-        const metadata = description.metadata && typeof description.metadata === "object"
-            && !Array.isArray(description.metadata) ? description.metadata : description;
-        const seconds = Number(metadata.duration_seconds);
-        return Number.isFinite(seconds) && seconds > 0
-            ? {seconds, estimated: Boolean(metadata.duration_estimated)}
-            : null;
-    }
-    const match = /^(~)?(\d{1,5}):([0-5]\d):([0-5]\d)$/.exec(String(description ?? "").trim());
-    if (!match) return null;
-    const seconds = Number(match[2])*3600 + Number(match[3])*60 + Number(match[4]);
-    return Number.isSafeInteger(seconds) && seconds > 0 ? {seconds, estimated: Boolean(match[1])} : null;
+/** Display hints from directory archive metadata only; loaded media remains authoritative. */
+export function storedDuration(preview) {
+    if (!preview || typeof preview !== "object" || Array.isArray(preview)) return null;
+    const metadata = preview.preview?.video_metadata ?? preview.video_metadata ?? preview.metadata ?? preview;
+    const seconds = Number(metadata.duration_seconds);
+    return Number.isFinite(seconds) && seconds > 0
+        ? {seconds, estimated: Boolean(metadata.duration_estimated)}
+        : null;
 }
 
 export function formatDurationLabel(seconds, estimated = false) {
@@ -24,55 +17,46 @@ export function formatDurationLabel(seconds, estimated = false) {
     const label = String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(remainder).padStart(2, "0");
     return (estimated ? "~" : "") + label;
 }
-export function storedLineCount(description) {
-    if (description && typeof description === "object" && !Array.isArray(description)) {
-        const count = Number(description.lines);
-        return Number.isSafeInteger(count) && count > 0 ? count : 0;
-    }
-    const match = /^([\d,]+)\s+lines?(?:\s*[·|,]\s*~?[\d,]+\s+chars?\/line)?$/i.exec(String(description ?? "").trim());
-    if (!match) return 0;
-    const count = Number(match[1].replaceAll(",", ""));
+
+export function storedLineCount(preview) {
+    if (!preview || typeof preview !== "object" || Array.isArray(preview)) return 0;
+    const metadata = preview.preview?.metadata ?? preview.metadata ?? preview;
+    const count = Number(metadata.lines);
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
-export function storedAverageCharsPerLine(description) {
-    if (description && typeof description === "object" && !Array.isArray(description)) {
-        const count = Number(description.average_chars_per_line);
-        return Number.isSafeInteger(count) && count > 0 ? count : 0;
-    }
-    const match = /(?:^|[·|,])\s*~?([\d,]+)\s+chars?\/line\s*$/i.exec(String(description ?? "").trim());
-    if (!match) return 0;
-    const count = Number(match[1].replaceAll(",", ""));
+
+export function storedAverageCharsPerLine(preview) {
+    if (!preview || typeof preview !== "object" || Array.isArray(preview)) return 0;
+    const metadata = preview.preview?.metadata ?? preview.metadata ?? preview;
+    const count = Number(metadata.average_chars_per_line);
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
-export function storedPageCount(description) {
-    if (description && typeof description === "object" && !Array.isArray(description)) {
-        const count = Number(description.pages);
-        return Number.isSafeInteger(count) && count > 0 ? count : 0;
-    }
-    const match = /^(\d+|\d{1,3}(?:,\d{3})+) pages?$/i.exec(String(description ?? "").trim());
-    if (!match) return 0;
-    const count = Number(match[1].replaceAll(",", ""));
+
+export function storedPageCount(preview) {
+    if (!preview || typeof preview !== "object" || Array.isArray(preview)) return 0;
+    const metadata = preview.preview?.metadata ?? preview.metadata ?? preview;
+    const count = Number(metadata.pages);
     return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
-export function previewLoadingHint(kind, description) {
+
+export function previewLoadingHint(kind, preview) {
     if (kind === "pdf") {
-        const count = storedPageCount(description);
+        const count = storedPageCount(preview);
         return count ? "0 / " + count + " pages" : "";
     }
     if (kind === "video" || kind === "audio") {
-        const duration = storedDuration(description);
+        const duration = storedDuration(preview);
         return duration ? "0:00 / " + formatDurationLabel(duration.seconds, duration.estimated) : "";
     }
     return "";
 }
+
 function withArchiveVideoMetadata(entry) {
     if (!entry || typeof entry !== "object") return entry;
     const videoMetadata = entry.video_metadata
         ?? entry.preview?.video_metadata
         ?? entry.metadata?.video_metadata;
     if (!videoMetadata || typeof videoMetadata !== "object") return entry;
-    const video = Array.isArray(videoMetadata.video) ? videoMetadata.video[0] || {} : {};
-    const duration = Number(videoMetadata.duration_seconds);
     return {
         ...entry,
         preview: {
@@ -90,7 +74,6 @@ export function previewMetadataHint({fileId, publicToken, privateFile, publicFil
     const directoryEntry = navigationEntry && String(navigationEntry.id) === String(fileId)
         ? navigationEntry
         : null;
-    // Directory archive metadata is preferred to the file detail response.
     if (privateFile && directoryEntry) {
         return withArchiveVideoMetadata({...privateFile, ...directoryEntry});
     }

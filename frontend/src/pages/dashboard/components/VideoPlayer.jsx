@@ -153,8 +153,9 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const durationHint = storedDuration(file?.preview?.video_metadata);
     const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
     const estimatedDuration = duration <= 0 && durationHint?.estimated;
-    const storedVideo = startupMetadata.video && typeof startupMetadata.video === "object"
-        ? startupMetadata.video : {};
+    const storedVideo = Array.isArray(startupMetadata.video)
+        ? startupMetadata.video[0] || {}
+        : startupMetadata.video && typeof startupMetadata.video === "object" ? startupMetadata.video : {};
     const storedAspect = Number(storedVideo.width || startupMetadata.width)
         / Number(storedVideo.height || startupMetadata.height);
     useEffect(() => {
