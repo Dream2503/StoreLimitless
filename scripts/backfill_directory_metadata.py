@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from threading import Thread
 from time import monotonic
@@ -31,6 +32,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Generate ZIPs and report results without uploading")
     parser.add_argument("--force", action="store_true", help="Rebuild directories that already have ready metadata")
     args = parser.parse_args()
+    missing_tools = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    if missing_tools:
+        parser.error(
+            "Missing required preview tools: " + ", ".join(missing_tools)
+            + ". Install FFmpeg and ensure both executables are on PATH."
+        )
     if args.directory_id is not None and args.directory_id <= 0:
         parser.error("--directory-id must be a positive integer")
     if args.limit < 0:
