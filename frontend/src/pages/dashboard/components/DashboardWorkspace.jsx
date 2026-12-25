@@ -1,4 +1,4 @@
-import {useCallback, useLayoutEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon, stripTextLineEstimate} from "../utils.js";
 import {storedDuration, formatDurationLabel} from "./previewMetadata.js";
@@ -594,6 +594,7 @@ export default function DashboardWorkspace(props) {
                                         </button>;
                                     })}
                                 </div>}
+                            </div>
                             </div>
                         </div>
 
