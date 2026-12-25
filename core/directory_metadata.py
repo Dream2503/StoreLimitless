@@ -30,7 +30,7 @@ VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_SAMPLE_SECONDS = 1.0
 SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
 # Keep remote range requests and HEVC decoding bounded while sampling independently.
-VIDEO_SAMPLE_CONCURRENCY = 4
+VIDEO_SAMPLE_CONCURRENCY = 9
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
