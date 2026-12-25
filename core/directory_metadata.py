@@ -403,11 +403,22 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                             raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
                         output.write(chunk)
             sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
-        archives, manifest = await asyncio.to_thread(
-            build_directory_archives, directory.id, str(directory.path), sources, root / "package"
-        )
-        manifest["statistics"]["total_directories"] = len(await Directory.get_all(file_record.username, directory=directory.path))
-        await upload_directory_archives(directory.id, file_record.username, archives, manifest)
+        try:
+            archives, manifest = await asyncio.to_thread(
+                build_directory_archives, directory.id, str(directory.path), sources, root / "package"
+            )
+            manifest["statistics"]["total_directories"] = len(
+                await Directory.get_all(file_record.username, directory=directory.path)
+            )
+            await upload_directory_archives(directory.id, file_record.username, archives, manifest)
+        except Exception:
+            # A mutation trigger has already marked the durable row stale. Keep
+            # the process-local snapshot consistent if preview generation fails.
+            stale_metadata = dict(directory.metadata or {})
+            stale_metadata["status"] = "stale"
+            directory.metadata = stale_metadata
+            await MemoryManager.set(f"user:{file_record.username}:directories", directory)
+            raise
 
 
 async def generate_file_preview(source: str | Path, file_record: dict[str, Any], workspace: str | Path) -> dict[str, Any]:
