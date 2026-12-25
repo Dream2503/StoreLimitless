@@ -155,6 +155,24 @@ class DiscordRangeVideoSource:
                 if self.budget["used"] + length > self.max_bytes:
                     return web.Response(status=509, text="Video preview byte budget exceeded")
                 self.budget["used"] += length
+            iterator = self.file.stream_range(start, end)
+            try:
+                first_block = await anext(iterator)
+            except StopAsyncIteration:
+                await iterator.aclose()
+                return web.Response(status=502, text="Discord range source returned no data")
+            except Exception as error:
+                await iterator.aclose()
+                print(
+                    f"[directory-preview] range request {start}-{end} failed before response: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
+                return web.Response(
+                    status=502,
+                    text=f"Discord range source failed: {type(error).__name__}: {error}",
+                )
+
             response = web.StreamResponse(status=206, headers={
                 "Accept-Ranges": "bytes",
                 "Content-Range": f"bytes {start}-{end}/{size}",
@@ -163,12 +181,20 @@ class DiscordRangeVideoSource:
             })
             await response.prepare(request)
             try:
-                async for block in self.file.stream_range(start, end):
+                await response.write(first_block)
+                async for block in iterator:
                     await response.write(block)
                 await response.write_eof()
-            except Exception:
+            except Exception as error:
+                print(
+                    f"[directory-preview] range response {start}-{end} interrupted: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
                 response.force_close()
                 raise
+            finally:
+                await iterator.aclose()
             return response
 
         app = web.Application(client_max_size=1024)
