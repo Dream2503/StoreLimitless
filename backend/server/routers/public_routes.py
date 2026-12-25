@@ -386,7 +386,7 @@ def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
         if directory_ids:
             file_rows = connection.execute(
                 """
-                SELECT id, directory_id, name, type, size, description, modified_at, public_slug
+                SELECT id, directory_id, name, type, size, modified_at, public_slug
                 FROM files
                 WHERE username = %s
                   AND directory_id = ANY(%s)
@@ -424,7 +424,6 @@ def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
             "name": str(row["name"]),
             "type": str(row["type"] or "application/octet-stream"),
             "size": max(0, int(row["size"] or 0)),
-            "description": row["description"],
             "modified_at": row["modified_at"].isoformat() if row["modified_at"] else None,
             "folder_path": relative_path_by_id.get(int(row["directory_id"]), ""),
             "share_id": str(row["public_slug"]),

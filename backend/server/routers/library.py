@@ -17,7 +17,7 @@ from backend.server.jwt_handler import get_current_user
 router = APIRouter()
 
 _COLUMNS = """
-    CAST(f.id AS text) AS id, f.name, f.type, f.size, f.description, d.path AS directory,
+    CAST(f.id AS text) AS id, f.name, f.type, f.size, d.path AS directory,
     COALESCE(f.tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
     COALESCE((SELECT string_agg(tag, ', ' ORDER BY ordinal)
         FROM jsonb_array_elements_text(COALESCE(f.tags, '[]'::jsonb))
