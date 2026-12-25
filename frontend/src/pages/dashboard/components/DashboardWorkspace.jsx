@@ -78,7 +78,11 @@ export default function DashboardWorkspace(props) {
     const hoveredVideoRef = useRef(null);
     useEffect(() => () => {
         const video = hoveredVideoRef.current;
-        if (video) video.pause();
+        if (video) {
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        }
     }, []);
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
