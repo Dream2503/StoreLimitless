@@ -260,7 +260,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
 @router.get("/directory/{did}/metadata/assets/{fid}/{asset_name}")
 async def get_directory_metadata_asset(
     did: int, fid: int, asset_name: str,
-    requested_generation: int | None = Query(default=None, ge=0),
+    requested_generation: int | None = Query(default=None, ge=0, alias="generation"),
     user: User = Depends(get_current_user),
 ):
     """Serve a preview asset only for a direct file in the authenticated directory."""
