@@ -256,6 +256,7 @@ async def get_directory_metadata_asset(
     did: int, fid: int, asset_name: str, user: User = Depends(get_current_user),
 ):
     """Serve a preview asset only for a direct file in the authenticated directory."""
+    import tempfile
     from fastapi.responses import Response
     from core.config import TRANSFER_PATH
     from core.directory_metadata import (
