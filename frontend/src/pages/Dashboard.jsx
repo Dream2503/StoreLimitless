@@ -2041,27 +2041,23 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         if (event.target.closest("[data-selection-ignore]")) return;
 
         const touch = event.touches[0];
+        const previousGesture = touchGestureRef.current;
+        if (previousGesture?.kind === "item") {
+            window.clearTimeout(previousGesture.timer);
+        }
+        const card = event.currentTarget;
+        // Preview begins on contact. The video itself is already prefetched in
+        // the background, so this only switches the active card immediately.
+        card.dispatchEvent(new CustomEvent("sl:touch-preview-start", {bubbles: true}));
         const gesture = {
             kind: "item",
             item,
             startX: touch.clientX,
             startY: touch.clientY,
-            longPressed: false,
+            longPressed: true,
             timer: null,
         };
         touchGestureRef.current = gesture;
-        gesture.timer = window.setTimeout(() => {
-            if (touchGestureRef.current !== gesture) return;
-            gesture.longPressed = true;
-            // A stationary hold on a file is a preview gesture, not a move.
-            // Let the card's preview handler start the already-prefetched montage.
-            const card = selectionSurfaceRef.current?.querySelector(
-                `[data-selection-id="${CSS.escape(item.key)}"]`
-            );
-            if (card) {
-                card.dispatchEvent(new CustomEvent("sl:touch-preview-start", {bubbles: true}));
-            }
-        }, 400);
     };
 
     /**
@@ -2243,8 +2239,19 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             if (!touch) return;
             const distance = Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY);
 
-            // Before the long press activates, allow native scrolling. If the
-            // finger has already moved, cancel the pending gesture entirely.
+            // A moving finger means the user is scrolling, not previewing.
+            // End the item preview as soon as the gesture leaves its card.
+            if (gesture.kind === "item") {
+                if (distance > 9) {
+                    const card = selectionSurfaceRef.current?.querySelector(
+                        `[data-selection-id="${CSS.escape(gesture.item.key)}"]`
+                    );
+                    card?.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
+                    touchGestureRef.current = null;
+                }
+                return;
+            }
+
             if (!gesture.longPressed) {
                 if (distance > 9) {
                     window.clearTimeout(gesture.timer);
@@ -2252,11 +2259,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 }
                 return;
             }
-
-            // Once a file's hold preview has started, keep vertical page
-            // scrolling available. Only background marquee and an explicit
-            // selection move gesture are allowed to take over the touch stream.
-            if (gesture.kind === "item") return;
             event.preventDefault();
             const surface = selectionSurfaceRef.current;
             const surfaceRect = surface?.getBoundingClientRect();
@@ -2275,7 +2277,6 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             if (!gesture) return;
             window.clearTimeout(gesture.timer);
             touchGestureRef.current = null;
-            if (!gesture.longPressed) return;
             if (gesture.kind === "item") {
                 const surface = selectionSurfaceRef.current;
                 const card = surface?.querySelector(
