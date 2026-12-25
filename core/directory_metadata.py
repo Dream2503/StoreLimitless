@@ -630,6 +630,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
     with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory.id}-") as temporary:
         root = Path(temporary)
         package_root = root / "package"
+        staged_video_assets = root / "staged-video-assets"
         sources = []
         try:
             for item in files:
@@ -644,7 +645,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                     expected_parts = (max(0, int(item.size or 0)) + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
                     if len(item.links) != expected_parts:
                         raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
-                    await generate_range_video_preview(item, info, package_root / "payload")
+                    await generate_range_video_preview(item, info, staged_video_assets)
                     source = root / f"{item.id}.source"
                     source.write_bytes(b"")
                     sources.append((info, source))
@@ -668,6 +669,23 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                     await MemoryManager.delete_key(MemoryManager._file_links_key(item))
                 sources.append((info, source))
             total_directories = len(await Directory.get_all(file_record.username, directory=directory.path))
+            archives, manifest = await asyncio.to_thread(
+                build_directory_archives,
+                directory.id,
+                str(directory.path),
+                sources,
+                package_root,
+                total_directories=total_directories,
+            )
+            payload_root = package_root / "payload"
+            if staged_video_assets.exists():
+                for staged_file in staged_video_assets.rglob("*"):
+                    if staged_file.is_file():
+                        relative = staged_file.relative_to(staged_video_assets)
+                        target = payload_root / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(staged_file, target)
+            # Rebuild the ZIPs after restoring assets so they are included in each shard.
             archives, manifest = await asyncio.to_thread(
                 build_directory_archives,
                 directory.id,
