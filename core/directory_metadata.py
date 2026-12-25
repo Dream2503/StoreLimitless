@@ -1,0 +1,313 @@
+"""Directory-scoped preview generation and ZIP packaging.
+
+Archives are derived cache data for the immediate files of one directory only.
+No directory is scanned recursively by this module.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+MAX_THUMBNAIL_EDGE = 360
+MAX_TEXT_BYTES = 16 * 1024
+MAX_FILES_PER_SHARD = 40
+MAX_SHARD_BYTES = 48 * 1024 * 1024
+VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
+VIDEO_WIDTH = 426
+VIDEO_HEIGHT = 240
+
+
+def _run(command: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(command, check=True, capture_output=True, timeout=timeout)
+
+
+def _probe(path: Path) -> dict[str, Any]:
+    try:
+        result = _run([
+            "ffprobe", "-v", "error", "-show_format", "-show_streams",
+            "-show_chapters", "-of", "json", str(path),
+        ], timeout=60)
+        data = json.loads(result.stdout.decode("utf-8", "replace"))
+        streams = data.get("streams") or []
+        video = [item for item in streams if item.get("codec_type") == "video"]
+        audio = [item for item in streams if item.get("codec_type") == "audio"]
+        subtitles = [item for item in streams if item.get("codec_type") == "subtitle"]
+        fmt = data.get("format") or {}
+        duration = float(fmt.get("duration") or next(
+            (item.get("duration") for item in streams if item.get("duration")), 0
+        ) or 0)
+        return {
+            "duration_seconds": max(0, duration),
+            "format": fmt.get("format_name"),
+            "bit_rate": _int_or_none(fmt.get("bit_rate")),
+            "video": [_stream_summary(item) for item in video],
+            "audio": [_stream_summary(item) for item in audio],
+            "subtitles": [_stream_summary(item) for item in subtitles],
+            "chapters": data.get("chapters") or [],
+        }
+    except Exception as error:
+        return {"probe_error": type(error).__name__, "video": [], "audio": [], "subtitles": []}
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stream_summary(stream: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "index", "codec_name", "codec_long_name", "profile", "width", "height",
+        "pix_fmt", "avg_frame_rate", "r_frame_rate", "sample_rate", "channels",
+        "channel_layout", "language", "title", "disposition",
+    )
+    return {key: stream.get(key) for key in keys if stream.get(key) is not None}
+
+
+def _video_montage(source: Path, destination: Path, duration: float) -> bool:
+    if shutil.which("ffmpeg") is None or duration <= 0:
+        return False
+    clip_dir = Path(tempfile.mkdtemp(prefix="sl-video-clips-"))
+    clips: list[Path] = []
+    try:
+        for index, fraction in enumerate(VIDEO_SAMPLE_FRACTIONS):
+            start = min(max(0, duration * fraction), max(0, duration - 1.05))
+            output = clip_dir / f"{index:02d}.mp4"
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{start:.3f}", "-i", str(source), "-t", "1",
+                "-an", "-vf",
+                f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,"
+                f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                str(output),
+            ]
+            try:
+                _run(command, timeout=60)
+                if output.exists() and output.stat().st_size:
+                    clips.append(output)
+            except Exception:
+                continue
+        if not clips:
+            return False
+        concat_file = clip_dir / "concat.txt"
+        concat_file.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
+        _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", str(concat_file),
+            "-c", "copy", "-movflags", "+faststart", str(destination),
+        ], timeout=120)
+        return destination.exists() and destination.stat().st_size > 0
+    except Exception:
+        destination.unlink(missing_ok=True)
+        return False
+    finally:
+        shutil.rmtree(clip_dir, ignore_errors=True)
+
+
+def _image_preview(source: Path, destination: Path) -> bool:
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(source) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.thumbnail((MAX_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE), Image.Resampling.LANCZOS)
+            image.save(destination, "WEBP", quality=74, method=4)
+        return destination.exists()
+    except Exception:
+        return False
+
+
+def _pdf_preview(source: Path, destination: Path) -> bool:
+    try:
+        import fitz
+        document = fitz.open(source)
+        try:
+            if not document.page_count:
+                return False
+            pixmap = document.load_page(0).get_pixmap(matrix=fitz.Matrix(0.75, 0.75), alpha=False)
+            pixmap.save(destination)
+            return destination.exists()
+        finally:
+            document.close()
+    except Exception:
+        try:
+            result = _run([
+                "pdftoppm", "-f", "1", "-singlefile", "-scale-to", "640",
+                "-webp", str(source), str(destination.with_suffix("")),
+            ], timeout=60)
+            produced = destination.with_suffix(".webp")
+            if produced.exists():
+                produced.replace(destination)
+                return True
+        except Exception:
+            pass
+        return False
+
+
+def _text_preview(source: Path, destination: Path) -> bool:
+    try:
+        with source.open("rb") as stream:
+            raw = stream.read(MAX_TEXT_BYTES)
+        text = raw.decode("utf-8-sig", "replace")
+        lines = text.splitlines()[:12]
+        destination.write_text("\n".join(lines)[:4000], encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def _kind(name: str, mime: str) -> str:
+    suffix = Path(name).suffix.casefold()
+    content_type = (mime or mimetypes.guess_type(name)[0] or "").casefold()
+    if content_type.startswith("image/"):
+        return "image"
+    if content_type == "application/pdf" or suffix == ".pdf":
+        return "pdf"
+    if content_type.startswith("video/") or suffix in {
+        ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg"
+    }:
+        return "video"
+    if content_type.startswith("text/") or suffix in {
+        ".txt", ".md", ".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".xml", ".csv", ".log",
+        ".yml", ".yaml", ".toml", ".ini", ".sql", ".html", ".css", ".sh"
+    }:
+        return "text"
+    return "other"
+
+
+def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    file_id = str(int(file_record["id"]))
+    root = output_dir / "files" / file_id
+    root.mkdir(parents=True, exist_ok=True)
+    name = str(file_record.get("name") or source.name)
+    mime = str(file_record.get("type") or "")
+    kind = _kind(name, mime)
+    record: dict[str, Any] = {
+        "file_id": int(file_record["id"]),
+        "name": name,
+        "type": mime,
+        "size": int(file_record.get("size") or source.stat().st_size),
+        "kind": kind,
+    }
+    if kind == "image":
+        target = root / "thumbnail.webp"
+        if _image_preview(source, target):
+            record["thumbnail"] = target.relative_to(output_dir).as_posix()
+    elif kind == "pdf":
+        target = root / "first_page.webp"
+        if _pdf_preview(source, target):
+            record["thumbnail"] = target.relative_to(output_dir).as_posix()
+    elif kind == "text":
+        target = root / "text_preview.txt"
+        if _text_preview(source, target):
+            record["text_preview"] = target.relative_to(output_dir).as_posix()
+    elif kind == "video":
+        record["video_metadata"] = _probe(source)
+        target = root / "preview.mp4"
+        duration = float(record["video_metadata"].get("duration_seconds") or 0)
+        if _video_montage(source, target, duration):
+            record["video_preview"] = target.relative_to(output_dir).as_posix()
+        record["thumbnail"] = None
+    metadata_path = root / "metadata.json"
+    metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    record["metadata"] = metadata_path.relative_to(output_dir).as_posix()
+    return record
+
+
+def build_directory_archives(
+    directory_id: int,
+    directory_path: str,
+    file_sources: list[tuple[dict[str, Any], str | Path]],
+    workspace: str | Path,
+) -> tuple[list[Path], dict[str, Any]]:
+    """Build deterministic-size ZIP shards for the immediate file records only.
+
+    file_sources consists of (file record, local source path) pairs supplied by
+    either upload finalization or a directory backfill worker.
+    """
+    base = Path(workspace)
+    base.mkdir(parents=True, exist_ok=True)
+    files_dir = base / "payload"
+    shutil.rmtree(files_dir, ignore_errors=True)
+    files_dir.mkdir(parents=True, exist_ok=True)
+    records = []
+    for file_record, source_path in file_sources:
+        source = Path(source_path)
+        if not source.is_file():
+            continue
+        try:
+            records.append(_generate_one(source, file_record, files_dir))
+        except Exception as error:
+            records.append({
+                "file_id": int(file_record["id"]),
+                "name": str(file_record.get("name") or source.name),
+                "kind": "other",
+                "preview_error": type(error).__name__,
+            })
+    files = sorted(records, key=lambda item: item["file_id"])
+    manifest = {
+        "schema_version": 1,
+        "directory_id": int(directory_id),
+        "directory_path": directory_path,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "statistics": {
+            "total_files": len(files),
+            "total_directories": None,
+        },
+        "files": files,
+    }
+    shards: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    current_size = 0
+    for record in files:
+        record_size = sum(
+            (files_dir / record[key]).stat().st_size
+            for key in ("metadata", "thumbnail", "text_preview", "video_preview")
+            if record.get(key) and (files_dir / record[key]).exists()
+        )
+        if current and (len(current) >= MAX_FILES_PER_SHARD or current_size + record_size > MAX_SHARD_BYTES):
+            shards.append(current)
+            current, current_size = [], 0
+        current.append(record)
+        current_size += record_size
+    if current or not shards:
+        shards.append(current)
+
+    archive_paths: list[Path] = []
+    for index, shard_records in enumerate(shards, start=1):
+        shard_manifest = dict(manifest)
+        shard_manifest["files"] = shard_records
+        shard_manifest["shard"] = {"index": index, "count": len(shards)}
+        archive = base / f"directory-{directory_id}-shard-{index:04d}.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=4) as zipped:
+            zipped.writestr("manifest.json", json.dumps(shard_manifest, ensure_ascii=False, separators=(",", ":")))
+            for record in shard_records:
+                for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                    relative = record.get(key)
+                    if relative:
+                        path = files_dir / relative
+                        if path.is_file():
+                            zipped.write(path, relative)
+        archive_paths.append(archive)
+    return archive_paths, manifest
+
+
+def upload_archive_sync_placeholder() -> None:
+    """Marker for the async Discord storage adapter, implemented in core below."""
+    return
+
+
+async def generate_file_preview(source: str | Path, file_record: dict[str, Any], workspace: str | Path) -> dict[str, Any]:
+    """Generate one file's assets in a worker thread."""
+    return await asyncio.to_thread(_generate_one, Path(source), file_record, Path(workspace))
