@@ -186,10 +186,11 @@ async def get_directory(
 
     directories = await Directory.get_all(user.username, directory=Path(directory))
     files = await File.get_all(user.username, directory_id=directory_obj.id)
-    return JSONResponse([
-        [item.model_dump(mode="json") for item in directories],
-        [_file_record(file) for file in files],
-    ])
+    return JSONResponse({
+        "directories": [item.model_dump(mode="json") for item in directories],
+        "files": [_file_record(file) for file in files],
+        "metadata": directory_obj.metadata,
+    })
 
 
 def _set_directory_favorite(username: str, did: int, favorite: bool):
