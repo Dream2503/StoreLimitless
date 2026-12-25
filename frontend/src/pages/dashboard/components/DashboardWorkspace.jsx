@@ -657,6 +657,8 @@ export default function DashboardWorkspace(props) {
                                             className="h-full w-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[10px] leading-relaxed text-[#a9b9ad]">{textPreview}</pre> : <span
                                             className={"material-symbols-outlined text-[52px] " + color} aria-hidden="true">{icon}</span>}
                                         {preview.kind === "video" && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white/85">VIDEO</span>}
+                                        {file.preview_processing?.status === "processing" && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREPARING PREVIEW</span>}
+                                        {file.preview_processing?.status === "failed" && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREVIEW UNAVAILABLE</span>}
                                         {isSelected && <span className="absolute left-2 top-2 rounded-md bg-[#3ecf8e] px-2 py-1 text-[10px] font-semibold text-[#07130c]">Selected</span>}
                                     </div>
                                     <div className="flex min-w-0 items-center gap-2 p-3">
