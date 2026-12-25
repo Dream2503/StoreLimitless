@@ -355,24 +355,16 @@ async def _upload_archive(path: Path, username: str, directory_id: int, shard_in
         "archive_id": f"{directory_id}-{shard_index}-{uuid.uuid4().hex[:8]}",
         "size": size,
         "links": links,
-        "file_count": 0,
     }
 
 
 async def upload_directory_archives(
     directory_id: int, username: str, archive_paths: list[Path], manifest: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Upload all new ZIP shards, then atomically publish their durable pointers."""
+    """Upload ZIP shards and atomically publish only their durable storage references."""
     archives = []
     for index, path in enumerate(archive_paths, start=1):
-        item = await _upload_archive(path, username, directory_id, index)
-        try:
-            with zipfile.ZipFile(path, "r") as zipped:
-                shard_manifest = json.loads(zipped.read("manifest.json"))
-            item["file_count"] = len(shard_manifest.get("files") or [])
-        except Exception:
-            item["file_count"] = 0
-        archives.append(item)
+        archives.append(await _upload_archive(path, username, directory_id, index))
     from backend.database.models import Directory
     await Directory.set_metadata_archives(username, directory_id, archives, manifest)
     return archives
