@@ -240,9 +240,22 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     }
 
     async def events():
-        stats_sent = False
         emitted: set[str] = set()
         try:
+            yield json.dumps({
+                "type": "directory_metadata",
+                "directory_id": did,
+                "generation": generation,
+                "statistics": live_statistics,
+            }, separators=(",", ":")) + "\n"
+            for file_id, job in (metadata.get("preview_jobs") or {}).items():
+                if str(file_id) in current_file_ids:
+                    yield json.dumps({
+                        "type": "preview_job",
+                        "file_id": str(file_id),
+                        "status": str((job or {}).get("status") or "processing"),
+                        "message": str((job or {}).get("message") or ""),
+                    }, separators=(",", ":")) + "\n"
             # Each shard gets its own temporary directory. A large directory may
             # contain many ZIPs; retaining every downloaded shard until stream
             # completion needlessly multiplies temporary-disk usage.
@@ -255,22 +268,6 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                     )
                     if int(manifest.get("directory_id", -1)) != did:
                         raise ValueError("Directory preview archive belongs to a different directory")
-                    if not stats_sent:
-                        yield json.dumps({
-                            "type": "directory_metadata",
-                            "directory_id": did,
-                            "generation": generation,
-                            "statistics": live_statistics,
-                        }, separators=(",", ":")) + "\n"
-                        stats_sent = True
-                    for file_id, job in (metadata.get("preview_jobs") or {}).items():
-                        if str(file_id) in current_file_ids:
-                            yield json.dumps({
-                                "type": "preview_job",
-                                "file_id": str(file_id),
-                                "status": str((job or {}).get("status") or "processing"),
-                                "message": str((job or {}).get("message") or ""),
-                            }, separators=(",", ":")) + "\n"
                     for record in manifest.get("files") or []:
                         file_id = str(record.get("file_id") or "")
                         if not file_id or file_id in emitted or file_id not in current_file_ids:
@@ -295,21 +292,6 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                                 "thumbnail": f"/auth/directory/{did}/metadata/assets/{file_id}/thumbnail?generation={generation}" if record.get("thumbnail") else None,
                                 "video_preview": f"/auth/directory/{did}/metadata/assets/{file_id}/video_preview?generation={generation}" if record.get("video_preview") else None,
                             },
-                        }, separators=(",", ":")) + "\n"
-            if not stats_sent:
-                yield json.dumps({
-                    "type": "directory_metadata",
-                    "directory_id": did,
-                    "generation": generation,
-                    "statistics": live_statistics,
-                }, separators=(",", ":")) + "\n"
-                for file_id, job in (metadata.get("preview_jobs") or {}).items():
-                    if str(file_id) in current_file_ids:
-                        yield json.dumps({
-                            "type": "preview_job",
-                            "file_id": str(file_id),
-                            "status": str((job or {}).get("status") or "processing"),
-                            "message": str((job or {}).get("message") or ""),
                         }, separators=(",", ":")) + "\n"
             yield json.dumps({"type": "complete"}) + "\n"
         except Exception as error:
