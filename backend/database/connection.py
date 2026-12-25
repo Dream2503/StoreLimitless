@@ -243,6 +243,27 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 WHERE ns.nspname = 'public'
                   AND proc.proname = 'storelimitless_reconcile_directory_counts'
             )
+            AND EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attrdef AS definition
+                JOIN pg_catalog.pg_class AS relation ON relation.oid = definition.adrelid
+                JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+                JOIN pg_catalog.pg_attribute AS attribute
+                  ON attribute.attrelid = relation.oid AND attribute.attnum = definition.adnum
+                WHERE namespace.nspname = 'public'
+                  AND relation.relname = 'directories'
+                  AND attribute.attname = 'metadata'
+                  AND pg_catalog.pg_get_expr(definition.adbin, definition.adrelid)
+                      ILIKE '%"schema_version":2%'
+            )
+            AND EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_proc AS proc
+                JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                WHERE ns.nspname = 'public'
+                  AND proc.proname = 'storelimitless_move_directory_tree'
+                  AND proc.prosrc ILIKE '%destination.deleted_at IS NULL%'
+            )
             AND (SELECT count(*) FROM pg_catalog.pg_proc AS proc
                  JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
                  WHERE ns.nspname = 'public'
