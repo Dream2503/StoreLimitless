@@ -641,3 +641,39 @@ def test_backfill_fails_when_no_local_or_cloud_backend_is_reachable(monkeypatch)
 
     with pytest.raises(ConnectionError, match="No reachable StoreLimitless backend"):
         metadata.resolve_public_stream_url("c" * 32)
+
+
+def test_backfill_and_upload_video_sampling_policies_are_separate():
+    from core.directory_metadata import (
+        BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
+        UPLOAD_VIDEO_SAMPLE_CONCURRENCY,
+        UPLOAD_PREVIEW_START_DELAY_SECONDS,
+        UPLOAD_PREVIEW_JOB_DELAY_SECONDS,
+    )
+
+    assert BACKFILL_VIDEO_SAMPLE_CONCURRENCY == 9
+    assert UPLOAD_VIDEO_SAMPLE_CONCURRENCY == 1
+    assert UPLOAD_PREVIEW_START_DELAY_SECONDS >= 1
+    assert UPLOAD_PREVIEW_JOB_DELAY_SECONDS >= 5
+
+
+def test_normal_directory_refresh_forces_sequential_video_sampling():
+    from pathlib import Path
+    from core import directory_metadata
+
+    start = directory_metadata.__dict__["refresh_directory_archive_by_id"]
+    source = Path(directory_metadata.__file__).read_text(encoding="utf-8")
+    refresh_block = source[source.index("async def refresh_directory_archive_by_id"):
+                           source.index("async def generate_file_preview")]
+    assert refresh_block.count(
+        "sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY"
+    ) == 2
+    assert "BACKFILL_VIDEO_SAMPLE_CONCURRENCY" not in refresh_block
+
+
+def test_backfill_explicitly_uses_nine_sample_concurrency():
+    from pathlib import Path
+    import scripts.backfill_directory_metadata as backfill
+
+    source = Path(backfill.__file__).read_text(encoding="utf-8")
+    assert "sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY" in source

@@ -21,6 +21,7 @@ import tempfile
 
 from core.directory_metadata import (
     _kind,
+    BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
     generate_range_video_preview,
     build_directory_archives,
     upload_directory_archives,
@@ -203,6 +204,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     staged_video_assets,
                     source_url=stream_url,
                     progress_callback=report_video_progress,
+                    sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
