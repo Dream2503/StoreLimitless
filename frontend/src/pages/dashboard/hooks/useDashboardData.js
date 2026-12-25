@@ -97,6 +97,7 @@ export default function useDashboardData(currentFolder, navigate) {
     const folderRecordsRef = useRef(folderRecords);
     const videoPreviewRequestsRef = useRef(new Set());
     const previewObjectUrlsRef = useRef(new Set());
+    const previewStreamControllerRef = useRef(null);
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
@@ -107,6 +108,7 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         videoPreviewRequestsRef.current.clear();
+        previewStreamControllerRef.current?.abort();
     }, []);
 
     const fetchMetadata = useCallback(async () => {
@@ -392,8 +394,10 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? readPersistedDirectoryId(token, path);
         if (targetDirectoryId != null) writePersistedDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
 
-        // The listing is already rendered. Fetch the directory ZIP metadata separately
-        // and merge each file's preview as soon as its shard is available.
+        // Stop a previous directory stream before starting the current one.
+        previewStreamControllerRef.current?.abort();
+        const streamController = new AbortController();
+        previewStreamControllerRef.current = streamController;
         if (targetDirectoryId != null
             && result.metadata?.status === "ready"
             && Array.isArray(result.metadata?.archives)
@@ -403,14 +407,21 @@ export default function useDashboardData(currentFolder, navigate) {
                 try {
                     const response = await fetch(
                         `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/stream`,
-                        {headers: {Authorization: `Bearer ${token}`}, cache: "no-store"}
+                        {headers: {Authorization: `Bearer ${token}`}, cache: "no-store", signal: streamController.signal}
                     );
-                    if (!response.ok || !response.body) return;
+                    if (response.status === 401) {
+                        const error = new Error("Your session has expired. Please sign in again.");
+                        error.status = 401;
+                        throw error;
+                    }
+                    if (!response.ok || !response.body) {
+                        throw new Error(`Directory preview stream failed (${response.status}).`);
+                    }
                     reader = response.body.getReader();
                     const decoder = new TextDecoder();
                     let buffer = "";
                     while (true) {
-                        if (getToken() !== token || requestVersion !== treeVersionRef.current) {
+                        if (streamController.signal.aborted || getToken() !== token || requestVersion !== treeVersionRef.current) {
                             await reader.cancel();
                             return;
                         }
@@ -423,6 +434,9 @@ export default function useDashboardData(currentFolder, navigate) {
                             if (!line) continue;
                             let event;
                             try { event = JSON.parse(line); } catch { continue; }
+                            if (event.type === "error") {
+                                throw new Error(event.message || "Directory preview metadata could not be loaded.");
+                            }
                             if (event.type === "directory_metadata") {
                                 const stats = event.statistics || {};
                                 const counts = {
@@ -486,9 +500,19 @@ export default function useDashboardData(currentFolder, navigate) {
                         }
                     }
                 } catch (error) {
-                    console.warn("Directory preview metadata stream failed:", error);
+                    if (error?.name !== "AbortError") {
+                        if (error.status === 401) {
+                            clearDashboardTreeCache(token);
+                            if (getToken() === token && endAuthSession(token)) navigateRef.current("/");
+                        } else {
+                            console.warn("Directory preview metadata stream failed:", error);
+                        }
+                    }
                 } finally {
                     reader?.releaseLock?.();
+                    if (previewStreamControllerRef.current === streamController) {
+                        previewStreamControllerRef.current = null;
+                    }
                 }
             })();
         }
