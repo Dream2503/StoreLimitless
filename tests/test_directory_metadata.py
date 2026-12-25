@@ -198,6 +198,15 @@ def test_backfill_video_is_marked_for_range_sampling_without_full_download():
     assert record["preview_warnings"]["video_preview"] == "container_aware_range_sampling_not_available"
 
 
+def test_byte_range_pattern_accepts_numeric_http_ranges():
+    from core.directory_metadata import BYTE_RANGE_PATTERN
+
+    assert BYTE_RANGE_PATTERN.fullmatch("bytes=0-1023")
+    assert BYTE_RANGE_PATTERN.fullmatch("bytes=4096-")
+    assert BYTE_RANGE_PATTERN.fullmatch("bytes=0-0")
+    assert BYTE_RANGE_PATTERN.fullmatch(r"bytes=\\d+-\\d*") is None
+
+
 def test_discord_range_source_requires_explicit_byte_ranges():
     import asyncio
     from core.directory_metadata import DiscordRangeVideoSource
