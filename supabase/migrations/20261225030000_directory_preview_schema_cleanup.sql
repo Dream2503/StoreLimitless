@@ -25,6 +25,7 @@ BEGIN
               OR proc.prosrc ILIKE '%home_file_count%'
               OR proc.prosrc ILIKE '%favorite_file_count%'
               OR proc.prosrc ILIKE '%favorite_folder_count%'
+              OR proc.prosrc ILIKE '%storelimitless_reconcile_directory_counts%'
           )
     LOOP
         EXECUTE format(
