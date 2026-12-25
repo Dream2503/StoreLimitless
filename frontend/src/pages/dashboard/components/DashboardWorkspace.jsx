@@ -712,12 +712,19 @@ export default function DashboardWorkspace(props) {
                                         if (!node || node.dataset.touchPreviewBound === "1") return;
                                         node.dataset.touchPreviewBound = "1";
                                         node.addEventListener("sl:touch-preview-start", () => {
+                                            const fileId = String(file.id);
+                                            // Re-touching the active card must not update preview
+                                            // state or remount its video element. Let playback continue.
+                                            if (touchPreviewIdRef.current === fileId &&
+                                                activeTouchPreviewCardRef.current === node) {
+                                                return;
+                                            }
                                             const previousCard = activeTouchPreviewCardRef.current;
                                             if (previousCard && previousCard !== node) {
                                                 previousCard.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
                                             }
                                             activeTouchPreviewCardRef.current = node;
-                                            touchPreviewIdRef.current = String(file.id);
+                                            touchPreviewIdRef.current = fileId;
                                             setTouchPreviewId(file.id);
                                             if (assets.video_preview_url && !videoPreview) void onLoadVideoPreview?.(file);
                                         });
