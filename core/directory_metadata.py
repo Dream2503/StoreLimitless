@@ -363,7 +363,12 @@ async def generate_range_video_preview(
                     )
                     completed_samples = 0
 
-                    async def encode_sample(index: int, timestamp: float, clip_duration: float):
+                    failed_samples: list[tuple[int, float, float, str]] = []
+
+                    async def encode_sample(
+                        index: int, timestamp: float, clip_duration: float, *,
+                        retry: bool = False,
+                    ):
                         nonlocal completed_samples
                         clip = clips_dir / f"{index:02d}.mp4"
                         async with sample_semaphore:
@@ -371,46 +376,76 @@ async def generate_range_video_preview(
                                 report("full_video_preview_encoding", duration_seconds=round(duration, 3))
                             else:
                                 report(
-                                    "sample_started", sample=index + 1, samples=len(preview_segments),
+                                    "sample_retry_started" if retry else "sample_started",
+                                    sample=index + 1, samples=len(preview_segments),
                                     timestamp_seconds=round(timestamp, 3),
+                                    attempt=2 if retry else 1,
                                 )
-                            await asyncio.to_thread(_run, [
+                            clip.unlink(missing_ok=True)
+                            command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                 "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
                                 "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
                                 "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                                 "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
-                            ], timeout=90)
+                            ]
+                            try:
+                                await asyncio.to_thread(_run, command, timeout=180 if retry else 120)
+                            except Exception as error:
+                                clip.unlink(missing_ok=True)
+                                if not retry:
+                                    return (index, timestamp, clip_duration, str(error)[:500])
+                                report(
+                                    "sample_failed", sample=index + 1, samples=len(preview_segments),
+                                    error=str(error)[:500],
+                                )
+                                return None
                             if clip.is_file() and clip.stat().st_size:
                                 completed_samples += 1
-                                if preview_mode == "full_video":
-                                    report(
-                                        "full_video_preview_encoded",
-                                        duration_seconds=round(duration, 3),
-                                        clip_bytes=clip.stat().st_size,
-                                    )
-                                else:
-                                    report(
-                                        "sample_complete", sample=index + 1, samples=len(preview_segments),
-                                        clip_bytes=clip.stat().st_size, completed_samples=completed_samples,
-                                    )
+                                details = {
+                                    "sample": index + 1, "samples": len(preview_segments),
+                                    "clip_bytes": clip.stat().st_size,
+                                    "completed_samples": completed_samples,
+                                }
+                                report("full_video_preview_encoded" if preview_mode == "full_video" else "sample_complete", **details)
                                 return clip
-                            if preview_mode == "full_video":
-                                report("full_video_preview_empty")
-                            else:
-                                report("sample_empty", sample=index + 1, samples=len(preview_segments))
+                            if not retry:
+                                return (index, timestamp, clip_duration, "FFmpeg produced an empty clip")
+                            report("sample_failed", sample=index + 1, samples=len(preview_segments), error="empty_clip")
                             return None
 
-                    # gather() preserves input order, so the final montage stays chronological
-                    # even though individual range-seek/encode jobs finish out of order.
+                    # Launch all requested samples concurrently. A timed-out or failed
+                    # sample is retried once after the initial batch, avoiding a single
+                    # slow seek aborting the entire directory archive.
                     sample_results = await asyncio.gather(*(
                         encode_sample(index, timestamp, clip_duration)
                         for index, (timestamp, clip_duration) in enumerate(preview_segments)
                     ))
-                    clips = [clip for clip in sample_results if clip is not None]
+                    retry_jobs = [item for item in sample_results if isinstance(item, tuple)]
+                    clips = [item for item in sample_results if isinstance(item, Path)]
+                    for index, timestamp, clip_duration, first_error in retry_jobs:
+                        report(
+                            "sample_retry", sample=index + 1, samples=len(preview_segments),
+                            reason=first_error,
+                        )
+                        retried = await encode_sample(index, timestamp, clip_duration, retry=True)
+                        if retried is not None:
+                            clips.append(retried)
+                        else:
+                            failed_samples.append((index + 1, timestamp, clip_duration, first_error))
+                    clips.sort(key=lambda item: int(item.stem))
                     if not clips:
-                        raise RuntimeError("FFmpeg did not produce any sample clips")
+                        raise RuntimeError("FFmpeg could not produce any preview clips after retrying failed samples")
+                    record["video_metadata"]["requested_samples"] = len(preview_segments)
+                    record["video_metadata"]["completed_samples"] = len(clips)
+                    record["video_metadata"]["failed_samples"] = [item[0] for item in failed_samples]
+                    if failed_samples:
+                        record.setdefault("preview_warnings", {})["video_preview"] = "partial_montage"
+                        report(
+                            "montage_partial", completed_samples=len(clips),
+                            failed_samples=[item[0] for item in failed_samples],
+                        )
                     report("assembling_preview", completed_samples=len(clips))
                     concat = clips_dir / "concat.txt"
                     concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
