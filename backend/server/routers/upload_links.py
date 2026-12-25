@@ -342,8 +342,8 @@ async def upload_link(
         )
         await copied_file.save()
         try:
-            from core.directory_metadata import refresh_directory_archive
-            await refresh_directory_archive(copied_file)
+            from core.directory_metadata import schedule_directory_archive_refresh
+            await schedule_directory_archive_refresh(copied_file)
         except Exception as metadata_error:
             write_log(
                 "WARNING", Database, "DIRECTORY PREVIEW", user.username,
