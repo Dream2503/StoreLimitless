@@ -196,3 +196,61 @@ def test_backfill_video_is_marked_for_range_sampling_without_full_download():
     assert record["kind"] == "video"
     assert record["size"] == 9000
     assert record["preview_warnings"]["video_preview"] == "container_aware_range_sampling_not_available"
+
+
+def test_discord_range_source_requires_explicit_byte_ranges():
+    import asyncio
+    from core.directory_metadata import DiscordRangeVideoSource
+
+    class FakeFile:
+        size = 100
+
+        async def stream_range(self, start, end):
+            yield b"x" * (end - start + 1)
+
+    async def run():
+        source = DiscordRangeVideoSource(FakeFile(), max_bytes=20)
+        await source.__aenter__()
+        try:
+            assert source.url.startswith("http://127.0.0.1:")
+            assert source.budget["used"] == 0
+        finally:
+            await source.__aexit__(None, None, None)
+
+    asyncio.run(run())
+
+
+def test_file_level_range_composes_ranges_across_discord_chunks(monkeypatch):
+    import asyncio
+    from backend.database.models.file import File
+
+    file = File(
+        id=1, directory_id=1, name="video.mkv", type="video/x-matroska",
+        size=25, links=["chunk-0", "chunk-1", "chunk-2"], username="tester",
+    )
+
+    async def fake_ensure_links():
+        return None
+
+    async def fake_stream_part(index, expected_size, start, end, **kwargs):
+        assert kwargs.get("require_partial") is True
+        base = index * 10
+        yield bytes(range(base + start, base + end + 1))
+
+    monkeypatch.setattr(file, "ensure_links", fake_ensure_links)
+    monkeypatch.setattr(file, "stream_part", fake_stream_part)
+
+    async def run():
+        received = bytearray()
+        async for part in file.stream_range(8, 21):
+            received.extend(part)
+        return bytes(received)
+
+    assert asyncio.run(run()) == bytes(range(8, 22))
+
+
+def test_discord_stream_download_can_require_http_206():
+    import inspect
+    from core.discord_storage import Discord
+
+    assert "require_partial" in inspect.signature(Discord.stream_download).parameters
