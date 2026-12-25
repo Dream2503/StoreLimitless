@@ -551,11 +551,15 @@ async def download_torrent_tasks(
                     raise RuntimeError("Torrent upload acknowledgement count does not match file size")
 
                 model.links = references
-                if local_path.is_file() and not local_path.is_symlink():
-                    from core.file_metadata import describe_local
-                    model.description = await describe_local(local_path, model.name, model.type, model.size)
-                    model.metadata_checked = True
                 await model.save(mark_metadata_dirty=False)
+                try:
+                    from core.directory_metadata import refresh_directory_archive
+                    await refresh_directory_archive(model, local_path)
+                except Exception as metadata_error:
+                    write_log(
+                        "WARNING", storage, "DIRECTORY PREVIEW", file.username,
+                        f"Torrent preview generation deferred for file_id={model.id}: {type(metadata_error).__name__}",
+                    )
                 metadata_changed = True
                 if first_saved_id is None:
                     first_saved_id = model.id
