@@ -30,7 +30,11 @@ VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_SAMPLE_SECONDS = 1.0
 SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
 # Keep remote range requests and HEVC decoding bounded while sampling independently.
-VIDEO_SAMPLE_CONCURRENCY = 9
+BACKFILL_VIDEO_SAMPLE_CONCURRENCY = 9
+UPLOAD_VIDEO_SAMPLE_CONCURRENCY = 1
+UPLOAD_PREVIEW_START_DELAY_SECONDS = 2.0
+UPLOAD_PREVIEW_JOB_DELAY_SECONDS = 8.0
+_DIRECTORY_PREVIEW_WORKER_LOCK: asyncio.Lock | None = None
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
@@ -317,8 +321,10 @@ async def generate_range_video_preview(
     *, source_url: str | None = None,
     max_bytes: int = 256 * 1024 * 1024,
     progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
+    sample_concurrency: int = BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Generate 10%-90% samples using a public share URL or bounded Discord ranges."""
+    """Generate 10%-90% samples using caller-selected bounded concurrency."""
+
     def report(stage: str, **details: Any) -> None:
         if progress_callback is not None:
             try:
@@ -395,8 +401,9 @@ async def generate_range_video_preview(
                         report("short_video_preview_started", duration_seconds=round(duration, 3))
                     else:
                         report("montage_sampling_started", samples=len(preview_segments))
+                    requested_concurrency = max(1, int(sample_concurrency))
                     sample_semaphore = asyncio.Semaphore(
-                        1 if preview_mode == "full_video" else VIDEO_SAMPLE_CONCURRENCY
+                        1 if preview_mode == "full_video" else requested_concurrency
                     )
                     completed_samples = 0
 
@@ -1004,7 +1011,7 @@ async def shutdown_directory_preview_workers() -> None:
 
 
 async def schedule_directory_archive_refresh(file_record) -> None:
-    """Mark preview work pending and enqueue a coalesced per-directory background refresh."""
+    """Queue low-priority, sequential preview refresh after upload."""
     from backend.database.models import Directory
     from core.storage import Database
     from core.utils import write_log
@@ -1023,33 +1030,37 @@ async def schedule_directory_archive_refresh(file_record) -> None:
         return
 
     async def run_refreshes() -> None:
+        global _DIRECTORY_PREVIEW_WORKER_LOCK
+        if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
+            _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
         try:
-            while True:
-                await asyncio.sleep(0.75)
-                records = _DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, [])
-                if not records:
-                    break
-                for record in records:
-                    await Directory.set_preview_job(username, directory_id, int(record.id), "processing")
-                try:
-                    # One build captures every file committed in this directory during the burst.
-                    await refresh_directory_archive(records[-1])
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
+            async with _DIRECTORY_PREVIEW_WORKER_LOCK:
+                while True:
+                    await asyncio.sleep(UPLOAD_PREVIEW_START_DELAY_SECONDS)
+                    records = _DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, [])
+                    if not records:
+                        break
                     for record in records:
-                        try:
-                            await Directory.set_preview_job(
-                                username, directory_id, int(record.id), "failed",
-                                message=f"Preview generation failed: {type(error).__name__}",
-                            )
-                        except Exception:
-                            pass
-                    write_log(
-                        "WARNING", Database, "DIRECTORY PREVIEW", username,
-                        f"Background preview refresh failed directory_id={directory_id}: "
-                        f"{type(error).__name__}: {str(error)[:240]}",
-                    )
+                        await Directory.set_preview_job(username, directory_id, int(record.id), "processing")
+                    try:
+                        await refresh_directory_archive(records[-1])
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        for record in records:
+                            try:
+                                await Directory.set_preview_job(
+                                    username, directory_id, int(record.id), "failed",
+                                    message=f"Preview generation failed: {type(error).__name__}",
+                                )
+                            except Exception:
+                                pass
+                        write_log(
+                            "WARNING", Database, "DIRECTORY PREVIEW", username,
+                            f"Background preview refresh failed directory_id={directory_id}: "
+                            f"{type(error).__name__}: {str(error)[:240]}",
+                        )
+                    await asyncio.sleep(UPLOAD_PREVIEW_JOB_DELAY_SECONDS)
         finally:
             if _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key) is asyncio.current_task():
                 _DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
