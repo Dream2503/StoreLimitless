@@ -29,7 +29,7 @@ class File(StoreLimitlessModel):
     name: str
     type: str
     size: int
-    description: dict[str, Any] | None = None
+    description: dict[str, Any] | None = Field(default=None, exclude=True)
     favorite: bool = False
     tags: list[str] = Field(default_factory=list)
     resume_state: dict[str, Any] = Field(default_factory=dict)
