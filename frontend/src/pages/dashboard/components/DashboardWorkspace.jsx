@@ -14,6 +14,35 @@ const FILE_SORT_OPTIONS = [
     ["modified:asc", "Modified · Oldest first"], ["modified:desc", "Modified · Newest first"],
 ];
 
+function formatFileDescription(description) {
+    if (!description || typeof description !== "object" || Array.isArray(description)) return "";
+    const parts = [];
+    const width = Number(description.width);
+    const height = Number(description.height);
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+        parts.push(`${width} × ${height}`);
+    }
+    const duration = Number(description.duration_seconds);
+    if (Number.isFinite(duration) && duration > 0) {
+        const totalSeconds = Math.floor(duration);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        parts.push(hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m` : `${seconds}s`);
+    }
+    const pages = Number(description.pages);
+    if (Number.isFinite(pages) && pages >= 0) parts.push(`${pages} pages`);
+    const slides = Number(description.slides);
+    if (Number.isFinite(slides) && slides > 0) parts.push(`${slides} slides`);
+    const lines = Number(description.lines);
+    if (Number.isFinite(lines) && lines >= 0) parts.push(`${lines.toLocaleString()} lines`);
+    const averageChars = Number(description.average_chars_per_line);
+    if (Number.isFinite(averageChars) && averageChars > 0) parts.push(`${Math.round(averageChars)} chars/line`);
+    const format = String(description.format || "").trim();
+    if (format) parts.push(format.toUpperCase());
+    return parts.join(" · ");
+}
+
 function fileProgressLabel(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
     if (!state) return "";
@@ -629,6 +658,7 @@ export default function DashboardWorkspace(props) {
                                 const thumbnail = assets.thumbnail;
                                 const videoPreview = assets.video_preview;
                                 const textPreview = preview.text_preview_content;
+                                const descriptionLabel = formatFileDescription(file.description);
                                 return <div key={file.id}
                                     data-selection-id={itemKey}
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
@@ -684,6 +714,7 @@ export default function DashboardWorkspace(props) {
                                         <div className="min-w-0 flex-1">
                                             <p className="truncate text-xs font-medium text-[#edf2ee]" title={file.name}>{file.name}</p>
                                             <p className="mt-1 truncate text-[10px] text-[#818d84]">{formatFileSize(file.size)}</p>
+                                            {descriptionLabel && <p className="mt-1 truncate text-[10px] text-[#a0b0a5]" title={descriptionLabel}>{descriptionLabel}</p>}
                                         </div>
                                         {!isTrash && <button type="button" data-selection-ignore
                                             onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
@@ -794,6 +825,7 @@ export default function DashboardWorkspace(props) {
                                     ?? (Array.isArray(file.flinks) ? file.flinks.length : undefined);
                                 const parsedTotalParts = totalPartsValue == null ? Number.NaN : Number(totalPartsValue);
                                 const totalParts = Number.isFinite(parsedTotalParts) ? Math.max(0, Math.trunc(parsedTotalParts)) : null;
+                                const descriptionLabel = formatFileDescription(file.description);
                                 const isLast = index === filteredFiles.length - 1;
                                 const itemKey = `file:${file.id}`;
                                 const isSelected = selectedItems.has(itemKey);
@@ -848,6 +880,7 @@ export default function DashboardWorkspace(props) {
                                             >
                                                 {file.name}
                                             </button>)}
+                                            {descriptionLabel && <p className="mt-1 truncate text-[10px] text-[#a0b0a5]" title={descriptionLabel}>{descriptionLabel}</p>}
                                             <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[#858585] sm:hidden">
                                                 <span>ID {file.id ?? "—"}</span>
                                                 <span>{formatFileSize(file.size)}</span>
