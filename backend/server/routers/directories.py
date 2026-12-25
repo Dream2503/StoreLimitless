@@ -253,6 +253,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                     yield json.dumps({
                         "type": "preview_job",
                         "file_id": str(file_id),
+                        "generation": generation,
                         "status": str((job or {}).get("status") or "processing"),
                         "message": str((job or {}).get("message") or ""),
                     }, separators=(",", ":")) + "\n"
@@ -285,6 +286,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                         yield json.dumps({
                             "type": "file_metadata",
                             "file_id": file_id,
+                            "generation": generation,
                             "kind": record.get("kind"),
                             "metadata": record,
                             "text_preview_content": text_preview,
