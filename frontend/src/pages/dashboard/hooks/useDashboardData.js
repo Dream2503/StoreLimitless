@@ -126,7 +126,7 @@ export default function useDashboardData(currentFolder, navigate) {
         const path = normalizeDirectoryPath(directoryPath);
         const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}&refresh=true`, token);
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
-        return {path, directoryRecords, fileRecords};
+        return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
 
     /** Fetch the complete tree and account storage total in one API request. */
@@ -363,6 +363,77 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? folderRecordsRef.current.find((directory) => normalizeDirectoryPath(directory.path) === path)?.directory_id
             ?? readPersistedDirectoryId(token, path);
         if (targetDirectoryId != null) writePersistedDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
+
+        // The listing is already rendered. Fetch the directory ZIP metadata separately
+        // and merge each file's preview as soon as its shard is available.
+        if (targetDirectoryId != null
+            && result.metadata?.status === "ready"
+            && Array.isArray(result.metadata?.archives)
+            && result.metadata.archives.length > 0) {
+            void (async () => {
+                let reader = null;
+                try {
+                    const response = await fetch(
+                        `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/stream`,
+                        {headers: {Authorization: `Bearer ${token}`}, cache: "no-store"}
+                    );
+                    if (!response.ok || !response.body) return;
+                    reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let buffer = "";
+                    while (true) {
+                        if (getToken() !== token || requestVersion !== treeVersionRef.current) {
+                            await reader.cancel();
+                            return;
+                        }
+                        const {value, done} = await reader.read();
+                        if (done) break;
+                        buffer += decoder.decode(value, {stream: true});
+                        const lines = buffer.split("\\n");
+                        buffer = lines.pop() || "";
+                        for (const line of lines) {
+                            if (!line) continue;
+                            let event;
+                            try { event = JSON.parse(line); } catch { continue; }
+                            if (event.type === "directory_metadata") {
+                                const stats = event.statistics || {};
+                                const counts = {
+                                    directory_count: Math.max(0, Number(stats.total_directories) || 0),
+                                    file_count: Math.max(0, Number(stats.total_files) || 0),
+                                };
+                                setDirectoryMetadata((current) => current.map((item) =>
+                                    normalizeDirectoryPath(item.path) === path
+                                        ? {...item, ...counts}
+                                        : item
+                                ));
+                                writePersistedDirectoryCounts(token, targetDirectoryId, counts, path);
+                            } else if (event.type === "file_metadata") {
+                                const assets = event.assets || {};
+                                setFiles((current) => current.map((item) =>
+                                    String(item.id) === String(event.file_id)
+                                        ? {
+                                            ...item,
+                                            preview: {
+                                                ...(event.metadata || {}),
+                                                text_preview_content: event.text_preview_content ?? null,
+                                            },
+                                            preview_assets: {
+                                                thumbnail: assets.thumbnail ? `${API_URL}${assets.thumbnail}` : null,
+                                                video_preview: assets.video_preview ? `${API_URL}${assets.video_preview}` : null,
+                                            },
+                                        }
+                                        : item
+                                ));
+                            }
+                        }
+                    }
+                } catch (error) {
+                    console.warn("Directory preview metadata stream failed:", error);
+                } finally {
+                    reader?.releaseLock?.();
+                }
+            })();
+        }
         writePersistedDirectoryCountsFromRecords(token, freshFolders);
         const nextLoadedPaths = new Set(loadedDirectoryPathsRef.current);
         nextLoadedPaths.add(path);
