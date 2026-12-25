@@ -129,8 +129,8 @@ async def copy_file_to_directory(
     )
     await copied.save()
     try:
-        from core.directory_metadata import refresh_directory_archive
-        await refresh_directory_archive(copied)
+        from core.directory_metadata import schedule_directory_archive_refresh
+        await schedule_directory_archive_refresh(copied)
     except Exception as error:
         write_log(
             "WARNING", Database, "DIRECTORY PREVIEW", user.username,
