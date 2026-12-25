@@ -91,7 +91,7 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                 "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                str(output),
+                "-threads", "1", str(output),
             ]
             try:
                 _run(command, timeout=60)
