@@ -553,8 +553,8 @@ async def download_torrent_tasks(
                 model.links = references
                 await model.save(mark_metadata_dirty=False)
                 try:
-                    from core.directory_metadata import refresh_directory_archive
-                    await refresh_directory_archive(model, local_path)
+                    from core.directory_metadata import schedule_directory_archive_refresh
+                    await schedule_directory_archive_refresh(model)
                 except Exception as metadata_error:
                     write_log(
                         "WARNING", storage, "DIRECTORY PREVIEW", file.username,
