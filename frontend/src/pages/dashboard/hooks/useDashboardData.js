@@ -443,6 +443,7 @@ export default function useDashboardData(currentFolder, navigate) {
                                         ? {...item, preview_processing: {
                                             status: String(event.status || "processing"),
                                             message: String(event.message || ""),
+                                            generation: Number(event.generation) || 0,
                                         }}
                                         : item
                                 ));
@@ -468,7 +469,9 @@ export default function useDashboardData(currentFolder, navigate) {
                                                 ...(event.metadata || {}),
                                                 text_preview_content: event.text_preview_content ?? null,
                                             },
-                                            preview_processing: null,
+                                            preview_processing: item.preview_processing
+                                                && Number(event.generation || 0) <= Number(item.preview_processing.generation || 0)
+                                                ? item.preview_processing : null,
                                             preview_assets: {
                                                 thumbnail: null,
                                                 thumbnail_url: thumbnailUrl,
