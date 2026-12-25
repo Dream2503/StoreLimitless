@@ -86,3 +86,13 @@ def test_directory_archive_keeps_manifest_entry_when_source_is_missing(tmp_path)
     assert record["preview_error"] == "FileNotFoundError"
     metadata, _ = read_archive_asset(archives[0], record["metadata"])
     assert json.loads(metadata)["file_id"] == 99
+
+
+def test_backfill_requires_ffmpeg_only_for_video_directories(monkeypatch):
+    from scripts.backfill_directory_metadata import _require_video_tools
+
+    monkeypatch.setattr("scripts.backfill_directory_metadata.shutil.which", lambda _name: None)
+    _require_video_tools([{"name": "notes.txt"}, {"name": "cover.png"}])
+
+    with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
+        _require_video_tools([{"name": "clip.mp4"}])

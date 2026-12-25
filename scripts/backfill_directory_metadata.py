@@ -21,6 +21,23 @@ import tempfile
 from core.directory_metadata import build_directory_archives, upload_directory_archives
 
 
+VIDEO_EXTENSIONS = {
+    ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg", ".m2ts", ".flv", ".wmv", ".3gp", ".3g2",
+}
+
+
+def _require_video_tools(files) -> None:
+    """Fail a video-containing directory early when its preview toolchain is missing."""
+    if not any(Path(str(getattr(file, "name", file.get("name", "") if isinstance(file, dict) else ""))).suffix.casefold() in VIDEO_EXTENSIONS for file in files):
+        return
+    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    if missing:
+        raise RuntimeError(
+            "Video preview generation requires " + ", ".join(missing)
+            + ". Install FFmpeg and ensure both executables are on PATH."
+        )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory-id", type=int, help="Process only this directory ID")
@@ -28,12 +45,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Generate ZIPs and report results without uploading")
     parser.add_argument("--force", action="store_true", help="Rebuild directories that already have ready metadata")
     args = parser.parse_args()
-    missing_tools = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
-    if missing_tools:
-        parser.error(
-            "Missing required preview tools: " + ", ".join(missing_tools)
-            + ". Install FFmpeg and ensure both executables are on PATH."
-        )
     if args.directory_id is not None and args.directory_id <= 0:
         parser.error("--directory-id must be a positive integer")
     if args.limit < 0:
@@ -115,6 +126,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
         return "skipped"
 
     files = await File.get_all(username, directory_id=directory_id)
+    _require_video_tools(files)
     direct_folders = await Directory.get_all(username, directory=directory.path)
     sources = []
 
@@ -148,6 +160,8 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     f"File {file.id} was incomplete: downloaded {written} of {expected_total} bytes"
                 )
             await MemoryManager.delete_key(MemoryManager._file_links_key(file))
+            file.links = []
+            file.links_loaded = False
             sources.append(({
                 "id": int(file.id),
                 "name": file.name,
