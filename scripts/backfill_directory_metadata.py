@@ -303,12 +303,8 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             await MemoryManager.delete_key(MemoryManager._file_links_key(file))
             file.links = []
             file.links_loaded = False
-            sources.append(({
-                "id": int(file.id),
-                "name": file.name,
-                "type": file.type,
-                "size": expected_total,
-            }, destination))
+            file_record["size"] = expected_total
+            sources.append((file_record, destination))
 
         print(json.dumps({
             "directory_id": directory_id, "status": "building_archives",

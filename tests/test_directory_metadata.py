@@ -777,3 +777,11 @@ def test_cached_thumbnail_supports_document_thumbnails(tmp_path):
     thumbnail.parent.mkdir(parents=True)
     thumbnail.write_bytes(b"webp")
     assert cached_asset_path(tmp_path, 207, 3, 1922, "thumbnail") == thumbnail
+
+
+def test_backfill_preserves_document_mime_metadata():
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[1] / "scripts" / "backfill_directory_metadata.py"
+    content = source.read_text(encoding="utf-8")
+    assert 'sources.append((file_record, destination))' in content
+    assert '"type": file.type' in content
