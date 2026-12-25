@@ -316,6 +316,14 @@ Required maintenance procedure:
 5. Do not document speculative behavior or claim a feature exists until it is implemented and verified.
 6. If the task cannot update this file, explain the specific blocker in the final report. Do not claim that documentation was updated when it was not.
 
+### Directory preview metadata architecture
+- Directory preview archives are strictly non-recursive: each `directories.metadata` JSONB document points only to packages containing metadata/previews for files directly inside that directory. Child folders are represented as folders and hold their own metadata pointers. Never place descendants' files inside a parent's archive.
+- PostgreSQL remains authoritative for directory/file existence, ownership, and relationships. Archive manifests are derived cache data and include statistics such as immediate file/directory counts. Login and full-tree refresh do not load or extract these preview packages; fetch them only when a directory is opened.
+- Directory archive replacement must upload all new Discord parts through the existing fair `Discord.upload_part()` scheduler and atomically publish new durable message references in `directories.metadata`. Keep the old references until the replacement succeeds. Store Discord message references, never expiring CDN attachment URLs.
+- Metadata streaming must authorize the current account and stream one file record at a time. Preview assets must be served through authenticated backend URLs/cache, not base64 payloads in the listing.
+- New uploads generate previews from the completed local staging source before that source is deleted. Metadata generation must not block the event loop or alter upload cancellation/progress semantics. Bulk upload directory rebuilds should be coalesced. Existing-file backfill runs directory by directory and handles immediate children only.
+- Video preview montages use nine one-second samples at 10% through 90% inclusive, with FFprobe technical metadata and low-resolution muted playback previews. Handle short/corrupt/no-video inputs gracefully and bound worker concurrency for low-memory hosts.
+
 ### Recent implementation notes
 - **2026-12-25:** Video descriptions store parsed stream details in `files.description.metadata`. `describe_remote()` preloads only the complete first and last Discord parts into a bounded cache before FFprobe and rejects any further remote part reads; the backfill utility is `python -m scripts.backfill_video_metadata`. Directory navigation passes the cached description to the player, which reads its dimensions/duration without running another storage metadata probe.
 - **2026-12-25:** File descriptions are stored as JSONB objects with typed fields (width, height, duration_seconds, pages, slides, lines, and average_chars_per_line). Legacy display strings are normalized during migration; backend metadata probes, caches, API responses, and frontend preview/listing hints use the same structured keys.
