@@ -91,25 +91,28 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
     Keep this on the shared implementation so byte-range parsing, Discord streaming,
     content type, and FFprobe invocation do not drift between backfill scripts.
     """
-    from core.directory_metadata import DiscordRangeVideoSource, _run
+    from core.directory_metadata import _run, resolve_public_stream_url
 
     if shutil.which("ffprobe") is None or int(file.size or 0) <= 0:
         return None
 
+    share_id = str(getattr(file, "public_slug", "") or "").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+        raise ValueError(f"File {file.id} has no valid public share ID for range probing")
+
     try:
-        async with DiscordRangeVideoSource(
-            file,
-            max_bytes=VIDEO_RANGE_PROBE_MAX_BYTES,
-        ) as source:
-            result = await asyncio.to_thread(
-                _run,
-                [
-                    "ffprobe", "-v", "error", "-show_format", "-show_streams",
-                    "-show_chapters", "-of", "json", "-seekable", "1", source.url,
-                ],
-                timeout=90,
-            )
-            payload = json.loads(result.stdout.decode("utf-8", "replace"))
+        # Match directory backfill: resolve the live FastAPI public stream URL,
+        # then let FFprobe issue HTTP Range requests directly to that endpoint.
+        source_url = await asyncio.to_thread(resolve_public_stream_url, share_id)
+        result = await asyncio.to_thread(
+            _run,
+            [
+                "ffprobe", "-v", "error", "-show_format", "-show_streams",
+                "-show_chapters", "-of", "json", "-seekable", "1", source_url,
+            ],
+            timeout=90,
+        )
+        payload = json.loads(result.stdout.decode("utf-8", "replace"))
 
         streams = payload.get("streams") or []
         video = next(
@@ -135,7 +138,7 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
                 description["duration_seconds"] = round(seconds, 3)
 
         if description:
-            description["range_bytes_read"] = int(source.budget["used"])
+            description["range_source"] = "public_api"
         return description or None
     except Exception as error:
         print(json.dumps({
