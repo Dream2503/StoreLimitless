@@ -126,6 +126,8 @@ class DiscordRangeVideoSource:
                     "Content-Length": str(size),
                     "Content-Type": "video/x-matroska",
                 })
+            if request.method != "GET":
+                return web.Response(status=405)
             match = re.fullmatch(r"bytes=(\\d+)-(\\d*)", request.headers.get("Range", ""))
             if match is None:
                 return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
