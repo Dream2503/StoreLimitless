@@ -451,7 +451,7 @@ def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monk
 
     video_commands = [
         command for command in commands
-        if command[0] == "ffmpeg" and command[-1].endswith(".mp4")
+        if command[0] == "ffmpeg" and "-map" in command and command[-1].endswith(".mp4")
     ]
     assert len(video_commands) == 1
     assert video_commands[0][video_commands[0].index("-ss") + 1] == "0.000"
@@ -471,7 +471,7 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
 
     video_commands = [
         command for command in commands
-        if command[0] == "ffmpeg" and command[-1].endswith(".mp4")
+        if command[0] == "ffmpeg" and "-map" in command and command[-1].endswith(".mp4")
     ]
     assert len(video_commands) == 1
     assert video_commands[0][video_commands[0].index("-t") + 1] == "1.000000"
