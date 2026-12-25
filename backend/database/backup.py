@@ -232,15 +232,17 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
     # directory backfill can rebuild them with their new stable identifiers.
     if changed:
         connection.execute(
-            """
-            UPDATE public.directories AS directory
-            SET metadata = jsonb_set(
-                COALESCE(directory.metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
-                '{status}', '"stale"'::jsonb, TRUE
-            )
-            FROM pg_temp._backup_directories_id_map AS mapping
-            WHERE directory.id = mapping.new_id
-            """
+            sql.SQL(
+                """
+                UPDATE public.directories AS directory
+                SET metadata = jsonb_set(
+                    COALESCE(directory.metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
+                    '{status}', '"stale"'::jsonb, TRUE
+                )
+                FROM {} AS mapping
+                WHERE directory.id = mapping.new_id
+                """
+            ).format(sql.Identifier("pg_temp", mapping_name))
         )
 
     print(
