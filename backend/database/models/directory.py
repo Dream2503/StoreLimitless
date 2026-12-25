@@ -23,7 +23,7 @@ class Directory(StoreLimitlessModel):
 
     id: int | None = None
     path: Path
-    metadata: dict = Field(default_factory=lambda: {"schema_version": 1, "status": "empty", "generation": 0, "archives": []})
+    metadata: dict = Field(default_factory=lambda: {"schema_version": 2, "status": "empty", "generation": 0, "archives": []})
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     favorite: bool = False

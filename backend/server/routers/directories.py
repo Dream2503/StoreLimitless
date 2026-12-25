@@ -178,7 +178,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     if directory is None or directory.id is None or directory.username != user.username:
         raise HTTPException(status_code=404, detail="Directory not found")
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
-    if metadata.get("status") != "ready":
+    if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))

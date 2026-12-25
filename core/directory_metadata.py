@@ -287,7 +287,7 @@ def build_directory_archives(
             records.append(record)
     files = sorted(records, key=lambda item: item["file_id"])
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "directory_id": int(directory_id),
         "directory_path": directory_path,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -551,7 +551,7 @@ async def get_directory_file_metadata(directory, file_id: int) -> dict[str, Any]
     if directory is None or directory.id is None:
         return None
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
-    if metadata.get("status") != "ready":
+    if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         return None
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"

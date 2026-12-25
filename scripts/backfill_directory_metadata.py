@@ -106,7 +106,12 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
         raise LookupError("Directory was not present in the refreshed account snapshot")
 
     current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
-    if not args.force and current_metadata.get("status") == "ready" and current_metadata.get("archives"):
+    if (
+        not args.force
+        and current_metadata.get("status") == "ready"
+        and int(current_metadata.get("schema_version") or 0) >= 2
+        and current_metadata.get("archives")
+    ):
         return "skipped"
 
     files = await File.get_all(username, directory_id=directory_id)
