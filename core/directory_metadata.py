@@ -1107,7 +1107,7 @@ async def refresh_directory_archive_by_id(username: str, directory_id: int) -> N
                         expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
                         if len(item.links) != expected_parts:
                             raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
-                    await generate_range_video_preview(item, info, staged_video_assets, source_url=source_url)
+                    await generate_range_video_preview(item, info, staged_video_assets, source_url=source_url, sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY)
                     source = root / f"{item.id}.source"
                     source.write_bytes(b"")
                 else:
