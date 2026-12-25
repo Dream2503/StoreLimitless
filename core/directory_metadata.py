@@ -368,6 +368,7 @@ async def generate_range_video_preview(
                         if stream.get("codec_type") == "attachment"
                         and Path(str(stream.get("tags", {}).get("filename") or "")).suffix.lower()
                         in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+                        and int(stream.get("index", -1)) >= 0
                     ]
                     thumbnail_source = "generated_frame"
                     if attached_pictures or attached_files:
