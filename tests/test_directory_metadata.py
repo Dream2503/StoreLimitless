@@ -651,7 +651,7 @@ def test_backfill_and_upload_video_sampling_policies_are_separate():
         UPLOAD_PREVIEW_JOB_DELAY_SECONDS,
     )
 
-    assert BACKFILL_VIDEO_SAMPLE_CONCURRENCY == 9
+    assert BACKFILL_VIDEO_SAMPLE_CONCURRENCY == 1
     assert UPLOAD_VIDEO_SAMPLE_CONCURRENCY == 1
     assert UPLOAD_PREVIEW_START_DELAY_SECONDS >= 1
     assert UPLOAD_PREVIEW_JOB_DELAY_SECONDS >= 5
