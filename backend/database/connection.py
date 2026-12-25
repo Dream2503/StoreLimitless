@@ -233,6 +233,32 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 WHERE trg.tgname = 'trg_storelimitless_invalidate_directory_preview_metadata'
                   AND NOT trg.tgisinternal
                   AND proc.prosrc ILIKE '%clipboard.json%'
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS proc
+                JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                WHERE ns.nspname = 'public'
+                  AND proc.proname = 'storelimitless_reconcile_directory_counts'
+            )
+            AND (SELECT count(*) FROM pg_catalog.pg_proc AS proc
+                 JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                 WHERE ns.nspname = 'public'
+                   AND proc.proname = 'storelimitless_move_directory_tree'
+                   AND proc.proargtypes = '25 20 25'::oidvector) = 1
+            AND (SELECT count(*) FROM pg_catalog.pg_proc AS proc
+                 JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                 WHERE ns.nspname = 'public'
+                   AND proc.proname = 'storelimitless_delete_directory_tree'
+                   AND proc.proargtypes = '25 20'::oidvector) = 1
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS proc
+                JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                WHERE ns.nspname = 'public'
+                  AND proc.proname IN (
+                      'storelimitless_move_directory_tree',
+                      'storelimitless_delete_directory_tree'
+                  )
+                  AND proc.proargtypes NOT IN ('25 20 25'::oidvector, '25 20'::oidvector)
             ) AS ready;
         """
     ).fetchone()
