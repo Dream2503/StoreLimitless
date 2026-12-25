@@ -444,8 +444,7 @@ class MemoryManager:
                     first_name=data["first_name"],
                     last_name=data["last_name"],
                     created_at=datetime.fromisoformat(data["created_at"]),
-                    home_directory_count=int(data.get("home_directory_count", 0) or 0),
-                    home_file_count=int(data.get("home_file_count", 0) or 0),
+                    statistics=loads(data.get("statistics", "{}")) if data.get("statistics") else {},
                 )
 
     @classmethod
@@ -729,10 +728,7 @@ class MemoryManager:
                     "first_name": value.first_name,
                     "last_name": value.last_name,
                     "created_at": value.created_at.isoformat(),
-                    "home_directory_count": str(value.home_directory_count),
-                    "home_file_count": str(value.home_file_count),
-                    "favorite_file_count": str(value.favorite_file_count),
-                    "favorite_folder_count": str(value.favorite_folder_count),
+                    "statistics": dumps(value.statistics),
                 }
                 directory_mapping = {
                     str(directory["id"]): dumps(directory, default=str)
