@@ -164,6 +164,143 @@ async def search(
     return {"files": files, "directories": directories}
 
 
+
+@router.get("/directory/{did}/metadata/stream")
+async def stream_directory_metadata(did: int, user: User = Depends(get_current_user)):
+    """Stream one directory's direct-file metadata and populate its preview asset cache."""
+    import json
+    import tempfile
+    from fastapi.responses import StreamingResponse
+    from core.config import TRANSFER_PATH
+    from core.directory_metadata import download_archive_shard, read_archive_manifest, read_archive_asset, cache_archive_assets
+
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.id is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Directory not found")
+    metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    archives = metadata.get("archives") or []
+    generation = max(0, int(metadata.get("generation") or 0))
+    cache_root = TRANSFER_PATH / "directory-metadata"
+
+    async def events():
+        stats_sent = False
+        emitted: set[str] = set()
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"sl-meta-{did}-") as temporary:
+                root = Path(temporary)
+                for archive in archives:
+                    zip_path = await download_archive_shard(archive, root)
+                    manifest = await to_thread(
+                        cache_archive_assets, zip_path, cache_root, did, generation
+                    )
+                    if not stats_sent:
+                        yield json.dumps({
+                            "type": "directory_metadata",
+                            "directory_id": did,
+                            "generation": generation,
+                            "statistics": manifest.get("statistics") or {},
+                        }, separators=(",", ":")) + "\n"
+                        stats_sent = True
+                    for record in manifest.get("files") or []:
+                        file_id = str(record.get("file_id") or "")
+                        if not file_id or file_id in emitted:
+                            continue
+                        emitted.add(file_id)
+                        text_preview = None
+                        if record.get("text_preview"):
+                            try:
+                                raw, _ = await to_thread(
+                                    read_archive_asset, zip_path, record["text_preview"]
+                                )
+                                text_preview = raw.decode("utf-8", "replace")[:4000]
+                            except Exception:
+                                text_preview = None
+                        yield json.dumps({
+                            "type": "file_metadata",
+                            "file_id": file_id,
+                            "kind": record.get("kind"),
+                            "metadata": record,
+                            "text_preview_content": text_preview,
+                            "assets": {
+                                "thumbnail": f"/auth/directory/{did}/metadata/assets/{file_id}/thumbnail" if record.get("thumbnail") else None,
+                                "video_preview": f"/auth/directory/{did}/metadata/assets/{file_id}/video_preview" if record.get("video_preview") else None,
+                            },
+                        }, separators=(",", ":")) + "\n"
+            if not stats_sent:
+                yield json.dumps({
+                    "type": "directory_metadata",
+                    "directory_id": did,
+                    "generation": generation,
+                    "statistics": {},
+                }, separators=(",", ":")) + "\n"
+            yield json.dumps({"type": "complete"}) + "\n"
+        except Exception as error:
+            write_log(
+                "WARNING", Database, "DIRECTORY METADATA", user.username,
+                f"Metadata stream failed directory_id={did}: {type(error).__name__}: {str(error)[:200]}",
+            )
+            yield json.dumps({
+                "type": "error",
+                "message": "Directory previews could not be loaded.",
+            }) + "\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/directory/{did}/metadata/assets/{fid}/{asset_name}")
+async def get_directory_metadata_asset(
+    did: int, fid: int, asset_name: str, user: User = Depends(get_current_user),
+):
+    """Serve a preview asset only for a direct file in the authenticated directory."""
+    from fastapi.responses import Response
+    from core.config import TRANSFER_PATH
+    from core.directory_metadata import (
+        download_archive_shard, cache_archive_assets, cached_asset_path,
+    )
+
+    if asset_name not in {"thumbnail", "video_preview"}:
+        raise HTTPException(status_code=404, detail="Preview asset not found")
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.id is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Directory not found")
+    current_files = await File.get_all(user.username, directory_id=did)
+    if not any(int(item.id or 0) == fid for item in current_files):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    generation = max(0, int(metadata.get("generation") or 0))
+    cache_root = TRANSFER_PATH / "directory-metadata"
+    cached = cached_asset_path(cache_root, did, generation, fid, asset_name)
+    if cached is None:
+        with tempfile.TemporaryDirectory(prefix=f"sl-asset-{did}-") as temporary:
+            root = Path(temporary)
+            for archive in metadata.get("archives") or []:
+                try:
+                    zip_path = await download_archive_shard(archive, root)
+                    await to_thread(cache_archive_assets, zip_path, cache_root, did, generation)
+                    cached = cached_asset_path(cache_root, did, generation, fid, asset_name)
+                    if cached is not None:
+                        break
+                except Exception as error:
+                    write_log(
+                        "WARNING", Database, "DIRECTORY ASSET", user.username,
+                        f"Could not load preview asset directory_id={did} file_id={fid}: {type(error).__name__}",
+                    )
+    if cached is None:
+        raise HTTPException(status_code=404, detail="Preview asset not found")
+
+    media_type = "video/mp4" if asset_name == "video_preview" else "image/webp"
+    return Response(
+        await to_thread(cached.read_bytes),
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
 @router.get("/directory")
 async def get_directory(
     directory: str,
