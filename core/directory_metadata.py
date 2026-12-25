@@ -316,7 +316,44 @@ class DiscordRangeVideoSource:
         self.runner = None
 
 
-async def generate_range_video_preview(
+async def _validate_preview_stream_url(source_url: str) -> None:
+    """Accept the public stream endpoint on Cloudflare or a local loopback API only."""
+    import ipaddress
+
+    try:
+        parsed = urlsplit(source_url)
+        hostname = (parsed.hostname or "").casefold()
+        port = parsed.port
+        is_local_host = hostname == "localhost"
+        if hostname:
+            try:
+                is_local_host = is_local_host or ipaddress.ip_address(hostname).is_loopback
+            except ValueError:
+                pass
+        is_local = parsed.scheme == "http" and is_local_host
+        is_cloud = (
+            parsed.scheme == "https"
+            and hostname.endswith(".trycloudflare.com")
+            and port is None
+        )
+        if (
+            not (is_local or is_cloud)
+            or not hostname
+            or parsed.username or parsed.password
+            or (is_local and port is not None and not 1 <= port <= 65535)
+            or not re.fullmatch(r"/public/stream/[0-9a-f]{32}", parsed.path)
+            or parsed.query != "external=1"
+            or parsed.fragment
+        ):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Video preview source must be a direct StoreLimitless backend stream URL "
+            "(HTTPS Cloudflare or HTTP loopback)"
+        ) from None
+
+
+def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
     *, source_url: str | None = None,
     max_bytes: int = 256 * 1024 * 1024,
@@ -351,17 +388,7 @@ async def generate_range_video_preview(
             async with AsyncExitStack() as stack:
                 range_source = None
                 if source_url:
-                    parsed = urlsplit(source_url)
-                    if (
-                        parsed.scheme != "https"
-                        or not parsed.hostname
-                        or not parsed.hostname.endswith(".trycloudflare.com")
-                        or parsed.username or parsed.password or parsed.port
-                        or not re.fullmatch(r"/public/stream/[0-9a-f]{32}", parsed.path)
-                        or parsed.query != "external=1"
-                        or parsed.fragment
-                    ):
-                        raise ValueError("Video preview source must be a direct StoreLimitless backend stream URL")
+                    _validate_preview_stream_url(source_url)
                     input_url = source_url
                 else:
                     report("range_server_starting", source="discord_chunks")

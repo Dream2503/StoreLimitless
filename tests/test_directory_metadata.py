@@ -727,3 +727,27 @@ def test_public_stream_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
         )
     asyncio.run(run())
     assert sum(stage == "ffprobe_started" for stage, _ in events) == 1
+
+
+
+def test_preview_stream_url_accepts_local_loopback_api():
+    from core.directory_metadata import _validate_preview_stream_url
+
+    _validate_preview_stream_url(
+        "http://127.0.0.1:8000/public/stream/" + "a" * 32 + "?external=1"
+    )
+    _validate_preview_stream_url(
+        "http://localhost:8000/public/stream/" + "b" * 32 + "?external=1"
+    )
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.com/public/stream/" + "a" * 32 + "?external=1",
+    "http://192.168.1.10:8000/public/stream/" + "a" * 32 + "?external=1",
+    "https://example.com/public/stream/" + "a" * 32 + "?external=1",
+])
+def test_preview_stream_url_rejects_non_backend_hosts(url):
+    from core.directory_metadata import _validate_preview_stream_url
+
+    with pytest.raises(ValueError, match="direct StoreLimitless backend stream URL"):
+        _validate_preview_stream_url(url)

@@ -229,9 +229,16 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
 
             destination = root / f"{int(file.id)}.source"
             expected_total = file_record["size"]
+            await file.ensure_links()
+            expected_parts = (expected_total + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+            if len(file.links) != expected_parts:
+                raise OSError(
+                    f"File {file.id} has {len(file.links)} loaded chunks; expected {expected_parts} "
+                    f"for {expected_total} bytes"
+                )
             written = 0
             with destination.open("wb") as output:
-                for index in range(len(file.links)):
+                for index in range(expected_parts):
                     expected = min(
                         int(Discord.MAX_SIZE),
                         max(0, expected_total - index * int(Discord.MAX_SIZE)),
