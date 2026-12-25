@@ -182,17 +182,24 @@ async def main() -> int:
                 (args.file_id, args.overwrite),
             ).fetchall()
         else:
-            rows = connection.execute(
-                """
+            query = """
                 SELECT f.id, f.directory_id, f.username, f.name, f.type, f.size, f.description
                 FROM public.files AS f
                 WHERE f.deleted_at IS NULL
-                  AND (%s IS NULL OR f.directory_id = %s)
-                  AND (%s OR f.description IS NULL)
-                ORDER BY f.username, f.directory_id, f.id;
-                """,
-                (args.directory_id, args.directory_id, args.overwrite),
-            ).fetchall()
+            """
+            parameters: list[Any] = []
+
+            # Only add the predicate when a directory was requested. Passing
+            # None to "%s IS NULL" leaves PostgreSQL unable to infer its type.
+            if args.directory_id is not None:
+                query += " AND f.directory_id = %s"
+                parameters.append(args.directory_id)
+
+            if not args.overwrite:
+                query += " AND f.description IS NULL"
+
+            query += " ORDER BY f.username, f.directory_id, f.id;"
+            rows = connection.execute(query, parameters).fetchall()
 
     if args.limit:
         rows = rows[:args.limit]
