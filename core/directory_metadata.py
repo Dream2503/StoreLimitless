@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 MAX_THUMBNAIL_EDGE = 360
 MAX_TEXT_BYTES = 16 * 1024
@@ -30,6 +31,25 @@ VIDEO_SAMPLE_SECONDS = 1.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
+
+
+def resolve_public_stream_url(share_id: str) -> str:
+    """Resolve the current backend tunnel and build a direct, range-capable stream URL."""
+    if not re.fullmatch(r"[0-9a-f]{32}", str(share_id)):
+        raise ValueError("Invalid StoreLimitless public share ID")
+    with urlopen("https://cdn.storelimitless.workers.dev/api/current-upstream", timeout=10) as response:
+        payload = json.loads(response.read(64 * 1024).decode("utf-8"))
+    api_url = str(payload.get("api_url") or "").rstrip("/")
+    parsed = urlsplit(api_url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or not parsed.hostname.endswith(".trycloudflare.com")
+        or parsed.username or parsed.password or parsed.port
+        or parsed.path or parsed.query or parsed.fragment
+    ):
+        raise ValueError("CDN registry returned an invalid backend tunnel URL")
+    return f"{api_url}/public/stream/{share_id}?external=1"
 
 
 def _run(command: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess:
@@ -245,12 +265,14 @@ async def generate_range_video_preview(
                     parsed = urlsplit(source_url)
                     if (
                         parsed.scheme != "https"
-                        or parsed.hostname != "cdn.storelimitless.workers.dev"
-                        or not re.fullmatch(r"/s/[0-9a-f]{32}", parsed.path)
-                        or parsed.query
+                        or not parsed.hostname
+                        or not parsed.hostname.endswith(".trycloudflare.com")
+                        or parsed.username or parsed.password or parsed.port
+                        or not re.fullmatch(r"/public/stream/[0-9a-f]{32}", parsed.path)
+                        or parsed.query != "external=1"
                         or parsed.fragment
                     ):
-                        raise ValueError("Video preview source must be a canonical StoreLimitless CDN share URL")
+                        raise ValueError("Video preview source must be a direct StoreLimitless backend stream URL")
                     input_url = source_url
                 else:
                     range_source = await stack.enter_async_context(
@@ -743,11 +765,14 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                 if _kind(item.name, item.type or "") == "video" and not (
                     local_source is not None and local_source.is_file() and not local_source.is_symlink()
                 ):
-                    await item.ensure_links()
-                    expected_parts = (max(0, int(item.size or 0)) + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
-                    if len(item.links) != expected_parts:
-                        raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
-                    await generate_range_video_preview(item, info, staged_video_assets)
+                    share_id = str(getattr(item, "public_slug", "") or "").strip()
+                    source_url = resolve_public_stream_url(share_id) if re.fullmatch(r"[0-9a-f]{32}", share_id) else None
+                    if source_url is None:
+                        await item.ensure_links()
+                        expected_parts = (max(0, int(item.size or 0)) + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                        if len(item.links) != expected_parts:
+                            raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
+                    await generate_range_video_preview(item, info, staged_video_assets, source_url=source_url)
                     source = root / f"{item.id}.source"
                     source.write_bytes(b"")
                     sources.append((info, source))
