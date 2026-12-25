@@ -116,6 +116,24 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
         shutil.rmtree(clip_dir, ignore_errors=True)
 
 
+def _video_thumbnail(source: Path, destination: Path, duration: float) -> bool:
+    """Extract one low-resolution representative frame for the grid card."""
+    if shutil.which("ffmpeg") is None or duration <= 0:
+        return False
+    timestamp = min(max(0.0, duration * 0.1), max(0.0, duration - 0.05))
+    try:
+        _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{timestamp:.3f}", "-i", str(source), "-frames:v", "1",
+            "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+            "-an", "-c:v", "libwebp", "-quality", "72", str(destination),
+        ], timeout=45)
+        return destination.exists() and destination.stat().st_size > 0
+    except Exception:
+        destination.unlink(missing_ok=True)
+        return False
+
+
 def _image_preview(source: Path, destination: Path) -> bool:
     try:
         from PIL import Image, ImageOps
@@ -214,11 +232,13 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
             record["text_preview"] = target.relative_to(output_dir).as_posix()
     elif kind == "video":
         record["video_metadata"] = _probe(source)
-        target = root / "preview.mp4"
         duration = float(record["video_metadata"].get("duration_seconds") or 0)
+        target = root / "preview.mp4"
         if _video_montage(source, target, duration):
             record["video_preview"] = target.relative_to(output_dir).as_posix()
-        record["thumbnail"] = None
+        thumbnail = root / "thumbnail.webp"
+        if _video_thumbnail(source, thumbnail, duration):
+            record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
     metadata_path = root / "metadata.json"
     metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     record["metadata"] = metadata_path.relative_to(output_dir).as_posix()
@@ -342,16 +362,20 @@ async def _upload_archive(path: Path, username: str, directory_id: int, shard_in
 async def upload_directory_archives(
     directory_id: int, username: str, archive_paths: list[Path], manifest: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Upload new shards, then atomically publish pointers on the directory."""
+    """Upload all new ZIP shards, then atomically publish their durable pointers."""
     archives = []
     for index, path in enumerate(archive_paths, start=1):
         item = await _upload_archive(path, username, directory_id, index)
-        item["file_count"] = len(manifest.get("files") or [])
+        try:
+            with zipfile.ZipFile(path, "r") as zipped:
+                shard_manifest = json.loads(zipped.read("manifest.json"))
+            item["file_count"] = len(shard_manifest.get("files") or [])
+        except Exception:
+            item["file_count"] = 0
         archives.append(item)
     from backend.database.models import Directory
     await Directory.set_metadata_archives(username, directory_id, archives, manifest)
     return archives
-
 
 async def refresh_directory_archive(file_record, source_path: str | Path) -> None:
     """Rebuild one parent directory's non-recursive archive after an original upload."""
@@ -381,15 +405,103 @@ async def refresh_directory_archive(file_record, source_path: str | Path) -> Non
         archives, manifest = await asyncio.to_thread(
             build_directory_archives, directory.id, str(directory.path), sources, root / "package"
         )
-        manifest["statistics"]["total_directories"] = int(directory.directory_count)
+        manifest["statistics"]["total_directories"] = len(await Directory.get_all(file_record.username, directory=directory.path))
         await upload_directory_archives(directory.id, file_record.username, archives, manifest)
-
-
-def upload_archive_sync_placeholder() -> None:
-    """Marker for the async Discord storage adapter, implemented in core below."""
-    return
 
 
 async def generate_file_preview(source: str | Path, file_record: dict[str, Any], workspace: str | Path) -> dict[str, Any]:
     """Generate one file's assets in a worker thread."""
     return await asyncio.to_thread(_generate_one, Path(source), file_record, Path(workspace))
+
+
+async def download_archive_shard(archive: dict[str, Any], workspace: str | Path) -> Path:
+    """Reassemble one ZIP shard from its ordered durable Discord message references."""
+    from core.discord_storage import Discord
+
+    archive_id = str(archive.get("archive_id") or "directory")
+    if not archive_id.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("Invalid directory archive identifier")
+    expected_size = int(archive.get("size") or 0)
+    links = archive.get("links") or []
+    if expected_size <= 0 or not isinstance(links, list) or not links:
+        raise ValueError("Directory archive reference is incomplete")
+    destination = Path(workspace) / f"{archive_id}.zip"
+    remaining = expected_size
+    with destination.open("wb") as output:
+        for reference in links:
+            length = min(int(Discord.MAX_SIZE), remaining)
+            if length <= 0:
+                raise ValueError("Directory archive contains excess chunk references")
+            chunk = await Discord.download(str(reference), length)
+            if len(chunk) != length:
+                raise OSError("Directory archive chunk has an unexpected size")
+            output.write(chunk)
+            remaining -= length
+    if remaining:
+        raise OSError("Directory archive is missing one or more chunks")
+    return destination
+
+
+def read_archive_manifest(path: str | Path) -> dict[str, Any]:
+    """Read and validate the manifest at the root of a directory ZIP shard."""
+    with zipfile.ZipFile(path, "r") as zipped:
+        value = json.loads(zipped.read("manifest.json"))
+    if not isinstance(value, dict) or not isinstance(value.get("files"), list):
+        raise ValueError("Invalid directory preview archive manifest")
+    return value
+
+
+def read_archive_asset(path: str | Path, relative: str) -> tuple[bytes, str]:
+    """Read a ZIP member after rejecting absolute paths and traversal components."""
+    from pathlib import PurePosixPath
+
+    candidate = PurePosixPath(str(relative))
+    if candidate.is_absolute() or not candidate.parts or any(
+        part in {"", ".", ".."} for part in candidate.parts
+    ):
+        raise ValueError("Invalid directory preview asset path")
+    with zipfile.ZipFile(path, "r") as zipped:
+        info = zipped.getinfo(candidate.as_posix())
+        if info.file_size > 64 * 1024 * 1024:
+            raise ValueError("Preview asset exceeds the permitted size")
+        payload = zipped.read(info)
+    return payload, mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+
+
+def cache_archive_assets(
+    archive_path: str | Path, cache_root: str | Path, directory_id: int, generation: int,
+) -> dict[str, Any]:
+    """Extract only manifest-declared preview assets into a generation-scoped cache."""
+    root = Path(cache_root) / str(int(directory_id)) / str(int(generation))
+    manifest = read_archive_manifest(archive_path)
+    for record in manifest["files"]:
+        file_id = int(record.get("file_id") or 0)
+        if file_id <= 0:
+            continue
+        for key in ("thumbnail", "video_preview", "text_preview"):
+            relative = record.get(key)
+            if not relative:
+                continue
+            payload, _ = read_archive_asset(archive_path, relative)
+            suffix = Path(str(relative)).suffix.lower()
+            target = root / str(file_id) / f"{key}{suffix}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + ".tmp")
+            temporary.write_bytes(payload)
+            os.replace(temporary, target)
+    return manifest
+
+
+def cached_asset_path(
+    cache_root: str | Path, directory_id: int, generation: int, file_id: int, asset_name: str,
+) -> Path | None:
+    """Resolve a cache path for a supported asset without accepting user paths."""
+    extensions = {"thumbnail": ".webp", "video_preview": ".mp4", "text_preview": ".txt"}
+    suffix = extensions.get(asset_name)
+    if suffix is None:
+        return None
+    candidate = (
+        Path(cache_root) / str(int(directory_id)) / str(int(generation))
+        / str(int(file_id)) / f"{asset_name}{suffix}"
+    )
+    return candidate if candidate.is_file() else None
