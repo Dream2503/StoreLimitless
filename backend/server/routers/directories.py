@@ -178,6 +178,8 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     if directory is None or directory.id is None or directory.username != user.username:
         raise HTTPException(status_code=404, detail="Directory not found")
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    if metadata.get("status") != "ready":
+        raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
@@ -277,6 +279,8 @@ async def get_directory_metadata_asset(
         raise HTTPException(status_code=404, detail="File not found")
 
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    if metadata.get("status") != "ready":
+        raise HTTPException(status_code=404, detail="Preview asset not found")
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
     cached = cached_asset_path(cache_root, did, generation, fid, asset_name)
