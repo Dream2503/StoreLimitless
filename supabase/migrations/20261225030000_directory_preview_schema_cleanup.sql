@@ -152,21 +152,25 @@ DECLARE
     parent_path TEXT;
 BEGIN
     IF TG_TABLE_NAME = 'files' THEN
-        IF TG_OP <> 'INSERT' AND OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
-            UPDATE public.directories
-            SET metadata = jsonb_set(
-                COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
-                '{status}', '"stale"'::jsonb, TRUE
-            )
-            WHERE id = OLD.directory_id;
+        IF TG_OP <> 'INSERT' THEN
+            IF OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
+                UPDATE public.directories
+                SET metadata = jsonb_set(
+                    COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                    '{status}', '"stale"'::jsonb, TRUE
+                )
+                WHERE id = OLD.directory_id;
+            END IF;
         END IF;
-        IF TG_OP <> 'DELETE' AND NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
-            UPDATE public.directories
-            SET metadata = jsonb_set(
-                COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
-                '{status}', '"stale"'::jsonb, TRUE
-            )
-            WHERE id = NEW.directory_id;
+        IF TG_OP <> 'DELETE' THEN
+            IF NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
+                UPDATE public.directories
+                SET metadata = jsonb_set(
+                    COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                    '{status}', '"stale"'::jsonb, TRUE
+                )
+                WHERE id = NEW.directory_id;
+            END IF;
         END IF;
         IF TG_OP = 'DELETE' THEN
             RETURN OLD;
