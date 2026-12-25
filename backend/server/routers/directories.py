@@ -913,7 +913,13 @@ async def file_delete(fid: int, user: User = Depends(get_current_user)) -> JSONR
     if file.username != user.username:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    parent_directory_id = int(file.directory_id)
     await file.move_to_trash()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Trash preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Moved file to trash id={fid} name={file.name!r}")
     return JSONResponse({"message": "File moved to trash"})
 
@@ -946,7 +952,13 @@ async def permanently_delete(fid: int, user: User = Depends(get_current_user)) -
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
+    parent_directory_id = int(file.directory_id)
     await file.delete()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Permanent-delete preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Permanently deleted file id={fid} name={file.name!r} bytes={file.size}")
     return JSONResponse({"message": "Permanently deleted"})
 
@@ -982,7 +994,13 @@ async def restore_file(fid: int, user: User = Depends(get_current_user)) -> JSON
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
+    parent_directory_id = int(file.directory_id)
     await file.restore()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Restore preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Restored file id={fid} name={file.name!r}")
     return JSONResponse({"message": "Restored"})
 
