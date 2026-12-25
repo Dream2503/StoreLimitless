@@ -20,6 +20,7 @@ from typing import Any
 MAX_THUMBNAIL_EDGE = 360
 MAX_TEXT_BYTES = 16 * 1024
 MAX_FILES_PER_SHARD = 40
+MAX_PREVIEW_ASSET_BYTES = 32 * 1024 * 1024
 MAX_SHARD_BYTES = 48 * 1024 * 1024
 VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_WIDTH = 426
@@ -454,6 +455,11 @@ async def download_archive_shard(archive: dict[str, Any], workspace: str | Path)
     links = archive.get("links") or []
     if expected_size <= 0 or not isinstance(links, list) or not links:
         raise ValueError("Directory archive reference is incomplete")
+    expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+    if len(links) != expected_parts:
+        raise ValueError(
+            f"Directory archive has {len(links)} chunk references; expected {expected_parts}"
+        )
     destination = Path(workspace) / f"{archive_id}.zip"
     remaining = expected_size
     with destination.open("wb") as output:
@@ -493,7 +499,7 @@ def read_archive_asset(path: str | Path, relative: str) -> tuple[bytes, str]:
         raise ValueError("Invalid directory preview asset path")
     with zipfile.ZipFile(path, "r") as zipped:
         info = zipped.getinfo(candidate.as_posix())
-        if info.file_size > 64 * 1024 * 1024:
+        if info.file_size > MAX_PREVIEW_ASSET_BYTES:
             raise ValueError("Preview asset exceeds the permitted size")
         payload = zipped.read(info)
     return payload, mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
@@ -512,6 +518,7 @@ def cache_archive_assets(
     temporary_manifest = manifest_cache.with_name(manifest_cache.name + ".tmp")
     temporary_manifest.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
     os.replace(temporary_manifest, manifest_cache)
+    declared_members = set()
     for record in manifest["files"]:
         file_id = int(record.get("file_id") or 0)
         if file_id <= 0:
@@ -520,6 +527,9 @@ def cache_archive_assets(
             relative = record.get(key)
             if not relative:
                 continue
+            if relative in declared_members:
+                raise ValueError("Directory preview manifest contains a duplicate asset path")
+            declared_members.add(relative)
             payload, _ = read_archive_asset(archive_path, relative)
             suffix = Path(str(relative)).suffix.lower()
             target = root / str(file_id) / f"{key}{suffix}"
@@ -558,6 +568,10 @@ async def get_directory_file_metadata(directory, file_id: int) -> dict[str, Any]
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
     generation_root = cache_root / str(int(directory.id)) / str(generation)
+    from backend.database.models import File
+    current_files = await File.get_all(directory.username, directory_id=directory.id)
+    if not any(int(item.id or 0) == int(file_id) and item.deleted_at is None for item in current_files):
+        return None
 
     for archive in metadata.get("archives") or []:
         archive_id = str(archive.get("archive_id") or "")
