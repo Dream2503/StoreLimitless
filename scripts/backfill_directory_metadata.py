@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 from pathlib import Path
 from threading import Thread
@@ -163,18 +164,17 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             }
 
             if _kind(file.name, file.type or "") == "video":
-                await file.ensure_links()
-                expected_parts = (
-                    file_record["size"] + int(Discord.MAX_SIZE) - 1
-                ) // int(Discord.MAX_SIZE)
-                if len(file.links) != expected_parts:
-                    raise OSError(
-                        f"File {file.id} has {len(file.links)} chunks; expected {expected_parts}"
+                share_id = str(getattr(file, "public_slug", "") or "").strip()
+                if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+                    raise ValueError(
+                        f"File {file.id} has no valid public share ID; cannot generate a range preview"
                     )
+                share_url = f"https://cdn.storelimitless.workers.dev/s/{share_id}"
                 video_record = await generate_range_video_preview(
                     file,
                     file_record,
                     staged_video_assets,
+                    source_url=share_url,
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
