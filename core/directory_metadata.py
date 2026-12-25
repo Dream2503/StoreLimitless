@@ -400,18 +400,22 @@ async def generate_range_video_preview(
                                 ], timeout=45)
                                 if not extracted_attachment.is_file() or not extracted_attachment.stat().st_size:
                                     raise RuntimeError("Embedded image attachment extraction produced an empty file")
-                                await asyncio.to_thread(_run, [
-                                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                    "-i", str(extracted_attachment), "-frames:v", "1",
-                                    "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
-                                    "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
-                                ], timeout=45)
-                                if not thumbnail.is_file() or not thumbnail.stat().st_size:
-                                    raise RuntimeError("Embedded image attachment conversion produced an empty image")
-                                thumbnail_source = "embedded_attachment"
                             except Exception as error:
-                                thumbnail.unlink(missing_ok=True)
                                 report("embedded_thumbnail_unavailable", error=str(error)[:500])
+                            else:
+                                try:
+                                    await asyncio.to_thread(_run, [
+                                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                        "-i", str(extracted_attachment), "-frames:v", "1",
+                                        "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                                        "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                                    ], timeout=45)
+                                    if not thumbnail.is_file() or not thumbnail.stat().st_size:
+                                        raise RuntimeError("Embedded image attachment conversion produced an empty image")
+                                    thumbnail_source = "embedded_attachment"
+                                except Exception as error:
+                                    thumbnail.unlink(missing_ok=True)
+                                    report("embedded_thumbnail_unavailable", error=str(error)[:500])
                             finally:
                                 extracted_attachment.unlink(missing_ok=True)
                     if thumbnail_source != "embedded_attachment":
