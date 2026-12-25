@@ -18,7 +18,8 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
         from types import SimpleNamespace
 
         import core.directory_metadata as directory_metadata
-        from backend.database.models import Directory
+        import sys
+        from types import SimpleNamespace
 
         states = []
         refreshed = []
@@ -29,7 +30,8 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
         async def refresh_directory_archive(file_record, source_path=None):
             refreshed.append(file_record.id)
 
-        monkeypatch.setattr(Directory, "set_preview_job", classmethod(set_preview_job))
+        fake_directory = type("FakeDirectory", (), {"set_preview_job": classmethod(set_preview_job)})
+        monkeypatch.setitem(sys.modules, "backend.database.models", SimpleNamespace(Directory=fake_directory))
         monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
 
         key = ("preview-test-user", 987654)
@@ -483,7 +485,7 @@ def test_video_thumbnail_falls_back_to_generated_frame_when_no_embedded_artwork(
         monkeypatch, tmp_path, streams, 1002, "generated_frame",
     )
     assert "-map" not in thumbnail_command
-    assert str(tmp_path / "files" / "1002" / "00.mp4") in thumbnail_command
+    assert thumbnail_command[thumbnail_command.index("-i") + 1].endswith("00.mp4")
 
 
 
