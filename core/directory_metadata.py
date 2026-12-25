@@ -500,6 +500,8 @@ def build_directory_archives(
     files_dir = base / "payload"
     staged_assets = base / "staged-video-assets"
     staged_records: dict[str, dict[str, Any]] = {}
+    if not staged_assets.exists():
+        staged_assets = base.parent / "staged-video-assets"
     if staged_assets.exists():
         for staged_file in staged_assets.rglob("*"):
             if not staged_file.is_file() or staged_file.name != "metadata.json":
