@@ -296,9 +296,11 @@ async def get_directory_metadata_asset(
     cache_root = TRANSFER_PATH / "directory-metadata"
     cached = cached_asset_path(cache_root, did, generation, fid, asset_name)
     if cached is None:
-        with tempfile.TemporaryDirectory(prefix=f"sl-asset-{did}-") as temporary:
-            root = Path(temporary)
-            for archive in metadata.get("archives") or []:
+        for archive in metadata.get("archives") or []:
+            # A file belongs to one shard. Discard each unsuccessful shard
+            # immediately rather than keeping all earlier ZIPs on disk.
+            with tempfile.TemporaryDirectory(prefix=f"sl-asset-{did}-") as temporary:
+                root = Path(temporary)
                 try:
                     zip_path = await download_archive_shard(archive, root)
                     await to_thread(cache_archive_assets, zip_path, cache_root, did, generation)
