@@ -135,11 +135,11 @@ DROP TRIGGER IF EXISTS trg_storelimitless_user_stats_files ON public.files;
 DROP TRIGGER IF EXISTS trg_storelimitless_user_stats_directories ON public.directories;
 
 CREATE TRIGGER trg_storelimitless_user_stats_files
-AFTER INSERT OR UPDATE OR DELETE ON public.files
+AFTER INSERT OR DELETE OR UPDATE OF username, directory_id, deleted_at, tags, name ON public.files
 FOR EACH ROW EXECUTE FUNCTION public.storelimitless_refresh_user_statistics_trigger();
 
 CREATE TRIGGER trg_storelimitless_user_stats_directories
-AFTER INSERT OR UPDATE OR DELETE ON public.directories
+AFTER INSERT OR DELETE OR UPDATE OF username, path, deleted_at, tags ON public.directories
 FOR EACH ROW EXECUTE FUNCTION public.storelimitless_refresh_user_statistics_trigger();
 
 -- Any content/tree mutation invalidates the affected directory's derived ZIP pointer.
