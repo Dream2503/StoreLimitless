@@ -954,7 +954,6 @@ async def replace_text_file_content(
         total_size = 0
         previous_links = list(file.links)
         previous_size = file.size
-        previous_description = file.description
         previous_modified_at = file.modified_at
 
         try:
@@ -980,6 +979,14 @@ async def replace_text_file_content(
 
             file.modified_at = datetime.now(timezone.utc)
             await file.update()
+            try:
+                from core.directory_metadata import refresh_directory_archive
+                await refresh_directory_archive(file, file_path)
+            except Exception as metadata_error:
+                write_log(
+                    "WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                    f"Edited-file preview generation deferred for file_id={file.id}: {type(metadata_error).__name__}",
+                )
             write_log(
                 "INFO",
                 Database,
@@ -999,7 +1006,6 @@ async def replace_text_file_content(
         except HTTPException:
             file.links = previous_links
             file.size = previous_size
-            file.description = previous_description
             file.modified_at = previous_modified_at
             raise
         except Exception as error:
