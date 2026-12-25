@@ -562,6 +562,13 @@ def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monk
     assert "-r" not in video_commands[0]
     assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
     assert record["video_metadata"]["preview_mode"] == "full_video"
+    # A single full-length clip must be copied directly, not remuxed through
+    # the concat demuxer, which can produce a truncated timeline.
+    assert not any(
+        command[0] == "ffmpeg" and "-f" in command
+        and command[command.index("-f") + 1] == "concat"
+        for command in commands
+    )
 
 
 def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_path):
