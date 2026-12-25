@@ -617,6 +617,30 @@ try:
 
             """
                 )
+        connection.execute("""
+            ALTER TABLE public.directories
+                ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
+                '{"schema_version":1,"status":"empty","generation":0,"archives":[]}'::jsonb;
+            ALTER TABLE public.directories
+                DROP CONSTRAINT IF EXISTS ck_directories_metadata_object;
+            ALTER TABLE public.directories
+                ADD CONSTRAINT ck_directories_metadata_object
+                CHECK (jsonb_typeof(metadata) = 'object') NOT VALID;
+            ALTER TABLE public.directories VALIDATE CONSTRAINT ck_directories_metadata_object;
+            ALTER TABLE public.users
+                ADD COLUMN IF NOT EXISTS statistics JSONB NOT NULL DEFAULT
+                '{"home":{"directory_count":0,"file_count":0},"favorites":{"file_count":0,"directory_count":0}}'::jsonb;
+            ALTER TABLE public.users
+                DROP CONSTRAINT IF EXISTS ck_users_statistics_object;
+            ALTER TABLE public.users
+                ADD CONSTRAINT ck_users_statistics_object
+                CHECK (
+                    jsonb_typeof(statistics) = 'object'
+                    AND jsonb_typeof(statistics->'home') = 'object'
+                    AND jsonb_typeof(statistics->'favorites') = 'object'
+                ) NOT VALID;
+            ALTER TABLE public.users VALIDATE CONSTRAINT ck_users_statistics_object;
+        """)
         _ensure_file_description_schema(connection)
         _ensure_session_schema(connection)
         # Positive device_sessions records supersede the old revocation-marker table.
