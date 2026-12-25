@@ -56,7 +56,6 @@ def _probe_media(path: Path) -> dict[str, Any] | None:
         payload = json.loads(result.stdout)
         streams = payload.get("streams") or []
         video = next((item for item in streams if item.get("codec_type") == "video"), None)
-        audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
         fmt = payload.get("format") or {}
         description: dict[str, Any] = {}
         if video:
@@ -74,12 +73,6 @@ def _probe_media(path: Path) -> dict[str, Any] | None:
                     description["duration_seconds"] = round(seconds, 3)
             except (TypeError, ValueError):
                 pass
-        if video and video.get("codec_name"):
-            description["video_codec"] = str(video["codec_name"])
-        if audio and audio.get("codec_name"):
-            description["audio_codec"] = str(audio["codec_name"])
-        if audio and audio.get("channels") is not None:
-            description["audio_channels"] = int(audio["channels"])
         return description or None
     except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
         return None
@@ -97,6 +90,8 @@ def describe_file(path: Path, name: str, mime_type: str) -> dict[str, Any] | Non
         except Exception:
             return None
 
+    # Media descriptions intentionally contain only duration and, for video, dimensions.
+    # Codec and channel details are omitted to keep the description compact.
     if mime.startswith(("video/", "audio/")) or suffix in {
         ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg",
         ".m2ts", ".flv", ".wmv", ".3gp", ".3g2", ".mp3", ".m4a", ".aac", ".flac",
