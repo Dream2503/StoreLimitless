@@ -477,6 +477,8 @@ def read_archive_manifest(path: str | Path) -> dict[str, Any]:
         value = json.loads(zipped.read("manifest.json"))
     if not isinstance(value, dict) or not isinstance(value.get("files"), list):
         raise ValueError("Invalid directory preview archive manifest")
+    if int(value.get("schema_version") or 0) < 2:
+        raise ValueError("Unsupported directory preview archive schema version")
     return value
 
 
