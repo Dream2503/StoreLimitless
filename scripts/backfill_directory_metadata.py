@@ -41,20 +41,35 @@ def parse_args() -> argparse.Namespace:
 async def _start_runtime() -> Thread:
     """Initialize the same local cache and Discord services used by the API."""
     await MemoryManager.initialize()
-    await Discord.initialize_download_session()
-    thread = Thread(target=Discord.main, daemon=True, name="storelimitless-backfill-discord")
-    thread.start()
-    deadline = monotonic() + 90
-    while not Discord.ready:
-        if Discord.startup_error is not None:
-            raise RuntimeError("Discord could not initialize") from Discord.startup_error
-        if not thread.is_alive():
-            raise RuntimeError("Discord client stopped before becoming ready")
-        if monotonic() >= deadline:
-            raise TimeoutError("Timed out waiting for the Discord storage client to become ready")
-        await asyncio.sleep(0.25)
-    return thread
-
+    thread = None
+    try:
+        await Discord.initialize_download_session()
+        Discord.ready = False
+        Discord.startup_error = None
+        thread = Thread(target=Discord.main, daemon=True, name="storelimitless-backfill-discord")
+        thread.start()
+        deadline = monotonic() + 90
+        while not Discord.ready:
+            if Discord.startup_error is not None:
+                raise RuntimeError("Discord could not initialize") from Discord.startup_error
+            if not thread.is_alive():
+                raise RuntimeError("Discord client stopped before becoming ready")
+            if monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for the Discord storage client to become ready")
+            await asyncio.sleep(0.25)
+        return thread
+    except Exception:
+        if thread is not None and thread.is_alive():
+            try:
+                await asyncio.wait_for(Discord.shutdown(), timeout=5)
+            except Exception:
+                pass
+            await asyncio.to_thread(thread.join, 5)
+        try:
+            await Discord.close_download_session()
+        finally:
+            await MemoryManager.close()
+        raise
 
 async def _load_account(username: str) -> None:
     """Populate one account's process-local Directory/File models from PostgreSQL."""
@@ -171,12 +186,11 @@ async def main() -> int:
         print("No active directories matched the requested scope.")
         return 0
 
-    runtime_started = False
+    discord_thread = None
     failures = 0
     completed = skipped = dry_runs = 0
     try:
-        await _start_runtime()
-        runtime_started = True
+        discord_thread = await _start_runtime()
         usernames = sorted({str(row["username"]) for row in rows})
         for username in usernames:
             await _load_account(username)
@@ -214,11 +228,15 @@ async def main() -> int:
         }), flush=True)
         return 1 if failures else 0
     finally:
-        if runtime_started:
+        if discord_thread is not None:
             try:
-                await Discord.shutdown()
-            finally:
+                await asyncio.wait_for(Discord.shutdown(), timeout=10)
+            except Exception:
+                pass
+            await asyncio.to_thread(discord_thread.join, 10)
+            try:
                 await Discord.close_download_session()
+            finally:
                 await MemoryManager.close()
 
 
