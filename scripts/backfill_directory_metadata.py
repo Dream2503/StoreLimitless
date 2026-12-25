@@ -172,12 +172,26 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     )
                 # Bypass the browser-facing /s/{id} route and Vercel redirect.
                 # Resolve the current tunnel so FFmpeg sends Range requests straight to FastAPI.
+                print(json.dumps({
+                    "directory_id": directory_id, "file_id": int(file.id),
+                    "status": "resolving_stream_url",
+                }, separators=(",", ":")), flush=True)
                 stream_url = resolve_public_stream_url(share_id)
+
+                def report_video_progress(stage: str, details: dict) -> None:
+                    print(json.dumps({
+                        "directory_id": directory_id,
+                        "file_id": int(file.id),
+                        "status": stage,
+                        **details,
+                    }, separators=(",", ":")), flush=True)
+
                 video_record = await generate_range_video_preview(
                     file,
                     file_record,
                     staged_video_assets,
                     source_url=stream_url,
+                    progress_callback=report_video_progress,
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
@@ -258,6 +272,10 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 "size": expected_total,
             }, destination))
 
+        print(json.dumps({
+            "directory_id": directory_id, "status": "building_archives",
+            "source_files": len(sources),
+        }, separators=(",", ":")), flush=True)
         archive_paths, manifest = await asyncio.to_thread(
             build_directory_archives,
             directory_id,
@@ -266,6 +284,11 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             root / "package",
             total_directories=len(direct_folders),
         )
+        print(json.dumps({
+            "directory_id": directory_id, "status": "archives_built",
+            "shards": len(archive_paths),
+            "archive_bytes": sum(path.stat().st_size for path in archive_paths),
+        }, separators=(",", ":")), flush=True)
         # The archive builder recreates payload/ from scratch. Restore range-generated
         # video assets after the reset so the video sidecars keep valid asset paths.
         payload_root = root / "package" / "payload"
@@ -288,9 +311,16 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             "dry_run": bool(args.dry_run),
         }
         if args.dry_run:
+            print(json.dumps({
+                "directory_id": directory_id, "status": "dry_run_complete",
+            }, separators=(",", ":")), flush=True)
             print(json.dumps(summary, separators=(",", ":")), flush=True)
             return "dry_run"
 
+        print(json.dumps({
+            "directory_id": directory_id, "status": "uploading_archives",
+            "shards": len(archive_paths),
+        }, separators=(",", ":")), flush=True)
         await upload_directory_archives(directory_id, username, archive_paths, manifest)
         print(json.dumps({**summary, "status": "uploaded"}, separators=(",", ":")), flush=True)
         return "uploaded"
