@@ -3,7 +3,6 @@ import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 500;
-const IDLE_POLL_INTERVAL_MS = 5000;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
 
 
