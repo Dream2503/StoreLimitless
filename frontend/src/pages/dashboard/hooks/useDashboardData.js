@@ -46,27 +46,46 @@ function directoryResponseParts(data) {
     return {directoryRecords, fileRecords};
 }
 
+const DASHBOARD_TREE_REQUEST_TIMEOUT_MS = 45000;
+
 async function getJSON(url, token) {
-    const response = await fetch(url, {
-        headers: {Authorization: `Bearer ${token}`}, cache: "no-store",
-    });
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+        () => controller.abort(),
+        DASHBOARD_TREE_REQUEST_TIMEOUT_MS,
+    );
 
-    let data;
     try {
-        data = await response.json();
-    } catch {
-        data = null;
-    }
+        const response = await fetch(url, {
+            headers: {Authorization: `Bearer ${token}`},
+            cache: "no-store",
+            signal: controller.signal,
+        });
 
-    if (response.status === 401) {
-        const error = new Error("Your session has expired. Please sign in again.");
-        error.status = 401;
+        let data;
+        try {
+            data = await response.json();
+        } catch {
+            data = null;
+        }
+
+        if (response.status === 401) {
+            const error = new Error("Your session has expired. Please sign in again.");
+            error.status = 401;
+            throw error;
+        }
+        if (!response.ok) {
+            throw new Error(data?.detail || data?.message || `Request failed (${response.status}).`);
+        }
+        return data;
+    } catch (error) {
+        if (error?.name === "AbortError") {
+            throw new Error("Loading your files and favorites timed out after 45 seconds. Check that the backend is reachable, then retry.");
+        }
         throw error;
+    } finally {
+        window.clearTimeout(timeoutId);
     }
-    if (!response.ok) {
-        throw new Error(data?.detail || data?.message || `Request failed (${response.status}).`);
-    }
-    return data;
 }
 
 /**
