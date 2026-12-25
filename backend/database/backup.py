@@ -81,6 +81,7 @@ def _create_id_map(
     ).fetchone()[0]
 
     if not changed:
+        connection.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(mapping_name)))
         print(
             f"{table_name}: IDs above {reserved_max_id} are already continuous "
             f"from {compaction_start_id}. Reserved IDs were left unchanged."
@@ -226,10 +227,29 @@ def _compact_directory_ids(connection: psycopg.Connection[Any]) -> int:
             )
         )
 
+    # Archive manifests embed directory_id inside every Discord ZIP shard.
+    # Renumbering the owning row would make cache/archive ownership checks fail.
+    # Invalidate all non-reserved IDs in this same transaction so the normal
+    # directory backfill can rebuild them with their new stable identifiers.
+    if changed:
+        connection.execute(
+            sql.SQL(
+                """
+                UPDATE public.directories AS directory
+                SET metadata = jsonb_set(
+                    COALESCE(directory.metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
+                    '{status}', '"stale"'::jsonb, TRUE
+                )
+                FROM {} AS mapping
+                WHERE directory.id = mapping.new_id
+                """
+            ).format(sql.Identifier("pg_temp", mapping_name))
+        )
+
     print(
         f"{DIRECTORY_TABLE}: compacted {changed} non-reserved ID(s) "
         f"from {DIRECTORY_COMPACTION_START_ID}; reserved IDs 1.."
-        f"{DIRECTORY_RESERVED_MAX_ID} and file references preserved."
+        f"{DIRECTORY_RESERVED_MAX_ID}, file references preserved, preview archives invalidated."
     )
     return changed
 

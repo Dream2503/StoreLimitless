@@ -40,6 +40,44 @@ EDITABLE_TEXT_EXTENSIONS = {
 }
 
 
+async def _refresh_directory_archives(username: str, directory_ids: set[int]) -> list[int]:
+    """Rebuild each affected directory once after a group of successful mutations."""
+    if not directory_ids:
+        return []
+    from core.directory_metadata import refresh_directory_archive
+    refreshed: list[int] = []
+    for directory_id in sorted(directory_ids):
+        directory = await Directory.get(username, did=directory_id)
+        if directory is None or directory.id is None:
+            continue
+        files = await File.get_all(username, directory_id=directory_id)
+        if files:
+            # The archive builder uses the record to locate the parent and
+            # includes all direct children from the current database snapshot.
+            await refresh_directory_archive(files[0])
+        else:
+            await _refresh_empty_directory_archive(username, directory_id)
+        refreshed.append(directory_id)
+    return refreshed
+
+
+async def _refresh_empty_directory_archive(username: str, directory_id: int) -> None:
+    """Publish an empty manifest when mutations remove the directory's final file."""
+    import asyncio
+    import tempfile
+    from core.directory_metadata import build_directory_archives, upload_directory_archives
+    directory = await Directory.get(username, did=directory_id)
+    if directory is None or directory.id is None:
+        return
+    folders = await Directory.get_all(username, directory=directory.path)
+    with tempfile.TemporaryDirectory(prefix=f"sl-preview-empty-{directory_id}-") as tmp:
+        archives, manifest = await asyncio.to_thread(
+            build_directory_archives, directory_id, str(directory.path), [],
+            Path(tmp) / "package", total_directories=len(folders),
+        )
+        await upload_directory_archives(directory_id, username, archives, manifest)
+
+
 def _file_record(file: File) -> dict[str, object]:
     """Serialize file metadata without provider URLs, exposing only the link count."""
 
@@ -130,6 +168,13 @@ async def create_folder(
         username=user.username,
     )
     await folder.save()
+    parent = await Directory.get(user.username, path=folder.path.parent)
+    if parent is not None and parent.id is not None:
+        try:
+            await _refresh_directory_archives(user.username, {int(parent.id)})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Parent preview refresh deferred after folder creation: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Created directory id={folder.id} path={folder.path}")
     return JSONResponse({
         "message": "Folder created successfully",
@@ -598,7 +643,13 @@ async def rename_file(fid: int, name: str = Query(..., min_length=1, max_length=
             raise HTTPException(status_code=409, detail="A file with that name already exists in this directory")
 
         old_name: str = file.name
+        parent_directory_id = int(file.directory_id)
         await _update_file_fields(file, name=clean_name)
+        try:
+            await _refresh_directory_archives(user.username, {parent_directory_id})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Rename preview refresh deferred for file_id={fid}: {type(error).__name__}")
         write_log("INFO", Database, "FILESYSTEM", user.username, f"Renamed file id={fid} old_name={old_name!r} new_name={clean_name!r}")
 
     return JSONResponse({"message": "File renamed successfully", "id": fid, "name": file.name})
@@ -635,6 +686,13 @@ async def rename_directory(did: int, name: str = Query(..., min_length=1, max_le
         raise HTTPException(status_code=409, detail="A folder with that name already exists")
 
     await _rewrite_directory_tree_path(user, directory, new_path)
+    parent_directory = await Directory.get(user.username, path=new_path.parent)
+    if parent_directory is not None and parent_directory.id is not None:
+        try:
+            await _refresh_directory_archives(user.username, {int(parent_directory.id)})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Parent preview refresh deferred after directory rename: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Renamed directory id={did} old_path={old_path} new_path={new_path}")
     return JSONResponse({
         "message": "Directory renamed successfully",
@@ -690,7 +748,14 @@ async def _move_file_to_directory(user: User, fid: int, destination: Directory, 
             suffix += 1
             final_name = f"{stem}({suffix}){extension}"
 
+    source_directory_id = int(file.directory_id)
     await _update_file_fields(file, name=final_name, directory_id=destination.id, refresh_metadata=refresh_metadata)
+    if refresh_metadata:
+        try:
+            await _refresh_directory_archives(user.username, {source_directory_id, int(destination.id)})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Move preview refresh deferred for file_id={fid}: {type(error).__name__}")
     return {
         "status": "moved", "type": "file", "id": fid, "name": file.name,
         "message": "File moved successfully", "directory_id": destination.id,
@@ -735,6 +800,13 @@ async def _move_directory_to_destination(user: User, did: int, destination: Dire
         raise HTTPException(status_code=409, detail=f'A folder named "{new_path.name}" already exists in the destination')
 
     await _rewrite_directory_tree_path(user, source, new_path)
+    parent_directory = await Directory.get(user.username, path=new_path.parent)
+    if parent_directory is not None and parent_directory.id is not None:
+        try:
+            await _refresh_directory_archives(user.username, {int(parent_directory.id)})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Parent preview refresh deferred after directory move: {type(error).__name__}")
     return {
         "status": "moved", "type": "folder", "id": did, "name": new_path.name,
         "message": "Directory moved successfully", "path": str(new_path),
@@ -792,6 +864,7 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
     moved: list[dict[str, object]] = []
     unchanged: list[dict[str, object]] = []
     failed: list[dict[str, object]] = []
+    affected_directory_ids: set[int] = set()
     seen: set[tuple[str, int]] = set()
 
     for item_type, item_id in validated_items:
@@ -803,11 +876,19 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
         seen.add(identity)
 
         try:
-            result: dict[str, object] = await (
-                _move_file_to_directory(user, cast("int", item_id), destination, refresh_metadata=False)
-                if item_type == "file"
-                else _move_directory_to_destination(user, cast("int", item_id), destination)
-            )
+            if item_type == "file":
+                existing_file = await File.get(user.username, fid=cast("int", item_id), load_links=False)
+                if existing_file is None or existing_file.username != user.username:
+                    raise HTTPException(status_code=404, detail="File not found")
+                source_directory_id = int(existing_file.directory_id)
+                result = await _move_file_to_directory(
+                    user, cast("int", item_id), destination, refresh_metadata=False
+                )
+                if result.get("status") != "unchanged":
+                    affected_directory_ids.add(source_directory_id)
+                    affected_directory_ids.add(int(destination.id))
+            else:
+                result = await _move_directory_to_destination(user, cast("int", item_id), destination)
 
             if result.get("status") == "unchanged":
                 unchanged.append(result)
@@ -823,8 +904,13 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
                 "status_code": error.status_code,
             })
 
-    if any(item.get("type") == "file" for item in moved):
+    if affected_directory_ids:
         MemoryManager.mark_metadata_dirty(user.username)
+        try:
+            await _refresh_directory_archives(user.username, affected_directory_ids)
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Bulk move preview refresh deferred: {type(error).__name__}")
 
     write_log(
         "INFO" if not failed else "WARNING",
@@ -855,7 +941,13 @@ async def file_delete(fid: int, user: User = Depends(get_current_user)) -> JSONR
     if file.username != user.username:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    parent_directory_id = int(file.directory_id)
     await file.move_to_trash()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Trash preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Moved file to trash id={fid} name={file.name!r}")
     return JSONResponse({"message": "File moved to trash"})
 
@@ -888,7 +980,13 @@ async def permanently_delete(fid: int, user: User = Depends(get_current_user)) -
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
+    parent_directory_id = int(file.directory_id)
     await file.delete()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Permanent-delete preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Permanently deleted file id={fid} name={file.name!r} bytes={file.size}")
     return JSONResponse({"message": "Permanently deleted"})
 
@@ -924,7 +1022,13 @@ async def restore_file(fid: int, user: User = Depends(get_current_user)) -> JSON
     if file is None or file.username != user.username:
         raise HTTPException(status_code=404, detail="File not found")
 
+    parent_directory_id = int(file.directory_id)
     await file.restore()
+    try:
+        await _refresh_directory_archives(user.username, {parent_directory_id})
+    except Exception as error:
+        write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                  f"Restore preview refresh deferred for file_id={fid}: {type(error).__name__}")
     write_log("INFO", Database, "FILESYSTEM", user.username, f"Restored file id={fid} name={file.name!r}")
     return JSONResponse({"message": "Restored"})
 

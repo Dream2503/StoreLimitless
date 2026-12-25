@@ -99,7 +99,6 @@ def test_backfill_requires_ffmpeg_only_for_video_directories(monkeypatch):
     with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
         _require_video_tools([{"name": "opaque.bin", "type": "video/x-matroska"}])
 
-
 def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_metadata_default():
     from pathlib import Path
 
@@ -134,3 +133,26 @@ def test_image_extension_fallback_works_with_generic_mime():
     from core.directory_metadata import _kind
 
     assert _kind("cover.png", "application/octet-stream") == "image"
+
+def test_directory_archive_empty_folder_manifest_has_zero_files(tmp_path):
+    archives, manifest = build_directory_archives(
+        99, "/home/empty", [], tmp_path / "empty-package", total_directories=3,
+    )
+    assert len(archives) == 1
+    assert manifest["statistics"] == {"total_files": 0, "total_directories": 3}
+    archive_manifest = read_archive_manifest(archives[0])
+    assert archive_manifest["files"] == []
+    assert archive_manifest["directory_id"] == 99
+
+
+def test_directory_archive_manifest_uses_current_directory_identity(tmp_path):
+    source = tmp_path / "video.txt"
+    source.write_text("content", encoding="utf-8")
+    archives, _ = build_directory_archives(
+        812, "/home/renamed", [
+            ({"id": 51, "name": "video.txt", "type": "text/plain", "size": 7}, source)
+        ], tmp_path / "identity-package",
+    )
+    manifest = read_archive_manifest(archives[0])
+    assert manifest["directory_id"] == 812
+    assert manifest["directory_path"] == "/home/renamed"
