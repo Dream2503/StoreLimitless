@@ -389,7 +389,33 @@ export default function useDashboardData(currentFolder, navigate) {
             file_count: freshFiles.length,
         };
         setFolderRecords((current) => [...current.filter((folder) => folder.is_deleted || parentDirectoryPath(folder.path) !== path), ...freshFolders,]);
-        setFiles((current) => [...current.filter((file) => file.is_deleted || (file.directory || "") !== displayPath), ...freshFiles,]);
+        setFiles((current) => {
+            const existingById = new Map(current
+                .filter((file) => file?.id != null)
+                .map((file) => [String(file.id), file]));
+            const mergedFreshFiles = freshFiles.map((file) => {
+                const previous = existingById.get(String(file.id));
+                if (!previous) return file;
+
+                // Directory refreshes update the listing before the preview
+                // metadata stream arrives. Keep already-loaded preview state so
+                // revisiting a directory never blanks thumbnails/video previews.
+                return {
+                    ...previous,
+                    ...file,
+                    preview: file.preview ?? previous.preview,
+                    preview_processing: file.preview_processing ?? previous.preview_processing,
+                    preview_assets: {
+                        ...(previous.preview_assets || {}),
+                        ...(file.preview_assets || {}),
+                    },
+                };
+            });
+            return [
+                ...current.filter((file) => file.is_deleted || (file.directory || "") !== displayPath),
+                ...mergedFreshFiles,
+            ];
+        });
         setDirectoryMetadata((current) => {
             const byPath = new Map(current.map((directory) => [
                 normalizeDirectoryPath(directory.path),
@@ -492,9 +518,12 @@ export default function useDashboardData(currentFolder, navigate) {
                                                 && Number(event.generation || 0) <= Number(item.preview_processing.generation || 0)
                                                 ? item.preview_processing : null,
                                             preview_assets: {
-                                                thumbnail: null,
+                                                ...(item.preview_assets || {}),
+                                                thumbnail: item.preview_assets?.thumbnail_url === thumbnailUrl
+                                                    ? item.preview_assets.thumbnail : null,
                                                 thumbnail_url: thumbnailUrl,
-                                                video_preview: null,
+                                                video_preview: item.preview_assets?.video_preview_url === videoPreviewUrl
+                                                    ? item.preview_assets.video_preview : null,
                                                 video_preview_url: videoPreviewUrl,
                                             },
                                         }
