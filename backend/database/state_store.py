@@ -396,8 +396,6 @@ class MemoryManager:
                             favorite=bool(record.get("favorite", False)),
                             tags=list(record.get("tags") or []),
                             public_slug=str(record.get("public_slug") or ""),
-                            directory_count=int(record.get("directory_count", 0) or 0),
-                            file_count=int(record.get("file_count", 0) or 0),
                             metadata=dict(record.get("metadata") or {}),
                             username=cast("str", record["username"]),
                         )
@@ -415,7 +413,6 @@ class MemoryManager:
                             name=cast("str", record["name"]),
                             type=cast("str", record["type"]),
                             size=cast("int", record["size"]),
-                            description=record.get("description"),
                             favorite=bool(record.get("favorite", False)),
                             tags=list(record.get("tags") or []),
                             resume_state=dict(record.get("resume_state") or {}),
@@ -477,8 +474,6 @@ class MemoryManager:
                 "favorite": bool(record.get("favorite", False)),
                 "tags": list(record.get("tags") or []),
                 "public_slug": str(record.get("public_slug") or ""),
-                "directory_count": int(record.get("directory_count", 0) or 0),
-                "file_count": int(record.get("file_count", 0) or 0),
                 "metadata": dict(record.get("metadata") or {}),
                 "username": str(record.get("username") or username),
                 "is_deleted": bool(record.get("deleted_at")),
@@ -500,7 +495,6 @@ class MemoryManager:
                 "name": str(record.get("name") or ""),
                 "type": str(record.get("type") or ""),
                 "size": int(record.get("size") or 0),
-                "description": record.get("description"),
                 "favorite": bool(record.get("favorite", False)),
                 "tags": list(record.get("tags") or []),
                 "resume_state": dict(record.get("resume_state") or {}),
@@ -669,7 +663,7 @@ class MemoryManager:
                             SELECT id, path, modified_at, deleted_at,
                                    COALESCE(tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
                                    COALESCE(tags, '[]'::jsonb) AS tags,
-                                   public_slug, directory_count, file_count, metadata, username
+                                   public_slug, metadata, username
                             FROM directories
                             WHERE username = %s;
                             """,
@@ -683,7 +677,6 @@ class MemoryManager:
                                    f.name,
                                    f.type,
                                    f.size,
-                                   f.description,
                                    COALESCE(f.tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
                                    COALESCE(f.tags, '[]'::jsonb) AS tags,
                                    f.resume_state,
