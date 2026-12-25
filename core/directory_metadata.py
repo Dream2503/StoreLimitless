@@ -31,7 +31,16 @@ BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
 
 
 def _run(command: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess:
-    return subprocess.run(command, check=True, capture_output=True, timeout=timeout)
+    try:
+        return subprocess.run(command, check=True, capture_output=True, timeout=timeout)
+    except subprocess.CalledProcessError as error:
+        stderr = (error.stderr or b"").decode("utf-8", "replace").strip()
+        stdout = (error.stdout or b"").decode("utf-8", "replace").strip()
+        detail = stderr or stdout or "no diagnostic output"
+        executable = Path(command[0]).name if command else "subprocess"
+        raise RuntimeError(
+            f"{executable} exited with status {error.returncode}: {detail[-1600:]}"
+        ) from error
 
 
 def _probe(path: Path) -> dict[str, Any]:
@@ -261,7 +270,7 @@ async def generate_range_video_preview(
         except Exception as error:
             record["preview_warnings"] = {
                 "video_preview": "range_sampling_failed",
-                "error": str(error)[:240],
+                "error": str(error)[:1600],
             }
             record["video_metadata"]["range_sampling_error"] = str(error)[:240]
     _enforce_preview_asset_size(record, output_dir)
