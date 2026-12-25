@@ -229,16 +229,21 @@ def test_file_level_range_composes_ranges_across_discord_chunks(monkeypatch):
         size=25, links=["chunk-0", "chunk-1", "chunk-2"], username="tester",
     )
 
-    async def fake_ensure_links():
+    from core.discord_storage import Discord
+    monkeypatch.setattr(Discord, "MAX_SIZE", 10)
+
+    async def fake_ensure_links(self):
         return None
 
-    async def fake_stream_part(index, expected_size, start, end, **kwargs):
+    async def fake_stream_part(self, index, expected_size, start, end, **kwargs):
         assert kwargs.get("require_partial") is True
         base = index * 10
         yield bytes(range(base + start, base + end + 1))
 
-    monkeypatch.setattr(file, "ensure_links", fake_ensure_links)
-    monkeypatch.setattr(file, "stream_part", fake_stream_part)
+    # File is a Pydantic model, so patch methods on its class rather than
+    # assigning undeclared attributes to an individual model instance.
+    monkeypatch.setattr(File, "ensure_links", fake_ensure_links)
+    monkeypatch.setattr(File, "stream_part", fake_stream_part)
 
     async def run():
         received = bytearray()
