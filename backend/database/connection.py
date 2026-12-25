@@ -208,7 +208,6 @@ def _ensure_preview_metadata_schema(connection) -> None:
                           'home_directory_count', 'home_file_count',
                           'favorite_file_count', 'favorite_folder_count'
                       ))
-                      OR (c.relname = 'files' AND a.attname = 'description')
                   )
             )
             AND EXISTS (
