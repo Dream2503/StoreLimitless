@@ -434,7 +434,65 @@ export default function useDashboardData(currentFolder, navigate) {
                             if (!line) continue;
                             let event;
                             try { event = JSON.parse(line); } catch { continue; }
-
+                            if (event.type === "error") {
+                                throw new Error(event.message || "Directory preview metadata could not be loaded.");
+                            }
+                            if (event.type === "directory_metadata") {
+                                const stats = event.statistics || {};
+                                const counts = {
+                                    directory_count: Math.max(0, Number(stats.total_directories) || 0),
+                                    file_count: Math.max(0, Number(stats.total_files) || 0),
+                                };
+                                setDirectoryMetadata((current) => current.map((item) =>
+                                    normalizeDirectoryPath(item.path) === path ? {...item, ...counts} : item
+                                ));
+                                writePersistedDirectoryCounts(token, targetDirectoryId, counts, path);
+                            } else if (event.type === "file_metadata") {
+                                const assets = event.assets || {};
+                                const thumbnailUrl = assets.thumbnail ? `${API_URL}${assets.thumbnail}` : null;
+                                const videoPreviewUrl = assets.video_preview ? `${API_URL}${assets.video_preview}` : null;
+                                setFiles((current) => current.map((item) =>
+                                    String(item.id) === String(event.file_id)
+                                        ? {
+                                            ...item,
+                                            preview: {
+                                                ...(event.metadata || {}),
+                                                text_preview_content: event.text_preview_content ?? null,
+                                            },
+                                            preview_assets: {
+                                                thumbnail: null,
+                                                thumbnail_url: thumbnailUrl,
+                                                video_preview: null,
+                                                video_preview_url: videoPreviewUrl,
+                                            },
+                                        }
+                                        : item
+                                ));
+                                if (thumbnailUrl) {
+                                    void fetch(thumbnailUrl, {
+                                        headers: {Authorization: `Bearer ${token}`},
+                                        cache: "force-cache",
+                                        signal: streamController.signal,
+                                    }).then(async (assetResponse) => {
+                                        if (!assetResponse.ok) return null;
+                                        return URL.createObjectURL(await assetResponse.blob());
+                                    }).then((objectUrl) => {
+                                        if (!objectUrl) return;
+                                        previewObjectUrlsRef.current.add(objectUrl);
+                                        if (streamController.signal.aborted || getToken() !== token || requestVersion !== treeVersionRef.current) {
+                                            URL.revokeObjectURL(objectUrl);
+                                            previewObjectUrlsRef.current.delete(objectUrl);
+                                            return;
+                                        }
+                                        setFiles((current) => current.map((item) =>
+                                            String(item.id) === String(event.file_id)
+                                                && item.preview_assets?.thumbnail_url === thumbnailUrl
+                                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: objectUrl}}
+                                                : item
+                                        ));
+                                    }).catch(() => {});
+                                }
+                            }
                         }
                     }
                     const finalLine = buffer.trim();
