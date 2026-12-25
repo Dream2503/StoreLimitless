@@ -360,14 +360,18 @@ async def generate_range_video_preview(
                     attached_pictures = [
                         stream for stream in streams
                         if (
-                            stream.get("codec_type") == "video"
-                            and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
-                        ) or (
-                            stream.get("codec_type") == "attachment"
-                            and str(stream.get("tags", {}).get("filename") or "").lower().endswith(
-                                (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+                            (
+                                stream.get("codec_type") == "video"
+                                and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
+                            )
+                            or (
+                                stream.get("codec_type") == "attachment"
+                                and str(stream.get("tags", {}).get("filename") or "").lower().endswith(
+                                    (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+                                )
                             )
                         )
+                        and stream.get("index") is not None
                     ]
                     thumbnail_source = "generated_frame"
                     if attached_pictures:
