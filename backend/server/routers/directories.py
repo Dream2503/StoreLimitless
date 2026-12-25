@@ -354,7 +354,7 @@ async def get_directory_metadata_asset(
         raise HTTPException(status_code=404, detail="File not found")
 
     metadata = await _refresh_directory_preview_pointer(directory)
-    if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
+    if metadata.get("status") not in {"ready", "processing", "failed"} or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=404, detail="Preview asset not found")
     generation = max(0, int(metadata.get("generation") or 0))
     if requested_generation is not None and requested_generation != generation:
