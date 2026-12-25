@@ -144,6 +144,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
 
     with tempfile.TemporaryDirectory(prefix=f"sl-dir-{directory_id}-") as temporary:
         root = Path(temporary)
+        staged_video_assets = root / "staged-video-assets"
         for file in files:
             if file.id is None or file.name in {".clipboard.json", ".__folder__"}:
                 continue
@@ -173,7 +174,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 video_record = await generate_range_video_preview(
                     file,
                     file_record,
-                    root / "package" / "payload",
+                    staged_video_assets,
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
@@ -260,6 +261,17 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             root / "package",
             total_directories=len(direct_folders),
         )
+        # The archive builder recreates payload/ from scratch. Restore range-generated
+        # video assets after the reset so the video sidecars keep valid asset paths.
+        payload_root = root / "package" / "payload"
+        if staged_video_assets.exists():
+            for staged_file in staged_video_assets.rglob("*"):
+                if staged_file.is_file():
+                    relative = staged_file.relative_to(staged_video_assets)
+                    target = payload_root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(staged_file, target)
+
         summary = {
             "directory_id": directory_id,
             "username": username,
