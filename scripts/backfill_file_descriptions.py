@@ -101,7 +101,8 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
     async def handle(request):
         if request.method == "HEAD":
             return web.Response(headers={"Accept-Ranges": "bytes", "Content-Length": str(size)})
-        match = re.fullmatch(r"bytes=(\\d+)-(\\d*)", request.headers.get("Range", ""))
+        range_header = request.headers.get("Range", "")
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_header)
         if request.method != "GET" or match is None:
             return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
         start = int(match.group(1))
@@ -174,7 +175,26 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
             if description:
                 description["range_bytes_read"] = budget["used"]
             return description or None
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError):
+        except subprocess.CalledProcessError as error:
+            stderr = (error.stderr or "").strip()
+            stdout = (error.stdout or "").strip()
+            print(json.dumps({
+                "file_id": int(getattr(file, "id", 0) or 0),
+                "probe": "ffprobe_failed",
+                "exit_code": error.returncode,
+                "stderr": stderr[-1200:],
+                "stdout": stdout[-400:],
+                "range_bytes_read": budget["used"],
+            }), flush=True)
+            return None
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError) as error:
+            print(json.dumps({
+                "file_id": int(getattr(file, "id", 0) or 0),
+                "probe": "range_probe_failed",
+                "error": type(error).__name__,
+                "message": str(error)[:800],
+                "range_bytes_read": budget["used"],
+            }), flush=True)
             return None
     finally:
         await runner.cleanup()
