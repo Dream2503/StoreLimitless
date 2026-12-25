@@ -98,25 +98,30 @@ def duration_metadata(seconds, *, estimated=False):
     return result
 
 
-def video_description(width, height, duration=None, *, estimated=False):
-    """Return video stream details beneath the stable description.metadata key."""
-    metadata = {}
+def video_description(width=None, height=None, duration=None, *, estimated=False, metadata=None):
+    """Return complete startup metadata beneath description.metadata."""
+    value = dict(metadata or {})
+    value.setdefault("schema_version", 2)
+    value.setdefault("metadata_status", "partial")
     if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
-        metadata.update({"width": width, "height": height})
+        value.update({"width": width, "height": height})
     duration_data = duration_metadata(duration, estimated=estimated)
     if duration_data:
-        metadata.update(duration_data)
-    return {"metadata": metadata} if metadata else None
+        value.update(duration_data)
+    return {"metadata": value} if value else None
 
 
 def video_metadata_object(value):
-    """Normalize any duration/dimension result into the video metadata envelope."""
+    """Normalize legacy description data into the canonical video metadata envelope."""
     if not isinstance(value, dict) or not value:
         return None
     nested = value.get("metadata")
-    if isinstance(nested, dict):
-        return {"metadata": dict(nested)} if nested else None
-    return {"metadata": dict(value)}
+    metadata = dict(nested) if isinstance(nested, dict) else dict(value)
+    if not metadata:
+        return None
+    metadata.setdefault("schema_version", 1)
+    metadata.setdefault("metadata_status", "partial")
+    return {"metadata": metadata}
 
 
 def normalize_description(value):
@@ -548,31 +553,25 @@ def describe(stream, name, mime, size):
 
 
 def probe_local_video_metadata(path, fallback_duration=None):
-    """Read video dimensions and duration using FFprobe without copying the file."""
-    from core.metadata_probe import ffprobe_executable, parse_duration, parse_video_dimensions
+    """Read the complete video/audio/subtitle inventory before storing a file."""
+    from core.metadata_probe import ffprobe_executable, build_video_metadata
     executable = ffprobe_executable()
     if executable is None:
         return None
     try:
         output = subprocess.run(
-            [executable, "-v", "error", "-show_entries",
-             "format=duration:stream=codec_type,width,height,disposition", "-of", "json", str(path.resolve())],
-            capture_output=True, text=True, timeout=20, check=True,
+            [executable, "-v", "error", "-show_format", "-show_streams", "-show_chapters",
+             "-of", "json", str(path.resolve())],
+            capture_output=True, text=True, timeout=30, check=True,
         )
-        data = json.loads(output.stdout)
-        width, height = parse_video_dimensions(data)
-        if width and height:
-            fallback_seconds = fallback_duration.get("duration_seconds") if isinstance(fallback_duration, dict) else None
-            fallback_estimated = bool(fallback_duration.get("duration_estimated")) if isinstance(fallback_duration, dict) else False
-            return video_description(
-                width,
-                height,
-                parse_duration(data) or fallback_seconds,
-                estimated=fallback_estimated,
-            )
+        metadata = build_video_metadata(json.loads(output.stdout))
+        if not metadata.get("duration_seconds") and isinstance(fallback_duration, dict):
+            metadata["duration_seconds"] = fallback_duration.get("duration_seconds")
+            if fallback_duration.get("duration_estimated"):
+                metadata["duration_estimated"] = True
+        return video_description(metadata=metadata)
     except Exception:
-        pass
-    return None
+        return None
 
 
 async def describe_local(path, name, mime, size):
@@ -799,27 +798,22 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
             if is_video_media(file.name, file.type):
                 from core.metadata_probe import probe_remote_metadata
 
-                seconds, width, height, reason = await probe_remote_metadata(
+                metadata, reason = await probe_remote_metadata(
                     reader, file.name, file.type
                 )
                 report(reason)
-                fallback_seconds = (
-                    result.get("duration_seconds") if isinstance(result, dict) else None
-                )
-                fallback_estimated = (
-                    bool(result.get("duration_estimated")) if isinstance(result, dict) else False
-                )
-                if width and height:
-                    return video_description(
-                        width,
-                        height,
-                        seconds or fallback_seconds,
-                        estimated=fallback_estimated,
-                    )
-                if seconds is not None:
-                    return video_description(None, None, seconds)
+                if metadata:
+                    fallback_seconds = result.get("duration_seconds") if isinstance(result, dict) else None
+                    if not metadata.get("duration_seconds") and fallback_seconds:
+                        metadata["duration_seconds"] = fallback_seconds
+                        metadata["duration_estimated"] = bool(result.get("duration_estimated"))
+                    return video_description(metadata=metadata)
                 if result is not None:
-                    return video_metadata_object(result)
+                    fallback = video_metadata_object(result)
+                    if fallback:
+                        fallback["metadata"]["metadata_status"] = "partial"
+                        fallback["metadata"]["metadata_warnings"] = [reason]
+                    return fallback
                 if reader.last_read_error:
                     report("Video metadata range read: " + reader.last_read_error)
                 return None
