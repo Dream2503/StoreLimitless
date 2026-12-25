@@ -2039,46 +2039,29 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         lastTouchInteractionRef.current = Date.now();
         if (event.touches.length !== 1 || confirmAction || movingItems) return;
         if (event.target.closest("[data-selection-ignore]")) return;
-        event.stopPropagation();
 
         const touch = event.touches[0];
         const gesture = {
-            kind: "item", item, startX: touch.clientX, startY: touch.clientY, longPressed: false, timer: null,
+            kind: "item",
+            item,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            longPressed: false,
+            timer: null,
         };
         touchGestureRef.current = gesture;
         gesture.timer = window.setTimeout(() => {
             if (touchGestureRef.current !== gesture) return;
             gesture.longPressed = true;
-            touchSelectionModeRef.current = true;
-            suppressClickRef.current = true;
-
-            const selectedKeys = new Set(selectedItems);
-            selectedKeys.add(item.key);
-            setSelectedItems(selectedKeys);
-            selectionAnchorRef.current = item.key;
-
-            if (isTrash || item.is_deleted) return;
-            const selected = selectableItems.filter((candidate) => selectedKeys.has(candidate.key) && !candidate.is_deleted);
-            const itemsToMove = reduceMoveItemsToTopLevel(selected).map(({key, type, id, name, path, directory}) => ({
-                key, type, id, name, path, directory,
-            }));
-            if (!itemsToMove.length) return;
-
-            movePointerRef.current = {
-                startX: gesture.startX,
-                startY: gesture.startY,
-                pointerX: gesture.startX,
-                pointerY: gesture.startY,
-                item,
-                payload: itemsToMove,
-                active: false,
-                destinationPath: null,
-                targetKey: null, // The long press has already added the item to the selection.
-                // Preserve the complete multi-selection when the finger moves.
-                wasSelected: true,
-                touch: true,
-            };
-        }, 430);
+            // A stationary hold on a file is a preview gesture, not a move.
+            // Let the card's preview handler start the already-prefetched montage.
+            const card = selectionSurfaceRef.current?.querySelector(
+                `[data-selection-id="${CSS.escape(item.key)}"]`
+            );
+            if (card) {
+                card.dispatchEvent(new CustomEvent("sl:touch-preview-start", {bubbles: true}));
+            }
+        }, 400);
     };
 
     /**
@@ -2270,8 +2253,10 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 return;
             }
 
-            // Once held, take over the touch stream for marquee or move-drag.
-            // The listener is non-passive so preventDefault reliably stops page scroll.
+            // Once a file's hold preview has started, keep vertical page
+            // scrolling available. Only background marquee and an explicit
+            // selection move gesture are allowed to take over the touch stream.
+            if (gesture.kind === "item") return;
             event.preventDefault();
             const surface = selectionSurfaceRef.current;
             const surfaceRect = surface?.getBoundingClientRect();
@@ -2291,12 +2276,18 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             window.clearTimeout(gesture.timer);
             touchGestureRef.current = null;
             if (!gesture.longPressed) return;
+            if (gesture.kind === "item") {
+                const surface = selectionSurfaceRef.current;
+                const card = surface?.querySelector(
+                    `[data-selection-id="${CSS.escape(gesture.item.key)}"]`
+                );
+                card?.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
+                return;
+            }
 
             const touch = event.changedTouches[0];
             const point = touch ? {clientX: touch.clientX, clientY: touch.clientY} : {clientX: gesture.startX, clientY: gesture.startY};
             onMouseUp(point);
-            // Allow the synthetic click following touchend to consume the
-            // suppression flag first, then avoid leaving the dashboard stuck.
             window.setTimeout(() => {
                 suppressClickRef.current = false;
             }, 350);
@@ -2306,6 +2297,12 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             lastTouchInteractionRef.current = Date.now();
             const gesture = touchGestureRef.current;
             if (gesture) window.clearTimeout(gesture.timer);
+            if (gesture?.kind === "item" && gesture.longPressed) {
+                const card = selectionSurfaceRef.current?.querySelector(
+                    `[data-selection-id="${CSS.escape(gesture.item.key)}"]`
+                );
+                card?.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
+            }
             touchGestureRef.current = null;
             movePointerRef.current = null;
             dragStateRef.current = null;
