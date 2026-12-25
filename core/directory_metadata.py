@@ -372,7 +372,7 @@ async def generate_range_video_preview(
                     if attached_pictures or attached_files:
                         try:
                             attachment = attached_pictures[0] if attached_pictures else attached_files[0]
-                            attachment_index = int(attachment["index"])
+                            attachment_index = int(attachment["index"]) if attachment.get("index") is not None else -1
                             if attachment.get("codec_type") == "attachment":
                                 attachment_name = str(attachment.get("tags", {}).get("filename") or "")
                                 attachment_suffix = Path(attachment_name).suffix.lower()
