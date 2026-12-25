@@ -623,6 +623,7 @@ class File(StoreLimitlessModel):
                 local_start,
                 local_end,
                 on_bytes_received=on_bytes_received,
+                require_partial=True,
             )
             received = 0
             try:
