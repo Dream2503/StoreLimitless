@@ -669,7 +669,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
     with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory.id}-") as temporary:
         root = Path(temporary)
         package_root = root / "package"
-        staged_video_assets = root / "staged-video-assets"
+        staged_video_assets = package_root / "staged-video-assets"
         sources = []
         try:
             for item in files:
@@ -716,14 +716,6 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                 package_root,
                 total_directories=total_directories,
             )
-            payload_root = package_root / "payload"
-            if staged_video_assets.exists():
-                for staged_file in staged_video_assets.rglob("*"):
-                    if staged_file.is_file():
-                        relative = staged_file.relative_to(staged_video_assets)
-                        target = payload_root / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(staged_file, target)
             await upload_directory_archives(directory.id, file_record.username, archives, manifest)
         except Exception:
             from backend.database.connection import POOL
