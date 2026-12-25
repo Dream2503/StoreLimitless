@@ -561,6 +561,7 @@ class File(StoreLimitlessModel):
             *,
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
+            require_partial: bool = False,
     ) -> AsyncGenerator[bytes]:
         """Yield a selected storage-part byte range using its durable message reference."""
 
@@ -579,6 +580,7 @@ class File(StoreLimitlessModel):
             range_end,
             on_request_started=on_request_started,
             on_bytes_received=on_bytes_received,
+            require_partial=require_partial,
         )
         try:
             async for data in iterator:
