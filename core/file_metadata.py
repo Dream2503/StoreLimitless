@@ -796,9 +796,9 @@ async def describe_remote(file, budget=DEFAULT_REMOTE_BUDGET, *, diagnostic=None
                 result = None
 
             if is_video_media(file.name, file.type):
-                from core.metadata_probe import probe_remote_metadata
+                from core.metadata_probe import probe_remote_video_inventory
 
-                metadata, reason = await probe_remote_metadata(
+                metadata, reason = await probe_remote_video_inventory(
                     reader, file.name, file.type
                 )
                 report(reason)
