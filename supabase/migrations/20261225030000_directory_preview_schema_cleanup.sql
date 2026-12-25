@@ -115,21 +115,24 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $refresh_user_statistics_trigger$
 BEGIN
-    IF TG_OP <> 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN
         PERFORM public.storelimitless_refresh_user_statistics(OLD.username);
-    END IF;
-    IF TG_OP <> 'DELETE' AND (TG_OP = 'INSERT' OR NEW.username IS DISTINCT FROM OLD.username) THEN
+        RETURN OLD;
+    ELSIF TG_OP = 'INSERT' THEN
         PERFORM public.storelimitless_refresh_user_statistics(NEW.username);
-    ELSIF TG_OP = 'UPDATE' AND NEW.username IS NOT DISTINCT FROM OLD.username THEN
-        PERFORM public.storelimitless_refresh_user_statistics(NEW.username);
+        RETURN NEW;
     END IF;
 
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
+    IF NEW.username IS DISTINCT FROM OLD.username THEN
+        PERFORM public.storelimitless_refresh_user_statistics(OLD.username);
     END IF;
+    PERFORM public.storelimitless_refresh_user_statistics(NEW.username);
     RETURN NEW;
 END;
 $refresh_user_statistics_trigger$;
+
+DROP TRIGGER IF EXISTS trg_storelimitless_user_stats_files ON public.files;
+DROP TRIGGER IF EXISTS trg_storelimitless_user_stats_directories ON public.directories;
 
 CREATE TRIGGER trg_storelimitless_user_stats_files
 AFTER INSERT OR UPDATE OR DELETE ON public.files
