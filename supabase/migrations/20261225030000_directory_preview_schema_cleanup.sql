@@ -142,6 +142,77 @@ CREATE TRIGGER trg_storelimitless_user_stats_directories
 AFTER INSERT OR UPDATE OR DELETE ON public.directories
 FOR EACH ROW EXECUTE FUNCTION public.storelimitless_refresh_user_statistics_trigger();
 
+-- Any content/tree mutation invalidates the affected directory's derived ZIP pointer.
+CREATE OR REPLACE FUNCTION public.storelimitless_invalidate_directory_preview_metadata()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $invalidate_directory_preview_metadata$
+DECLARE
+    parent_path TEXT;
+BEGIN
+    IF TG_TABLE_NAME = 'files' THEN
+        IF TG_OP <> 'INSERT' THEN
+            UPDATE public.directories
+            SET metadata = jsonb_set(
+                COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                '{status}', '"stale"'::jsonb, TRUE
+            )
+            WHERE id = OLD.directory_id;
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
+            UPDATE public.directories
+            SET metadata = jsonb_set(
+                COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                '{status}', '"stale"'::jsonb, TRUE
+            )
+            WHERE id = NEW.directory_id;
+        END IF;
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF TG_OP <> 'INSERT' THEN
+        parent_path := regexp_replace(OLD.path, '/[^/]+$', '');
+        UPDATE public.directories
+        SET metadata = jsonb_set(
+            COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+            '{status}', '"stale"'::jsonb, TRUE
+        )
+        WHERE username = OLD.username AND path = parent_path;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        parent_path := regexp_replace(NEW.path, '/[^/]+$', '');
+        UPDATE public.directories
+        SET metadata = jsonb_set(
+            COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+            '{status}', '"stale"'::jsonb, TRUE
+        )
+        WHERE username = NEW.username AND path = parent_path;
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$invalidate_directory_preview_metadata$;
+
+DROP TRIGGER IF EXISTS trg_storelimitless_invalidate_file_preview_metadata ON public.files;
+DROP TRIGGER IF EXISTS trg_storelimitless_invalidate_directory_preview_metadata ON public.directories;
+
+CREATE TRIGGER trg_storelimitless_invalidate_file_preview_metadata
+AFTER INSERT OR DELETE OR UPDATE OF directory_id, name, type, size, modified_at, deleted_at
+ON public.files
+FOR EACH ROW EXECUTE FUNCTION public.storelimitless_invalidate_directory_preview_metadata();
+
+CREATE TRIGGER trg_storelimitless_invalidate_directory_preview_metadata
+AFTER INSERT OR DELETE OR UPDATE OF path, deleted_at
+ON public.directories
+FOR EACH ROW EXECUTE FUNCTION public.storelimitless_invalidate_directory_preview_metadata();
+
 -- Keep subtree rename/move atomic, but no longer maintain denormalized counters.
 CREATE FUNCTION public.storelimitless_move_directory_tree(
     p_username TEXT, p_directory_id BIGINT, p_new_path TEXT
