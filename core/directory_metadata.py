@@ -264,17 +264,25 @@ def build_directory_archives(
     records = []
     for file_record, source_path in file_sources:
         source = Path(source_path)
-        if not source.is_file():
-            continue
         try:
+            if not source.is_file():
+                raise FileNotFoundError("The original source file is unavailable")
             records.append(_generate_one(source, file_record, files_dir))
         except Exception as error:
-            records.append({
+            record = {
                 "file_id": int(file_record["id"]),
                 "name": str(file_record.get("name") or source.name),
+                "type": str(file_record.get("type") or "application/octet-stream"),
+                "size": max(0, int(file_record.get("size") or 0)),
                 "kind": "other",
                 "preview_error": type(error).__name__,
-            })
+            }
+            relative = f"files/{record['file_id']}/metadata.json"
+            metadata_path = files_dir / relative
+            metadata_path.parent.mkdir(parents=True, exist_ok=True)
+            metadata_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            record["metadata"] = relative
+            records.append(record)
     files = sorted(records, key=lambda item: item["file_id"])
     manifest = {
         "schema_version": 1,
