@@ -5,7 +5,7 @@ export function storedDuration(description) {
         const metadata = description.metadata && typeof description.metadata === "object"
             && !Array.isArray(description.metadata) ? description.metadata : description;
         const seconds = Number(metadata.duration_seconds);
-        return Number.isSafeInteger(seconds) && seconds > 0
+        return Number.isFinite(seconds) && seconds > 0
             ? {seconds, estimated: Boolean(metadata.duration_estimated)}
             : null;
     }
