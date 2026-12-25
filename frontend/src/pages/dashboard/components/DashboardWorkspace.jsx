@@ -107,6 +107,7 @@ export default function DashboardWorkspace(props) {
     const [touchPreviewId, setTouchPreviewId] = useState(null);
     const hoveredVideoRef = useRef(null);
     const touchPreviewIdRef = useRef(null);
+    const activeTouchPreviewCardRef = useRef(null);
     useEffect(() => () => {
         const video = hoveredVideoRef.current;
         if (video) {
@@ -252,8 +253,13 @@ export default function DashboardWorkspace(props) {
                 onTouchStart={handleTouchBackgroundStart}
                 onContextMenu={handleBackgroundContextMenu}
                 onClick={(event) => {
-                    // Clicking empty space clears the selection, like the desktop.
-                    // Do not clear after a marquee drag or when interacting with an item/control.
+                    // A click outside the active preview card closes its montage.
+                    const activeCard = activeTouchPreviewCardRef.current;
+                    if (activeCard && !activeCard.contains(event.target)) {
+                        activeCard.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
+                        activeTouchPreviewCardRef.current = null;
+                    }
+                    // Do not clear selection after a marquee drag or when interacting with an item/control.
                     if (suppressClickRef.current) return;
                     if (event.target.closest("[data-selection-id], [data-selection-ignore], button, input, textarea, select, a")) return;
                     clearSelection();
@@ -707,6 +713,11 @@ export default function DashboardWorkspace(props) {
                                         if (!node || node.dataset.touchPreviewBound === "1") return;
                                         node.dataset.touchPreviewBound = "1";
                                         node.addEventListener("sl:touch-preview-start", () => {
+                                            const previousCard = activeTouchPreviewCardRef.current;
+                                            if (previousCard && previousCard !== node) {
+                                                previousCard.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
+                                            }
+                                            activeTouchPreviewCardRef.current = node;
                                             touchPreviewIdRef.current = String(file.id);
                                             setTouchPreviewId(file.id);
                                             if (assets.video_preview_url && !videoPreview) void onLoadVideoPreview?.(file);
@@ -715,6 +726,9 @@ export default function DashboardWorkspace(props) {
                                             if (touchPreviewIdRef.current === String(file.id)) {
                                                 touchPreviewIdRef.current = null;
                                                 setTouchPreviewId(null);
+                                                if (activeTouchPreviewCardRef.current === node) {
+                                                    activeTouchPreviewCardRef.current = null;
+                                                }
                                             }
                                         };
                                         node.addEventListener("sl:touch-preview-end", stopTouchPreview);
