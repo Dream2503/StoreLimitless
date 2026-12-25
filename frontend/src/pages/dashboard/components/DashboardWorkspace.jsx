@@ -81,6 +81,14 @@ function fileProgressPercent(file) {
 
 export default function DashboardWorkspace(props) {
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
+    const [fileViewMode, setFileViewMode] = useState(() => {
+        try {
+            return window.localStorage.getItem("storelimitless:file-view-mode") === "grid" ? "grid" : "list";
+        } catch {
+            return "list";
+        }
+    });
+    const [hoveredPreviewId, setHoveredPreviewId] = useState(null);
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
         // Favorites content is rendered after its data arrives. Reset the
@@ -90,6 +98,13 @@ export default function DashboardWorkspace(props) {
     useLayoutEffect(() => {
         if (fileListScrollRef.current) fileListScrollRef.current.scrollLeft = 0;
     }, []);
+    useEffect(() => {
+        try {
+            window.localStorage.setItem("storelimitless:file-view-mode", fileViewMode);
+        } catch {
+            // Keep the toggle usable when browser storage is unavailable.
+        }
+    }, [fileViewMode]);
     const {
         active,
         setSidebarOpen,
@@ -544,6 +559,19 @@ export default function DashboardWorkspace(props) {
                                 <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
                                 Files
                             </h3>
+                            <div className="flex items-center gap-2" data-selection-ignore>
+                                <div className="inline-flex items-center rounded-lg border border-[#343434] bg-[#202020] p-1">
+                                    <button type="button" onClick={() => setFileViewMode("list")}
+                                        aria-label="List view" aria-pressed={fileViewMode === "list"} title="List view"
+                                        className={fileViewMode === "list" ? "flex h-8 w-8 items-center justify-center rounded-md bg-[#303a33] text-[#78e0ae]" : "flex h-8 w-8 items-center justify-center rounded-md text-[#8c9990] hover:text-white"}>
+                                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_list</span>
+                                    </button>
+                                    <button type="button" onClick={() => setFileViewMode("grid")}
+                                        aria-label="Grid view" aria-pressed={fileViewMode === "grid"} title="Grid view"
+                                        className={fileViewMode === "grid" ? "flex h-8 w-8 items-center justify-center rounded-md bg-[#303a33] text-[#78e0ae]" : "flex h-8 w-8 items-center justify-center rounded-md text-[#8c9990] hover:text-white"}>
+                                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">grid_view</span>
+                                    </button>
+                                </div>
                             <div className="relative flex min-w-0 max-w-full sm:hidden" data-selection-ignore>
                                 <button type="button" aria-haspopup="menu" aria-expanded={sortMenuOpen}
                                     onClick={() => setSortMenuOpen(open => !open)}
@@ -569,7 +597,71 @@ export default function DashboardWorkspace(props) {
                             </div>
                         </div>
 
-                        <div
+                        {fileViewMode === "grid" && <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                            {filteredFiles.map((file) => {
+                                const fileIcon = getFileIcon(file.name);
+                                const icon = fileIcon.icon;
+                                const color = fileIcon.color;
+                                const itemKey = "file:" + file.id;
+                                const isSelected = selectedItems.has(itemKey);
+                                const selectionItem = {
+                                    key: itemKey, type: "file", id: file.id, name: file.name,
+                                    directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file,
+                                };
+                                const preview = file.preview || {};
+                                const assets = file.preview_assets || {};
+                                const isHovered = String(hoveredPreviewId) === String(file.id);
+                                const thumbnail = assets.thumbnail;
+                                const videoPreview = assets.video_preview;
+                                const textPreview = preview.text_preview_content;
+                                return <div key={file.id}
+                                    data-selection-id={itemKey}
+                                    onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
+                                    onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
+                                    onClick={(event) => handleSelectItem(selectionItem, event)}
+                                    onContextMenu={(event) => handleItemContextMenu(event, selectionItem)}
+                                    onDoubleClick={(event) => {
+                                        if (isTrash || suppressClickRef.current) return;
+                                        event.preventDefault();
+                                        openSelectedItem(selectionItem);
+                                    }}
+                                    onMouseEnter={() => setHoveredPreviewId(file.id)}
+                                    onMouseLeave={() => setHoveredPreviewId(null)}
+                                    className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
+                                    <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
+                                        {isHovered && videoPreview ? <video key={videoPreview} src={videoPreview}
+                                            autoPlay muted loop playsInline preload="auto"
+                                            className="h-full w-full object-cover"/> : thumbnail ? <img
+                                            src={thumbnail} alt="" loading="lazy" decoding="async"
+                                            className="h-full w-full object-cover"/> : textPreview ? <pre
+                                            className="h-full w-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[10px] leading-relaxed text-[#a9b9ad]">{textPreview}</pre> : <span
+                                            className={"material-symbols-outlined text-[52px] " + color} aria-hidden="true">{icon}</span>}
+                                        {preview.kind === "video" && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white/85">VIDEO</span>}
+                                        {isSelected && <span className="absolute left-2 top-2 rounded-md bg-[#3ecf8e] px-2 py-1 text-[10px] font-semibold text-[#07130c]">Selected</span>}
+                                    </div>
+                                    <div className="flex min-w-0 items-center gap-2 p-3">
+                                        <span className={"material-symbols-outlined shrink-0 text-[18px] " + color} aria-hidden="true">{icon}</span>
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate text-xs font-medium text-[#edf2ee]" title={file.name}>{file.name}</p>
+                                            <p className="mt-1 truncate text-[10px] text-[#818d84]">{formatFileSize(file.size)}</p>
+                                        </div>
+                                        {!isTrash && <button type="button" data-selection-ignore
+                                            onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
+                                            aria-label={(file.favorite ? "Remove " : "Add ") + file.name + " " + (file.favorite ? "from" : "to") + " favorites"}
+                                            className={file.favorite ? "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#eec666] hover:bg-white/10" : "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#777] hover:bg-white/10"}>
+                                            <span className="material-symbols-outlined text-[17px]" style={{fontVariationSettings: "'FILL' " + (file.favorite ? 1 : 0)}}>star</span>
+                                        </button>}
+                                        <button type="button" data-selection-ignore
+                                            onClick={(event) => handleItemMenuButton(event, selectionItem)}
+                                            aria-label={"Options for file " + file.name}
+                                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#858585] hover:bg-white/10 hover:text-white">
+                                            <span className="material-symbols-outlined text-[17px]">more_vert</span>
+                                        </button>
+                                    </div>
+                                </div>;
+                            })}
+                        </div>}
+                        {fileViewMode === "list" && <div
                             ref={fileListScrollRef}
                             className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"
                             style={{overflowAnchor: "none"}}
@@ -803,7 +895,7 @@ export default function DashboardWorkspace(props) {
                                 </div>);
                             })}
                             </div>
-                        </div>
+                        </div>}
                     </div>))}
                     {isHomeFolder && !isTrash && !isSearching && (() => {
                         if (!favoriteFolders.length && !favoriteFiles.length) return null;
