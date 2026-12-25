@@ -111,6 +111,7 @@ def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_
     assert "DROP COLUMN IF EXISTS description" in migration
     assert "DROP COLUMN IF EXISTS directory_count" in migration
     assert "DROP COLUMN IF EXISTS home_directory_count" in migration
+    assert "CREATE TRIGGER trg_storelimitless_invalidate_directory_preview_metadata" not in migration
 
 
 def test_oversized_preview_asset_is_dropped_without_dropping_file_metadata(tmp_path, monkeypatch):

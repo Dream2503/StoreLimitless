@@ -233,9 +233,14 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 SELECT 1
                 FROM pg_catalog.pg_trigger AS trg
                 JOIN pg_catalog.pg_proc AS proc ON proc.oid = trg.tgfoid
-                WHERE trg.tgname = 'trg_storelimitless_invalidate_directory_preview_metadata'
+                WHERE trg.tgname = 'trg_storelimitless_invalidate_file_preview_metadata'
                   AND NOT trg.tgisinternal
                   AND proc.prosrc ILIKE '%clipboard.json%'
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'trg_storelimitless_invalidate_directory_preview_metadata'
+                  AND NOT tgisinternal
             )
             AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_proc AS proc

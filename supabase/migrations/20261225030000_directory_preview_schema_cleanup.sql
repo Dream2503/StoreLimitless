@@ -286,11 +286,6 @@ AFTER INSERT OR DELETE OR UPDATE OF directory_id, name, type, size, modified_at,
 ON public.files
 FOR EACH ROW EXECUTE FUNCTION public.storelimitless_invalidate_directory_preview_metadata();
 
-CREATE TRIGGER trg_storelimitless_invalidate_directory_preview_metadata
-AFTER INSERT OR DELETE OR UPDATE OF path, deleted_at
-ON public.directories
-FOR EACH ROW EXECUTE FUNCTION public.storelimitless_invalidate_directory_preview_metadata();
-
 CREATE FUNCTION public.storelimitless_move_directory_tree(
     p_username TEXT, p_directory_id BIGINT, p_new_path TEXT
 )

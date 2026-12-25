@@ -233,6 +233,11 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
         str(item.id) for item in current_files
         if item.id is not None and item.deleted_at is None
     }
+    current_directories = await Directory.get_all(user.username, directory=directory.path)
+    live_statistics = {
+        "total_files": len(current_files),
+        "total_directories": len(current_directories),
+    }
 
     async def events():
         stats_sent = False
@@ -255,7 +260,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                             "type": "directory_metadata",
                             "directory_id": did,
                             "generation": generation,
-                            "statistics": manifest.get("statistics") or {},
+                            "statistics": live_statistics,
                         }, separators=(",", ":")) + "\n"
                         stats_sent = True
                     for record in manifest.get("files") or []:
@@ -288,7 +293,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                     "type": "directory_metadata",
                     "directory_id": did,
                     "generation": generation,
-                    "statistics": metadata.get("statistics") or {},
+                    "statistics": live_statistics,
                 }, separators=(",", ":")) + "\n"
             yield json.dumps({"type": "complete"}) + "\n"
         except Exception as error:
@@ -391,6 +396,10 @@ async def get_directory(
     preview_metadata = await _refresh_directory_preview_pointer(directory_obj)
     directories = await Directory.get_all(user.username, directory=Path(directory))
     files = await File.get_all(user.username, directory_id=directory_obj.id)
+    preview_metadata["statistics"] = {
+        "total_files": len(files),
+        "total_directories": len(directories),
+    }
     return JSONResponse({
         "directories": [item.model_dump(mode="json") for item in directories],
         "files": [_file_record(file) for file in files],
