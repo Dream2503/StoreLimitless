@@ -96,8 +96,171 @@ def _range_sampling_unavailable_record(file_record: dict[str, Any], reason: str)
         "kind": "video",
         "video_preview": None,
         "preview_warnings": {"video_preview": reason},
-        "video_metadata": {"preview_strategy": "range_sampling"},
+        "video_metadata": {"preview_strategy": "matroska_http_range"},
     }
+
+
+class DiscordRangeVideoSource:
+    """Private loopback HTTP range server backed by ordered Discord file chunks."""
+
+    def __init__(self, file, *, max_bytes: int = 256 * 1024 * 1024):
+        self.file = file
+        self.max_bytes = int(max_bytes)
+        self.runner = None
+        self.url = None
+        self.budget = {"used": 0}
+        self._budget_lock = None
+
+    async def __aenter__(self):
+        from aiohttp import web
+        from asyncio import Lock
+
+        size = max(0, int(self.file.size or 0))
+        self._budget_lock = Lock()
+
+        async def handle(request):
+            if request.method == "HEAD":
+                return web.Response(headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(size),
+                    "Content-Type": "video/x-matroska",
+                })
+            match = re.fullmatch(r"bytes=(\\d+)-(\\d*)", request.headers.get("Range", ""))
+            if match is None:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else size - 1
+            if start >= size or end < start:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+            end = min(end, size - 1)
+            length = end - start + 1
+            async with self._budget_lock:
+                if self.budget["used"] + length > self.max_bytes:
+                    return web.Response(status=509, text="Video preview byte budget exceeded")
+                self.budget["used"] += length
+            response = web.StreamResponse(status=206, headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Length": str(length),
+                "Content-Type": "video/x-matroska",
+            })
+            await response.prepare(request)
+            try:
+                async for block in self.file.stream_range(start, end):
+                    await response.write(block)
+                await response.write_eof()
+            except Exception:
+                response.force_close()
+                raise
+            return response
+
+        app = web.Application(client_max_size=1024)
+        app.router.add_route("*", "/source.mkv", handle)
+        self.runner = web.AppRunner(app, access_log=None)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        sockets = site._server.sockets
+        if not sockets:
+            raise RuntimeError("Could not bind local video range source")
+        self.url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/source.mkv"
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self.runner is not None:
+            await self.runner.cleanup()
+        self.runner = None
+
+
+async def generate_range_video_preview(
+    file, file_record: dict[str, Any], workspace: str | Path,
+    *, max_bytes: int = 256 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Generate 10%-90% one-second samples through a bounded, range-only source."""
+    output_dir = Path(workspace)
+    file_id = str(int(file_record["id"]))
+    root = output_dir / "files" / file_id
+    root.mkdir(parents=True, exist_ok=True)
+    record = {
+        "file_id": int(file_record["id"]),
+        "name": str(file_record.get("name") or ""),
+        "type": str(file_record.get("type") or ""),
+        "size": max(0, int(file_record.get("size") or 0)),
+        "kind": "video",
+        "video_metadata": {"preview_strategy": "matroska_http_range"},
+    }
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
+    else:
+        try:
+            async with DiscordRangeVideoSource(file, max_bytes=max_bytes) as source:
+                probe = await asyncio.to_thread(_run, [
+                    "ffprobe", "-v", "error", "-show_format", "-show_streams",
+                    "-show_chapters", "-of", "json", "-seekable", "1", source.url,
+                ], timeout=90)
+                info = json.loads(probe.stdout.decode("utf-8", "replace"))
+                streams = info.get("streams") or []
+                fmt = info.get("format") or {}
+                duration = float(fmt.get("duration") or 0)
+                record["video_metadata"] = {
+                    "duration_seconds": max(0.0, duration),
+                    "format": fmt.get("format_name"),
+                    "bit_rate": _int_or_none(fmt.get("bit_rate")),
+                    "video": [_stream_summary(s) for s in streams if s.get("codec_type") == "video"],
+                    "audio": [_stream_summary(s) for s in streams if s.get("codec_type") == "audio"],
+                    "subtitles": [_stream_summary(s) for s in streams if s.get("codec_type") == "subtitle"],
+                    "chapters": info.get("chapters") or [],
+                }
+                if duration <= 0:
+                    raise ValueError("Matroska duration could not be determined")
+                clips_dir = Path(tempfile.mkdtemp(prefix="sl-range-clips-"))
+                clips = []
+                try:
+                    for index, timestamp in enumerate(_sample_times(duration)):
+                        clip = clips_dir / f"{index:02d}.mp4"
+                        await asyncio.to_thread(_run, [
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                            "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", source.url,
+                            "-t", "1", "-map", "0:v:0", "-an", "-sn",
+                            "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                            "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
+                            "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
+                        ], timeout=90)
+                        if clip.is_file() and clip.stat().st_size:
+                            clips.append(clip)
+                    if not clips:
+                        raise RuntimeError("FFmpeg did not produce any sample clips")
+                    concat = clips_dir / "concat.txt"
+                    concat.write_text("".join(f"file '{clip.as_posix()}'\\n" for clip in clips), encoding="utf-8")
+                    preview = root / "preview.mp4"
+                    await asyncio.to_thread(_run, [
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "concat", "-safe", "0", "-i", str(concat),
+                        "-c", "copy", "-movflags", "+faststart", str(preview),
+                    ], timeout=120)
+                    thumbnail = root / "thumbnail.webp"
+                    await asyncio.to_thread(_run, [
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", str(clips[0]), "-frames:v", "1",
+                        "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                        "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                    ], timeout=45)
+                    record["video_preview"] = preview.relative_to(output_dir).as_posix()
+                    record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
+                    record["video_metadata"]["range_bytes_read"] = source.budget["used"]
+                finally:
+                    shutil.rmtree(clips_dir, ignore_errors=True)
+        except Exception as error:
+            record["preview_warnings"] = {
+                "video_preview": "range_sampling_failed",
+                "error": str(error)[:240],
+            }
+            record["video_metadata"]["range_sampling_error"] = str(error)[:240]
+    _enforce_preview_asset_size(record, output_dir)
+    metadata_path = root / "metadata.json"
+    metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    record["metadata"] = metadata_path.relative_to(output_dir).as_posix()
+    return record
 
 
 def _video_montage(source: Path, destination: Path, duration: float) -> bool:
@@ -278,6 +441,7 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
         record["name"] = name
         record["type"] = mime
         record["size"] = int(file_record.get("size") or 0)
+        _enforce_preview_asset_size(record, output_dir)
         metadata_path = root / "metadata.json"
         metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         record["metadata"] = metadata_path.relative_to(output_dir).as_posix()
@@ -452,11 +616,12 @@ async def upload_directory_archives(
     return archives
 
 async def refresh_directory_archive(file_record, source_path: str | Path | None = None) -> None:
-    """Rebuild one parent directory's non-recursive archive after an original upload."""
+    """Rebuild a directory archive without reconstructing large video originals."""
     import tempfile
     from core.discord_storage import Discord
     from backend.database.models import Directory, File
     from backend.database.state_store import MemoryManager
+
     directory = await Directory.get(file_record.username, did=file_record.directory_id)
     if directory is None or directory.id is None:
         return
@@ -464,18 +629,26 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
     with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory.id}-") as temporary:
         root = Path(temporary)
         package_root = root / "package"
+        sources = []
         try:
-            sources = []
             for item in files:
                 if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
                     continue
-                local_source = Path(source_path) if source_path is not None else None
-                if (
-                    int(item.id) == int(file_record.id)
-                    and local_source is not None
-                    and local_source.is_file()
-                    and not local_source.is_symlink()
+                info = {"id": item.id, "name": item.name, "type": item.type, "size": item.size}
+                local_source = Path(source_path) if source_path is not None and int(item.id) == int(file_record.id) else None
+                if _kind(item.name, item.type or "") == "video" and not (
+                    local_source is not None and local_source.is_file() and not local_source.is_symlink()
                 ):
+                    await item.ensure_links()
+                    expected_parts = (max(0, int(item.size or 0)) + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                    if len(item.links) != expected_parts:
+                        raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
+                    await generate_range_video_preview(item, info, package_root / "payload")
+                    source = root / f"{item.id}.source"
+                    source.write_bytes(b"")
+                    sources.append((info, source))
+                    continue
+                if local_source is not None and local_source.is_file() and not local_source.is_symlink():
                     source = local_source
                 else:
                     source = root / f"{item.id}.source"
@@ -483,21 +656,17 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                     expected_size = max(0, int(item.size or 0))
                     expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
                     if len(item.links) != expected_parts:
-                        raise OSError(
-                            f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}"
-                        )
+                        raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
                     with source.open("wb") as output:
-                        for part_index in range(expected_parts):
-                            expected = min(int(Discord.MAX_SIZE), expected_size - part_index * int(Discord.MAX_SIZE))
-                            chunk = await item.download_part(part_index, expected)
+                        for index in range(expected_parts):
+                            expected = min(int(Discord.MAX_SIZE), expected_size - index * int(Discord.MAX_SIZE))
+                            chunk = await item.download_part(index, expected)
                             if len(chunk) != expected:
                                 raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
                             output.write(chunk)
                     await MemoryManager.delete_key(MemoryManager._file_links_key(item))
-                sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
-            total_directories = len(
-                await Directory.get_all(file_record.username, directory=directory.path)
-            )
+                sources.append((info, source))
+            total_directories = len(await Directory.get_all(file_record.username, directory=directory.path))
             archives, manifest = await asyncio.to_thread(
                 build_directory_archives,
                 directory.id,
@@ -508,8 +677,6 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
             )
             await upload_directory_archives(directory.id, file_record.username, archives, manifest)
         except Exception:
-            # A failed rebuild must leave the durable pointer stale, never publish
-            # a ready archive for an incomplete source set.
             from backend.database.connection import POOL
 
             def mark_stale():
