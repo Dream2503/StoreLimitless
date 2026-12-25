@@ -2096,11 +2096,11 @@ Each directory has its own metadata ZIP archive pointer in `public.directories.m
 
 The dashboard's normal tree/login response does not download these archives. Opening a directory first renders the ordinary listing, then an authenticated NDJSON stream delivers each file's preview metadata and asset URLs. Grid mode displays thumbnails/text previews and plays video montages on hover; list mode remains unchanged.
 
-Install the preview dependencies and ensure `ffmpeg` and `ffprobe` are available on the host. Then run from the repository root:
+Install dependencies with `pip install -r requirements.txt`, ensure `ffmpeg` and `ffprobe` are available on the host, and configure the same local `core/utils/env.py` settings used by the backend. Then run from the repository root:
 
 ```bash
 # Generate ZIPs and report what would be uploaded, without changing directory pointers.
-python -m scripts.backfill_directory_metadata --dry-run
+python -m scripts.backfill_directory_metadata --dry-run --force
 
 # Test a small number of directories.
 python -m scripts.backfill_directory_metadata --limit 5
