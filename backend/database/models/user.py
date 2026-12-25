@@ -33,10 +33,26 @@ class User(StoreLimitlessModel):
     first_name: str
     last_name: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    home_directory_count: int = 0
-    home_file_count: int = 0
-    favorite_file_count: int = 0
-    favorite_folder_count: int = 0
+    statistics: dict[str, dict[str, int]] = Field(default_factory=lambda: {
+        "home": {"directory_count": 0, "file_count": 0},
+        "favorites": {"file_count": 0, "directory_count": 0},
+    })
+
+    @property
+    def home_directory_count(self) -> int:
+        return max(0, int(self.statistics.get("home", {}).get("directory_count", 0)))
+
+    @property
+    def home_file_count(self) -> int:
+        return max(0, int(self.statistics.get("home", {}).get("file_count", 0)))
+
+    @property
+    def favorite_file_count(self) -> int:
+        return max(0, int(self.statistics.get("favorites", {}).get("file_count", 0)))
+
+    @property
+    def favorite_folder_count(self) -> int:
+        return max(0, int(self.statistics.get("favorites", {}).get("directory_count", 0)))
 
     def __repr__(self) -> str:
         """Return a readable representation of the user without exposing the password."""
@@ -109,8 +125,7 @@ class User(StoreLimitlessModel):
                 row: UserDict | None = connection.execute(
                     """
                     SELECT username, password, first_name, last_name, created_at,
-                           home_directory_count, home_file_count,
-                           favorite_file_count, favorite_folder_count
+                           statistics
                     FROM users
                     WHERE username = %s;
                     """,
