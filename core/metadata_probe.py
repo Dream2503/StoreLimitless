@@ -401,24 +401,8 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         reason,
     )
 
-async def probe_remote_duration
 
-async def probe_remote_video_inventory(reader, name, mime, timeout=90):
-    """Return the full versioned startup inventory for a video."""
-    return await _probe_remote_video_inventory(reader, name, mime, timeout)
-
-
-async def probe_remote_metadata(reader, name, mime, timeout=90):
-    """Backward-compatible dimensions/duration probe."""
-    metadata, reason = await _probe_remote_video_inventory(reader, name, mime, timeout)
-    video = metadata.get("video") if isinstance(metadata, dict) else None
-    return (
-        (metadata or {}).get("duration_seconds"),
-        (video or {}).get("width") or (metadata or {}).get("width"),
-        (video or {}).get("height") or (metadata or {}).get("height"),
-        reason,
-    )
-(reader, name, mime, timeout=90):
+async def probe_remote_duration(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""
     duration, _width, _height, reason = await probe_remote_metadata(reader, name, mime, timeout)
     return duration, reason
