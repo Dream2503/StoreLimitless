@@ -379,10 +379,28 @@ async def generate_range_video_preview(
                                 "-i", input_url,
                             ]
                             if attachment.get("codec_type") == "attachment":
-                                extract_command.extend([
-                                    "-dump_attachment:t", str(thumbnail),
+                                attachment_name = str(
+                                    attachment.get("tags", {}).get("filename") or "embedded-artwork"
+                                )
+                                attachment_suffix = Path(attachment_name).suffix.lower()
+                                if attachment_suffix not in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}:
+                                    raise ValueError("Embedded attachment is not a supported image format")
+                                extracted_attachment = thumbnail.with_suffix(attachment_suffix)
+                                extract_command = [
+                                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                    "-dump_attachment:t", str(extracted_attachment),
                                     "-i", input_url,
-                                ])
+                                ]
+                                await asyncio.to_thread(_run, extract_command, timeout=45)
+                                if not extracted_attachment.is_file() or not extracted_attachment.stat().st_size:
+                                    raise RuntimeError("Embedded attachment extraction produced an empty image")
+                                await asyncio.to_thread(_run, [
+                                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                    "-i", str(extracted_attachment), "-frames:v", "1",
+                                    "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                                    "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                                ], timeout=45)
+                                extracted_attachment.unlink(missing_ok=True)
                             else:
                                 extract_command.extend([
                                     "-map", f"0:{attachment_index}",
