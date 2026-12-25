@@ -292,6 +292,7 @@ BEGIN
         SELECT 1
         FROM public.directories AS destination
         WHERE destination.username = p_username
+          AND destination.deleted_at IS NULL
           AND (
               destination.path = p_new_path
               OR left(destination.path, length(p_new_path) + 1) = p_new_path || '/'
