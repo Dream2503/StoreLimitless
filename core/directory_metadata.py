@@ -9,6 +9,7 @@ import asyncio
 import json
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import tempfile
