@@ -374,24 +374,17 @@ async def generate_range_video_preview(
                         try:
                             attachment = attached_pictures[0]
                             attachment_index = int(attachment["index"])
-                            extract_command = [
-                                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                "-i", input_url,
-                            ]
                             if attachment.get("codec_type") == "attachment":
-                                attachment_name = str(
-                                    attachment.get("tags", {}).get("filename") or "embedded-artwork"
-                                )
+                                attachment_name = str(attachment.get("tags", {}).get("filename") or "")
                                 attachment_suffix = Path(attachment_name).suffix.lower()
                                 if attachment_suffix not in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}:
                                     raise ValueError("Embedded attachment is not a supported image format")
                                 extracted_attachment = thumbnail.with_suffix(attachment_suffix)
-                                extract_command = [
+                                await asyncio.to_thread(_run, [
                                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                     "-dump_attachment:t", str(extracted_attachment),
                                     "-i", input_url,
-                                ]
-                                await asyncio.to_thread(_run, extract_command, timeout=45)
+                                ], timeout=45)
                                 if not extracted_attachment.is_file() or not extracted_attachment.stat().st_size:
                                     raise RuntimeError("Embedded attachment extraction produced an empty image")
                                 await asyncio.to_thread(_run, [
@@ -402,14 +395,13 @@ async def generate_range_video_preview(
                                 ], timeout=45)
                                 extracted_attachment.unlink(missing_ok=True)
                             else:
-                                extract_command.extend([
-                                    "-map", f"0:{attachment_index}",
+                                await asyncio.to_thread(_run, [
+                                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                    "-i", input_url, "-map", f"0:{attachment_index}",
                                     "-frames:v", "1", "-an",
                                     "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
-                                    "-c:v", "libwebp", "-quality", "72", "-threads", "1",
-                                    str(thumbnail),
-                                ])
-                            await asyncio.to_thread(_run, extract_command, timeout=45)
+                                    "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
+                                ], timeout=45)
                             if not thumbnail.is_file() or not thumbnail.stat().st_size:
                                 raise RuntimeError("Embedded artwork extraction produced an empty image")
                             thumbnail_source = "embedded_attachment"
