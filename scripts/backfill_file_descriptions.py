@@ -24,6 +24,13 @@ from pathlib import Path
 from typing import Any
 
 
+VIDEO_RANGE_PROBE_MAX_BYTES = 64 * 1024 * 1024
+VIDEO_SUFFIXES = {
+    ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg",
+    ".m2ts", ".flv", ".wmv", ".3gp", ".3g2",
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
@@ -76,6 +83,101 @@ def _probe_media(path: Path) -> dict[str, Any] | None:
         return description or None
     except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
         return None
+
+
+async def _probe_video_range(file) -> dict[str, Any] | None:
+    """Read video metadata through bounded byte ranges backed by Discord chunks."""
+    from aiohttp import web
+    from asyncio import Lock
+
+    executable = shutil.which("ffprobe")
+    size = max(0, int(file.size or 0))
+    if not executable or size <= 0:
+        return None
+
+    budget = {"used": 0}
+    budget_lock = Lock()
+
+    async def handle(request):
+        if request.method == "HEAD":
+            return web.Response(headers={"Accept-Ranges": "bytes", "Content-Length": str(size)})
+        match = re.fullmatch(r"bytes=(\\d+)-(\\d*)", request.headers.get("Range", ""))
+        if request.method != "GET" or match is None:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else size - 1
+        if start < 0 or end < start or start >= size:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+        end = min(end, size - 1)
+        length = end - start + 1
+        async with budget_lock:
+            if budget["used"] + length > VIDEO_RANGE_PROBE_MAX_BYTES:
+                return web.Response(status=509, text="Video metadata probe byte budget exceeded")
+            budget["used"] += length
+        iterator = file.stream_range(start, end)
+        try:
+            first = await anext(iterator)
+        except StopAsyncIteration:
+            await iterator.aclose()
+            return web.Response(status=502, text="Empty Discord range response")
+        except Exception as error:
+            await iterator.aclose()
+            return web.Response(status=502, text=f"Discord range failed: {type(error).__name__}")
+        response = web.StreamResponse(status=206, headers={
+            "Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}",
+            "Content-Length": str(length), "Content-Type": "application/octet-stream",
+        })
+        await response.prepare(request)
+        try:
+            await response.write(first)
+            async for block in iterator:
+                await response.write(block)
+            await response.write_eof()
+        finally:
+            await iterator.aclose()
+        return response
+
+    app = web.Application(client_max_size=1024)
+    app.router.add_route("*", "/file", handle)
+    runner = web.AppRunner(app, access_log=None)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        sockets = site._server.sockets
+        if not sockets:
+            raise RuntimeError("Could not bind video metadata range server")
+        url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/file"
+        command = [executable, "-v", "error", "-show_format", "-show_streams", "-of", "json", "-seekable", "1", url]
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run, command, check=True, capture_output=True,
+                text=True, timeout=75,
+            )
+            payload = json.loads(result.stdout)
+            streams = payload.get("streams") or []
+            video = next((item for item in streams if item.get("codec_type") == "video"), None)
+            fmt = payload.get("format") or {}
+            description: dict[str, Any] = {}
+            if video:
+                if video.get("width") is not None:
+                    description["width"] = int(video["width"])
+                if video.get("height") is not None:
+                    description["height"] = int(video["height"])
+            duration = fmt.get("duration") or next(
+                (item.get("duration") for item in streams if item.get("duration")), None
+            )
+            if duration is not None:
+                seconds = float(duration)
+                if seconds > 0:
+                    description["duration_seconds"] = round(seconds, 3)
+            if description:
+                description["range_bytes_read"] = budget["used"]
+            return description or None
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError):
+            return None
+    finally:
+        await runner.cleanup()
 
 
 def describe_file(path: Path, name: str, mime_type: str) -> dict[str, Any] | None:
@@ -232,12 +334,20 @@ async def main() -> int:
                     skipped += 1
                     continue
 
-                with tempfile.TemporaryDirectory(prefix=f"sl-description-{file_id}-") as temp:
-                    source = Path(temp) / (Path(str(file.name)).name or f"{file_id}.bin")
-                    await _download_file(file, source, int(Discord.MAX_SIZE))
-                    description = await asyncio.to_thread(
-                        describe_file, source, str(file.name), str(file.type or "")
-                    )
+                suffix = Path(str(file.name)).suffix.casefold()
+                is_video = (
+                    str(file.type or "").casefold().startswith("video/")
+                    or suffix in VIDEO_SUFFIXES
+                )
+                if is_video:
+                    description = await _probe_video_range(file)
+                else:
+                    with tempfile.TemporaryDirectory(prefix=f"sl-description-{file_id}-") as temp:
+                        source = Path(temp) / (Path(str(file.name)).name or f"{file_id}.bin")
+                        await _download_file(file, source, int(Discord.MAX_SIZE))
+                        description = await asyncio.to_thread(
+                            describe_file, source, str(file.name), str(file.type or "")
+                        )
 
                 if not description:
                     skipped += 1
