@@ -925,7 +925,6 @@ async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) ->
         "name": file.name,
         "type": file.type,
         "size": max(0, int(file.size or 0)),
-        "description": None,
         "video_metadata": preview_record.get("video_metadata") if preview_record else None,
         "preview": preview_record,
     }
@@ -1012,7 +1011,6 @@ async def replace_text_file_content(
                 "id": fid,
                 "name": file.name,
                 "size": file.size,
-                "description": file.description,
                 "chunks": len(file.links),
                 "modified_at": file.modified_at.isoformat(),
             })
@@ -1025,7 +1023,6 @@ async def replace_text_file_content(
         except Exception as error:
             file.links = previous_links
             file.size = previous_size
-            file.description = previous_description
             file.modified_at = previous_modified_at
             write_log("ERROR", Database, "EDIT FILE", user.username, f"Failed to save edited file id={fid}: {error}")
             raise HTTPException(status_code=502, detail="The edited file could not be uploaded to storage") from error

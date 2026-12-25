@@ -29,7 +29,6 @@ class File(StoreLimitlessModel):
     name: str
     type: str
     size: int
-    description: dict[str, Any] | None = Field(default=None, exclude=True)
     favorite: bool = False
     tags: list[str] = Field(default_factory=list)
     resume_state: dict[str, Any] = Field(default_factory=dict)
@@ -455,7 +454,6 @@ class File(StoreLimitlessModel):
                         total_parts = int(part_row["total_parts"])
 
                     self.public_slug = str(updated["public_slug"])
-                    self.description = None
                     connection.commit()
                     break
                 else:
@@ -526,7 +524,6 @@ class File(StoreLimitlessModel):
         self.public_slug = await to_thread(commit)
         self.size = staged.size
         self.type = staged.type
-        self.description = None
         self.links = list(staged.links)
         self.links_loaded = True
         self.modified_at = modified

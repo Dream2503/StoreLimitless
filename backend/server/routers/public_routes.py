@@ -467,7 +467,6 @@ async def public_file_metadata(token: str, request: Request) -> JSONResponse:
         "name": file.name,
         "type": file.type,
         "size": max(0, int(file.size or 0)),
-        "description": file.description,
     })
 
 
