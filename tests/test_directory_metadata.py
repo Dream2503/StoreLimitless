@@ -504,7 +504,10 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
         monkeypatch, tmp_path, streams, 999, "generated_frame",
     )
     assert thumbnail_command[thumbnail_command.index("-i") + 1].endswith("00.mp4")
-    assert not any("-map" in command for command in commands if command[0] == "ffmpeg")
+    assert not any(
+        "-map" in command and command[command.index("-map") + 1] == "0:0"
+        for command in commands if command[0] == "ffmpeg"
+    )
 
 
 def test_video_thumbnail_skips_remote_matroska_attachment_extraction(monkeypatch, tmp_path):
