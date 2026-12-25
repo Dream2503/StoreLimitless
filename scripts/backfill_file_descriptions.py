@@ -198,7 +198,8 @@ async def main() -> int:
             if not args.overwrite:
                 query += " AND f.description IS NULL"
 
-            query += " ORDER BY f.username, f.directory_id, f.id;"
+            # Process globally in ascending file ID order.
+            query += " ORDER BY f.id ASC;"
             rows = connection.execute(query, parameters).fetchall()
 
     if args.limit:
@@ -209,75 +210,76 @@ async def main() -> int:
 
     thread = None
     restored = skipped = failed = 0
+    active_username: str | None = None
     try:
         thread = await _start_runtime()
-        grouped: dict[str, list] = {}
+        # Do not group by username: grouping would reorder IDs across accounts.
+        # Switch account snapshots only when the next ascending-ID row needs one.
         for row in rows:
-            grouped.setdefault(str(row["username"]), []).append(row)
+            username = str(row["username"])
+            if username != active_username:
+                if active_username is not None:
+                    await _clear_account(active_username)
+                await _load_account(username)
+                active_username = username
 
-        for username, user_rows in grouped.items():
-            await _load_account(username)
+            file_id = int(row["id"])
             try:
-                for row in user_rows:
-                    file_id = int(row["id"])
-                    try:
-                        file = await File.get(username, fid=file_id, load_links=False)
-                        if file is None:
-                            raise LookupError("File is missing from the account snapshot")
-                        if row["description"] is not None and not args.overwrite:
-                            skipped += 1
-                            continue
+                file = await File.get(username, fid=file_id, load_links=False)
+                if file is None:
+                    raise LookupError("File is missing from the account snapshot")
+                if row["description"] is not None and not args.overwrite:
+                    skipped += 1
+                    continue
 
-                        with tempfile.TemporaryDirectory(prefix=f"sl-description-{file_id}-") as temp:
-                            source = Path(temp) / (Path(str(file.name)).name or f"{file_id}.bin")
-                            await _download_file(file, source, int(Discord.MAX_SIZE))
-                            description = await asyncio.to_thread(
-                                describe_file, source, str(file.name), str(file.type or "")
-                            )
+                with tempfile.TemporaryDirectory(prefix=f"sl-description-{file_id}-") as temp:
+                    source = Path(temp) / (Path(str(file.name)).name or f"{file_id}.bin")
+                    await _download_file(file, source, int(Discord.MAX_SIZE))
+                    description = await asyncio.to_thread(
+                        describe_file, source, str(file.name), str(file.type or "")
+                    )
 
-                        if not description:
-                            skipped += 1
-                            print(json.dumps({
-                                "file_id": file_id, "status": "no_metadata",
-                                "name": str(file.name),
-                            }), flush=True)
-                            continue
+                if not description:
+                    skipped += 1
+                    print(json.dumps({
+                        "file_id": file_id, "status": "no_metadata",
+                        "name": str(file.name),
+                    }), flush=True)
+                    continue
 
-                        if args.apply:
-                            with POOL.connection() as connection:
-                                updated = connection.execute(
-                                    """
-                                    UPDATE public.files
-                                    SET description = %s
-                                    WHERE id = %s AND username = %s
-                                      AND (%s OR description IS NULL)
-                                    RETURNING id;
-                                    """,
-                                    (Jsonb(description), file_id, username, args.overwrite),
-                                ).fetchone()
-                                connection.commit()
-                            if updated is None:
-                                skipped += 1
-                                status = "already_populated"
-                            else:
-                                restored += 1
-                                status = "restored"
-                        else:
-                            restored += 1
-                            status = "would_restore"
+                if args.apply:
+                    with POOL.connection() as connection:
+                        updated = connection.execute(
+                            """
+                            UPDATE public.files
+                            SET description = %s
+                            WHERE id = %s AND username = %s
+                              AND (%s OR description IS NULL)
+                            RETURNING id;
+                            """,
+                            (Jsonb(description), file_id, username, args.overwrite),
+                        ).fetchone()
+                        connection.commit()
+                    if updated is None:
+                        skipped += 1
+                        status = "already_populated"
+                    else:
+                        restored += 1
+                        status = "restored"
+                else:
+                    restored += 1
+                    status = "would_restore"
 
-                        print(json.dumps({
-                            "file_id": file_id, "directory_id": int(row["directory_id"]),
-                            "status": status, "description": description,
-                        }, ensure_ascii=False), flush=True)
-                    except Exception as error:
-                        failed += 1
-                        print(json.dumps({
-                            "file_id": file_id, "status": "failed",
-                            "error": type(error).__name__, "message": str(error)[:300],
-                        }), flush=True)
-            finally:
-                await _clear_account(username)
+                print(json.dumps({
+                    "file_id": file_id, "directory_id": int(row["directory_id"]),
+                    "status": status, "description": description,
+                }, ensure_ascii=False), flush=True)
+            except Exception as error:
+                failed += 1
+                print(json.dumps({
+                    "file_id": file_id, "status": "failed",
+                    "error": type(error).__name__, "message": str(error)[:300],
+                }), flush=True)
 
         print(json.dumps({
             "summary": True, "mode": "apply" if args.apply else "dry_run",
@@ -285,6 +287,8 @@ async def main() -> int:
         }), flush=True)
         return 1 if failed else 0
     finally:
+        if active_username is not None:
+            await _clear_account(active_username)
         if thread is not None:
             try:
                 await asyncio.wait_for(Discord.shutdown(), timeout=10)
