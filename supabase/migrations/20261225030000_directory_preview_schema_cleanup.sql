@@ -429,7 +429,6 @@ ALTER TABLE public.users
     DROP COLUMN IF EXISTS favorite_file_count,
     DROP COLUMN IF EXISTS favorite_folder_count;
 
-ALTER TABLE public.files
-    DROP COLUMN IF EXISTS description;
+-- Keep public.files.description: it stores derived per-file preview metadata.
 
 COMMIT;
