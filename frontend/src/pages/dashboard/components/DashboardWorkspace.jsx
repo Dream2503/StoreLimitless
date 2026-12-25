@@ -677,23 +677,7 @@ export default function DashboardWorkspace(props) {
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
                                     onClick={(event) => handleSelectItem(selectionItem, event)}
-                                    onTouchMove={() => {
-                                        // Dashboard's global gesture handler cancels a
-                                        // pending hold once the finger moves to scroll.
-                                    }}
-                                    onTouchEnd={() => {
-                                        if (touchPreviewIdRef.current === String(file.id)) {
-                                            touchPreviewIdRef.current = null;
-                                            setTouchPreviewId(null);
-                                        }
-                                    }}
-                                    onTouchCancel={() => {
-                                        if (touchPreviewIdRef.current === String(file.id)) {
-                                            touchPreviewIdRef.current = null;
-                                            setTouchPreviewId(null);
-                                        }
-                                    }}
-                                    onTouchPreviewStart={undefined}
+
                                     onContextMenu={(event) => handleItemContextMenu(event, selectionItem)}
                                     onDoubleClick={(event) => {
                                         if (isTrash || suppressClickRef.current) return;
@@ -719,29 +703,23 @@ export default function DashboardWorkspace(props) {
                                             hoveredVideoRef.current = null;
                                         }
                                     }}
-                                    onTouchStartCapture={() => {
-                                        const start = () => {
-                                            if (!assets.video_preview_url) return;
-                                            if (!videoPreview) void onLoadVideoPreview?.(file);
-                                        };
-                                        // The custom event is dispatched by Dashboard
-                                        // only after the hold threshold has elapsed.
-                                        const card = document.activeElement;
-                                        void card;
-                                        const node = document.querySelector(`[data-selection-id="${CSS.escape(itemKey)}"]`);
+                                    ref={(node) => {
                                         if (!node || node.dataset.touchPreviewBound === "1") return;
                                         node.dataset.touchPreviewBound = "1";
                                         node.addEventListener("sl:touch-preview-start", () => {
                                             touchPreviewIdRef.current = String(file.id);
                                             setTouchPreviewId(file.id);
-                                            start();
+                                            if (assets.video_preview_url && !videoPreview) void onLoadVideoPreview?.(file);
                                         });
-                                        node.addEventListener("sl:touch-preview-end", () => {
+                                        const stopTouchPreview = () => {
                                             if (touchPreviewIdRef.current === String(file.id)) {
                                                 touchPreviewIdRef.current = null;
                                                 setTouchPreviewId(null);
                                             }
-                                        });
+                                        };
+                                        node.addEventListener("sl:touch-preview-end", stopTouchPreview);
+                                        node.addEventListener("touchend", stopTouchPreview, {passive: true});
+                                        node.addEventListener("touchcancel", stopTouchPreview, {passive: true});
                                     }}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
