@@ -9,28 +9,27 @@ ALTER TABLE public.users
 
 UPDATE public.users AS u
 SET statistics =
-    COALESCE(u.statistics, '{}'::jsonb)
-    || jsonb_build_object(
+    jsonb_build_object(
         'home',
-        COALESCE(u.statistics->'home', '{}'::jsonb)
-        || jsonb_build_object(
+        jsonb_build_object(
             'directory_count', COALESCE(u.home_directory_count, 0),
             'file_count', COALESCE(u.home_file_count, 0)
-        )
-    )
-    || jsonb_build_object(
+        ),
         'favorites',
-        COALESCE(u.statistics->'favorites', '{}'::jsonb)
-        || jsonb_build_object(
+        jsonb_build_object(
             'file_count', COALESCE(u.favorite_file_count, 0),
             'directory_count', COALESCE(u.favorite_folder_count, 0)
         )
-    );
+    )
+WHERE u.statistics = '{"home":{"directory_count":0,"file_count":0},"favorites":{"file_count":0,"directory_count":0}}'::jsonb
+   OR u.statistics IS NULL;
 
 ALTER TABLE public.directories
     ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
     '{"schema_version":1,"status":"empty","generation":0,"archives":[]}'::jsonb;
 
+ALTER TABLE public.directories
+    DROP CONSTRAINT IF EXISTS ck_directories_metadata_object;
 ALTER TABLE public.directories
     ADD CONSTRAINT ck_directories_metadata_object
     CHECK (jsonb_typeof(metadata) = 'object') NOT VALID;
@@ -38,6 +37,8 @@ ALTER TABLE public.directories
 ALTER TABLE public.directories
     VALIDATE CONSTRAINT ck_directories_metadata_object;
 
+ALTER TABLE public.users
+    DROP CONSTRAINT IF EXISTS ck_users_statistics_object;
 ALTER TABLE public.users
     ADD CONSTRAINT ck_users_statistics_object
     CHECK (
