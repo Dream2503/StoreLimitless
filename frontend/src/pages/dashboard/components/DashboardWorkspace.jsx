@@ -75,6 +75,11 @@ export default function DashboardWorkspace(props) {
         }
     });
     const [hoveredPreviewId, setHoveredPreviewId] = useState(null);
+    const hoveredVideoRef = useRef(null);
+    useEffect(() => () => {
+        const video = hoveredVideoRef.current;
+        if (video) video.pause();
+    }, []);
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
         // Favorites content is rendered after its data arrives. Reset the
@@ -619,11 +624,29 @@ export default function DashboardWorkspace(props) {
                                             void onLoadVideoPreview?.(file);
                                         }
                                     }}
-                                    onMouseLeave={() => setHoveredPreviewId(null)}
+                                    onMouseLeave={() => {
+                                        setHoveredPreviewId(null);
+                                        const video = hoveredVideoRef.current;
+                                        if (video) {
+                                            video.pause();
+                                            video.currentTime = 0;
+                                            hoveredVideoRef.current = null;
+                                        }
+                                    }}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
                                         {isHovered && videoPreview ? <video key={videoPreview} src={videoPreview}
-                                            autoPlay muted loop playsInline preload="auto"
+                                            ref={(node) => {
+                                                if (node) {
+                                                    hoveredVideoRef.current = node;
+                                                    void node.play().catch(() => {});
+                                                } else if (hoveredVideoRef.current) {
+                                                    hoveredVideoRef.current.pause();
+                                                    hoveredVideoRef.current.currentTime = 0;
+                                                    hoveredVideoRef.current = null;
+                                                }
+                                            }}
+                                            autoPlay muted loop playsInline preload="metadata"
                                             className="h-full w-full object-cover"/> : thumbnail ? <img
                                             src={thumbnail} alt="" loading="lazy" decoding="async"
                                             className="h-full w-full object-cover"/> : textPreview ? <pre
