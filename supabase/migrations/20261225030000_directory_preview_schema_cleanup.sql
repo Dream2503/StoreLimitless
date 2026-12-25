@@ -85,7 +85,7 @@ SET metadata = jsonb_set(
     ),
     '{status}', '"stale"'::jsonb, TRUE
 )
-WHERE COALESCE((metadata->>'schema_version')::integer, 0) < 2;
+WHERE metadata->>'schema_version' IS DISTINCT FROM '2';
 
 CREATE OR REPLACE FUNCTION public.storelimitless_refresh_user_statistics(p_username TEXT)
 RETURNS VOID
