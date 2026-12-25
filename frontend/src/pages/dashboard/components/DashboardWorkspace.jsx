@@ -737,9 +737,11 @@ export default function DashboardWorkspace(props) {
                                                 }
                                             }
                                         };
+                                        // A completed tap is not a request to stop playback. Keep the
+                                        // preview active after touchend; explicit outside taps,
+                                        // gesture cancellation/scroll handling, and switching cards
+                                        // dispatch sl:touch-preview-end when the preview should stop.
                                         node.addEventListener("sl:touch-preview-end", stopTouchPreview);
-                                        node.addEventListener("touchend", stopTouchPreview, {passive: true});
-                                        node.addEventListener("touchcancel", stopTouchPreview, {passive: true});
                                     }}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
