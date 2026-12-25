@@ -131,6 +131,7 @@ export default function DashboardWorkspace(props) {
         dropTargetKey,
         pageError,
         fetchFiles,
+        onLoadVideoPreview,
         searchError,
         isSearching,
         loadingFiles,
@@ -630,7 +631,12 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    onMouseEnter={() => setHoveredPreviewId(file.id)}
+                                    onMouseEnter={() => {
+                                        setHoveredPreviewId(file.id);
+                                        if (assets.video_preview_url && !videoPreview) {
+                                            void onLoadVideoPreview?.(file);
+                                        }
+                                    }}
                                     onMouseLeave={() => setHoveredPreviewId(null)}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">

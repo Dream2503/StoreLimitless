@@ -148,7 +148,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const [fileSort, setFileSort] = useState(null);
 
     const {
-        files, setFiles, folders, setFolders, favoriteFiles, setFavoriteFiles, favoriteFolders, setFavoriteFolders, favoriteSkeletonCounts, setFavoriteSkeletonCounts, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory,
+        files, setFiles, folders, setFolders, favoriteFiles, setFavoriteFiles, favoriteFolders, setFavoriteFolders, favoriteSkeletonCounts, setFavoriteSkeletonCounts, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory, loadVideoPreview,
     } = useDashboardData(currentFolder, navigate);
 
     const favoriteSkeletonCountsRef = useRef(favoriteSkeletonCounts);
@@ -3025,6 +3025,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             dropTargetKey={dropTargetKey}
             pageError={pageError}
             fetchFiles={fetchFiles}
+            onLoadVideoPreview={loadVideoPreview}
             skeletonCounts={skeletonCounts}
             searchError={searchError}
             isSearching={isSearching}
