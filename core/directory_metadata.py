@@ -357,17 +357,8 @@ async def generate_range_video_preview(
                     ], timeout=120)
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
-                    attached_pictures = [
-                        stream for stream in streams
-                        if stream.get("codec_type") == "video"
-                        and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
-                    ]
-                    attached_files = [
-                        stream for stream in streams
-                        if stream.get("codec_type") == "attachment"
-                        and Path(str(stream.get("tags", {}).get("filename") or "")).suffix.lower()
-                        in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
-                    ]
+                    attached_pictures = []
+                    attached_files = []
                     thumbnail_source = "generated_frame"
                     if attached_pictures or attached_files:
                         try:
