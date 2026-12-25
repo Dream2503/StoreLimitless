@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import TypeAlias
 
 from core.config import IS_ANDROID
 from core.utils.env import DATABASE_URL
 
-UserDict: TypeAlias = dict[str, str | int | datetime]
-DirectoryDict: TypeAlias = dict[str, int | str | datetime | None]
+UserDict: TypeAlias = dict[str, object]
+DirectoryDict: TypeAlias = dict[str, object]
 FileDict: TypeAlias = dict[str, object]
 
 if IS_ANDROID:
@@ -188,133 +189,57 @@ def _ensure_session_schema(connection) -> None:
 
 
 
-def _ensure_file_description_schema(connection) -> None:
-    """Ensure files.description is a JSONB object, preserving legacy text values."""
-    row = connection.execute(
+
+def _ensure_preview_metadata_schema(connection) -> None:
+    """Apply the checked-in directory-archive migration when legacy columns remain."""
+    ready = connection.execute(
         """
-        SELECT t.typname
-        FROM pg_catalog.pg_attribute AS a
-        JOIN pg_catalog.pg_class AS c ON c.oid = a.attrelid
-        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-        JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
-        WHERE n.nspname = 'public' AND c.relname = 'files'
-          AND a.attname = 'description' AND a.attnum > 0 AND NOT a.attisdropped;
-        """
-    ).fetchone()
-
-    if row is None:
-        connection.execute("ALTER TABLE public.files ADD COLUMN description JSONB;")
-    elif row["typname"] != "jsonb":
-        connection.execute(
-            r"""
-            CREATE OR REPLACE FUNCTION pg_temp.file_description_text_to_jsonb(value TEXT)
-            RETURNS JSONB
-            LANGUAGE plpgsql
-            IMMUTABLE
-            AS $description_converter$
-            DECLARE
-                m TEXT[];
-                result JSONB;
-            BEGIN
-                IF value IS NULL OR btrim(value) = '' THEN
-                    RETURN NULL;
-                END IF;
-
-                m := regexp_match(value,
-                    '^[[:space:]]*([0-9]+)[[:space:]]*[x×][[:space:]]*([0-9]+)[[:space:]]*px[[:space:]]*[·•][[:space:]]*(~)?([0-9]+):([0-5][0-9]):([0-5][0-9])[[:space:]]*$');
-                IF m IS NOT NULL THEN
-                    result := jsonb_build_object(
-                        'width', m[1]::INTEGER,
-                        'height', m[2]::INTEGER,
-                        'duration_seconds', m[4]::INTEGER * 3600 + m[5]::INTEGER * 60 + m[6]::INTEGER
-                    );
-                    IF m[3] = '~' THEN
-                        result := result || '{"duration_estimated":true}'::jsonb;
-                    END IF;
-                    RETURN result;
-                END IF;
-
-                m := regexp_match(value,
-                    '^[[:space:]]*([0-9]+)[[:space:]]*[x×][[:space:]]*([0-9]+)[[:space:]]*px[[:space:]]*$');
-                IF m IS NOT NULL THEN
-                    RETURN jsonb_build_object('width', m[1]::INTEGER, 'height', m[2]::INTEGER);
-                END IF;
-
-                m := regexp_match(value,
-                    '^[[:space:]]*(~)?([0-9]+):([0-5][0-9]):([0-5][0-9])[[:space:]]*$');
-                IF m IS NOT NULL THEN
-                    result := jsonb_build_object(
-                        'duration_seconds', m[2]::INTEGER * 3600 + m[3]::INTEGER * 60 + m[4]::INTEGER
-                    );
-                    IF m[1] = '~' THEN
-                        result := result || '{"duration_estimated":true}'::jsonb;
-                    END IF;
-                    RETURN result;
-                END IF;
-
-                m := regexp_match(value,
-                    '^[[:space:]]*([0-9,]+)[[:space:]]+lines?[[:space:]]*[·|,][[:space:]]*~?([0-9,]+)[[:space:]]+chars?/line[[:space:]]*$',
-                    'i');
-                IF m IS NOT NULL THEN
-                    RETURN jsonb_build_object(
-                        'lines', replace(m[1], ',', '')::INTEGER,
-                        'average_chars_per_line', replace(m[2], ',', '')::INTEGER
-                    );
-                END IF;
-
-                m := regexp_match(value, '^[[:space:]]*([0-9,]+)[[:space:]]+lines?[[:space:]]*$', 'i');
-                IF m IS NOT NULL THEN
-                    RETURN jsonb_build_object('lines', replace(m[1], ',', '')::INTEGER);
-                END IF;
-
-                m := regexp_match(value,
-                    '^[[:space:]]*([0-9,]+)[[:space:]]+pages?([[:space:]]+[(]saved[)])?[[:space:]]*,
-                    'i');
-                IF m IS NOT NULL THEN
-                    result := jsonb_build_object('pages', replace(m[1], ',', '')::INTEGER);
-                    IF m[2] IS NOT NULL THEN
-                        result := result || '{"saved":true}'::jsonb;
-                    END IF;
-                    RETURN result;
-                END IF;
-
-                m := regexp_match(value, '^[[:space:]]*([0-9,]+)[[:space:]]+slides?[[:space:]]*$', 'i');
-                IF m IS NOT NULL THEN
-                    RETURN jsonb_build_object('slides', replace(m[1], ',', '')::INTEGER);
-                END IF;
-
-                RETURN jsonb_build_object('text', value);
-            END;
-            $description_converter$;
-
-            ALTER TABLE public.files
-                ALTER COLUMN description TYPE JSONB
-                USING pg_temp.file_description_text_to_jsonb(description::TEXT);
-            DROP FUNCTION pg_temp.file_description_text_to_jsonb(TEXT);
-            """
-        )
-
-    check = connection.execute(
-        """
-        SELECT 1
-        FROM pg_catalog.pg_constraint
-        WHERE conrelid = 'public.files'::regclass
-          AND conname = 'ck_files_description_object'
-          AND contype = 'c' AND convalidated;
+        SELECT
+            NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attribute AS a
+                JOIN pg_catalog.pg_class AS c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND a.attnum > 0 AND NOT a.attisdropped
+                  AND (
+                      (c.relname = 'directories' AND a.attname IN ('directory_count', 'file_count'))
+                      OR (c.relname = 'users' AND a.attname IN (
+                          'home_directory_count', 'home_file_count',
+                          'favorite_file_count', 'favorite_folder_count'
+                      ))
+                      OR (c.relname = 'files' AND a.attname = 'description')
+                  )
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'trg_storelimitless_user_stats_files'
+                  AND NOT tgisinternal
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'trg_storelimitless_user_stats_directories'
+                  AND NOT tgisinternal
+            ) AS ready;
         """
     ).fetchone()
-    if check is None:
-        connection.execute(
-            """
-            ALTER TABLE public.files
-                DROP CONSTRAINT IF EXISTS ck_files_description_object;
-            ALTER TABLE public.files
-                ADD CONSTRAINT ck_files_description_object
-                CHECK (description IS NULL OR jsonb_typeof(description) = 'object') NOT VALID;
-            ALTER TABLE public.files
-                VALIDATE CONSTRAINT ck_files_description_object;
-            """
+    if ready and ready["ready"]:
+        return
+
+    migration_path = (
+        Path(__file__).resolve().parents[2]
+        / "supabase" / "migrations"
+        / "20261225030000_directory_preview_schema_cleanup.sql"
+    )
+    if not migration_path.is_file():
+        raise RuntimeError(
+            "The directory preview schema migration is missing. "
+            "Restore the supabase/migrations directory and restart StoreLimitless."
         )
+    sql = migration_path.read_text(encoding="utf-8")
+    sql = sql.replace("BEGIN;", "", 1)
+    sql = sql.rsplit("COMMIT;", 1)[0]
+    connection.execute(sql)
 
 
 
@@ -333,9 +258,7 @@ try:
                 password   TEXT        NOT NULL,
                 first_name TEXT        NOT NULL,
                 last_name  TEXT        NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL,
-                home_directory_count INTEGER NOT NULL DEFAULT 0,
-                home_file_count INTEGER NOT NULL DEFAULT 0
+                created_at TIMESTAMPTZ NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS directories (
@@ -343,8 +266,6 @@ try:
                 path        TEXT        NOT NULL,
                 modified_at TIMESTAMPTZ NOT NULL,
                 deleted_at  TIMESTAMPTZ,
-                directory_count INTEGER NOT NULL DEFAULT 0,
-                file_count INTEGER NOT NULL DEFAULT 0,
                 public_slug TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
                 username    TEXT        NOT NULL,
 
@@ -366,7 +287,6 @@ try:
                 name         TEXT        NOT NULL,
                 type         TEXT        NOT NULL,
                 size         BIGINT      NOT NULL,
-                description  JSONB,
                 modified_at  TIMESTAMPTZ NOT NULL,
                 deleted_at   TIMESTAMPTZ,
                 public_slug  TEXT        NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
@@ -641,7 +561,7 @@ try:
                 ) NOT VALID;
             ALTER TABLE public.users VALIDATE CONSTRAINT ck_users_statistics_object;
         """)
-        _ensure_file_description_schema(connection)
+        _ensure_preview_metadata_schema(connection)
         _ensure_session_schema(connection)
         # Positive device_sessions records supersede the old revocation-marker table.
         connection.execute("DROP TABLE IF EXISTS public.auth_sessions;")
