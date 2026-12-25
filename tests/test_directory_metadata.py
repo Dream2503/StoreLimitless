@@ -493,7 +493,7 @@ def _run_video_thumbnail_preview_test(
     return commands, thumbnail_commands[0], record
 
 
-def test_video_thumbnail_prefers_embedded_attached_picture(monkeypatch, tmp_path):
+def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(monkeypatch, tmp_path):
     streams = [
         {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
          "disposition": {"attached_pic": 1}},
@@ -501,22 +501,23 @@ def test_video_thumbnail_prefers_embedded_attached_picture(monkeypatch, tmp_path
          "disposition": {"attached_pic": 0}},
     ]
     commands, thumbnail_command, _record = _run_video_thumbnail_preview_test(
-        monkeypatch, tmp_path, streams, 999, "embedded_attachment",
+        monkeypatch, tmp_path, streams, 999, "generated_frame",
     )
-    assert thumbnail_command[thumbnail_command.index("-map") + 1] == "0:0"
+    assert thumbnail_command[thumbnail_command.index("-i") + 1].endswith("00.mp4")
+    assert not any("-map" in command for command in commands if command[0] == "ffmpeg")
 
 
-def test_video_thumbnail_extracts_matroska_image_attachment(monkeypatch, tmp_path):
+def test_video_thumbnail_skips_remote_matroska_attachment_extraction(monkeypatch, tmp_path):
     streams = [
         {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
          "disposition": {"attached_pic": 0}},
         {"index": 1, "codec_type": "attachment", "tags": {"filename": "cover.jpg"}},
     ]
     commands, thumbnail_command, _record = _run_video_thumbnail_preview_test(
-        monkeypatch, tmp_path, streams, 1001, "embedded_attachment",
+        monkeypatch, tmp_path, streams, 1001, "generated_frame",
     )
-    assert any("-dump_attachment:t" in command for command in commands)
-    assert not list((tmp_path / "files" / "1001").glob("thumbnail.jpg"))
+    assert not any("-dump_attachment:t" in command for command in commands)
+    assert thumbnail_command[thumbnail_command.index("-i") + 1].endswith("00.mp4")
 
 
 def test_video_thumbnail_falls_back_to_generated_frame_when_no_embedded_artwork(monkeypatch, tmp_path):
@@ -677,3 +678,43 @@ def test_backfill_explicitly_uses_nine_sample_concurrency():
 
     source = Path(backfill.__file__).read_text(encoding="utf-8")
     assert "sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY" in source
+
+
+def test_public_stream_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
+    import asyncio
+    import core.directory_metadata as metadata
+
+    events = []
+    class FakeFile:
+        size = 1000
+
+    def fake_run(command, *, timeout=180):
+        if command[0] == "ffprobe":
+            return type("Result", (), {"stdout": json.dumps({
+                "format": {"duration": "5"},
+                "streams": [{"index": 0, "codec_type": "video", "width": 640, "height": 360,
+                             "disposition": {"attached_pic": 0}}],
+            }).encode()})()
+        output = Path(command[-1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"asset")
+        return type("Result", (), {"stdout": b""})()
+
+    from pathlib import Path
+    monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    async def fake_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+    monkeypatch.setattr(metadata.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
+
+    async def run():
+        await metadata.generate_range_video_preview(
+            FakeFile(),
+            {"id": 1999, "name": "test.mkv", "type": "video/x-matroska", "size": 1000},
+            tmp_path,
+            source_url="https://unit-test.trycloudflare.com/public/stream/" + "a" * 32 + "?external=1",
+            progress_callback=lambda stage, details: events.append((stage, details)),
+        )
+    asyncio.run(run())
+    assert sum(stage == "ffprobe_started" for stage, _ in events) == 1
