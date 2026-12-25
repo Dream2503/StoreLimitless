@@ -392,31 +392,38 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
     files = await File.get_all(file_record.username, directory_id=directory.id)
     with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory.id}-") as temporary:
         root = Path(temporary)
-        sources = []
-        for item in files:
-            if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
-                continue
-            local_source = Path(source_path) if source_path is not None else None
-            if (
-                int(item.id) == int(file_record.id)
-                and local_source is not None
-                and local_source.is_file()
-                and not local_source.is_symlink()
-            ):
-                source = local_source
-            else:
-                source = root / f"{item.id}.source"
-                await item.ensure_links()
-                with source.open("wb") as output:
-                    for part_index in range(len(item.links)):
-                        expected = min(Discord.MAX_SIZE, max(0, item.size - part_index * Discord.MAX_SIZE))
-                        chunk = await item.download_part(part_index, expected)
-                        if len(chunk) != expected:
-                            raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
-                        output.write(chunk)
-                await MemoryManager.delete_key(MemoryManager._file_links_key(item))
-            sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
+        package_root = root / "package"
         try:
+            sources = []
+            for item in files:
+                if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
+                    continue
+                local_source = Path(source_path) if source_path is not None else None
+                if (
+                    int(item.id) == int(file_record.id)
+                    and local_source is not None
+                    and local_source.is_file()
+                    and not local_source.is_symlink()
+                ):
+                    source = local_source
+                else:
+                    source = root / f"{item.id}.source"
+                    await item.ensure_links()
+                    expected_size = max(0, int(item.size or 0))
+                    expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                    if len(item.links) != expected_parts:
+                        raise OSError(
+                            f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}"
+                        )
+                    with source.open("wb") as output:
+                        for part_index in range(expected_parts):
+                            expected = min(int(Discord.MAX_SIZE), expected_size - part_index * int(Discord.MAX_SIZE))
+                            chunk = await item.download_part(part_index, expected)
+                            if len(chunk) != expected:
+                                raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
+                            output.write(chunk)
+                    await MemoryManager.delete_key(MemoryManager._file_links_key(item))
+                sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
             total_directories = len(
                 await Directory.get_all(file_record.username, directory=directory.path)
             )
@@ -425,17 +432,30 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                 directory.id,
                 str(directory.path),
                 sources,
-                root / "package",
+                package_root,
                 total_directories=total_directories,
             )
             await upload_directory_archives(directory.id, file_record.username, archives, manifest)
         except Exception:
-            # A mutation trigger has already marked the durable row stale. Keep
-            # the process-local snapshot consistent if preview generation fails.
-            stale_metadata = dict(directory.metadata or {})
-            stale_metadata["status"] = "stale"
-            directory.metadata = stale_metadata
-            await MemoryManager.set(f"user:{file_record.username}:directories", directory)
+            # A failed rebuild must leave the durable pointer stale, never publish
+            # a ready archive for an incomplete source set.
+            def mark_stale():
+                with POOL.connection() as connection:
+                    connection.execute(
+                        """
+                        UPDATE public.directories
+                        SET metadata = jsonb_set(
+                            COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
+                            '{status}', '"stale"'::jsonb, TRUE
+                        )
+                        WHERE id = %s AND username = %s AND deleted_at IS NULL
+                        """,
+                        (directory.id, file_record.username),
+                    )
+                    connection.commit()
+            await asyncio.to_thread(mark_stale)
+            await MemoryManager.delete_key(f"user:{file_record.username}:directories {directory.id}")
+            MemoryManager.mark_metadata_dirty(file_record.username)
             raise
 
 
