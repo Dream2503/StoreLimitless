@@ -96,3 +96,5 @@ def test_backfill_requires_ffmpeg_only_for_video_directories(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
         _require_video_tools([{"name": "clip.mp4"}])
+    with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
+        _require_video_tools([{"name": "opaque.bin", "type": "video/x-matroska"}])

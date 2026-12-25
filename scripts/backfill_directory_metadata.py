@@ -28,7 +28,14 @@ VIDEO_EXTENSIONS = {
 
 def _require_video_tools(files) -> None:
     """Fail a video-containing directory early when its preview toolchain is missing."""
-    if not any(Path(str(getattr(file, "name", file.get("name", "") if isinstance(file, dict) else ""))).suffix.casefold() in VIDEO_EXTENSIONS for file in files):
+    has_video = False
+    for file in files:
+        name = file.get("name", "") if isinstance(file, dict) else getattr(file, "name", "")
+        content_type = file.get("type", "") if isinstance(file, dict) else getattr(file, "type", "")
+        if str(content_type or "").casefold().startswith("video/") or Path(str(name)).suffix.casefold() in VIDEO_EXTENSIONS:
+            has_video = True
+            break
+    if not has_video:
         return
     missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
     if missing:
@@ -138,6 +145,11 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             destination = root / f"{int(file.id)}.source"
             await file.ensure_links()
             expected_total = max(0, int(file.size or 0))
+            expected_parts = (expected_total + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+            if len(file.links) != expected_parts:
+                raise OSError(
+                    f"File {file.id} has {len(file.links)} storage chunks; expected {expected_parts}"
+                )
             written = 0
             with destination.open("wb") as output:
                 for index in range(len(file.links)):
