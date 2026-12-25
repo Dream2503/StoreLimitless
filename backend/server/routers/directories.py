@@ -184,7 +184,10 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
     current_files = await File.get_all(user.username, directory_id=did)
-    current_file_ids = {str(item.id) for item in current_files if item.id is not None}
+    current_file_ids = {
+        str(item.id) for item in current_files
+        if item.id is not None and item.deleted_at is None
+    }
 
     async def events():
         stats_sent = False
@@ -277,7 +280,7 @@ async def get_directory_metadata_asset(
     if directory is None or directory.id is None or directory.username != user.username:
         raise HTTPException(status_code=404, detail="Directory not found")
     current_files = await File.get_all(user.username, directory_id=did)
-    if not any(int(item.id or 0) == fid for item in current_files):
+    if not any(int(item.id or 0) == fid and item.deleted_at is None for item in current_files):
         raise HTTPException(status_code=404, detail="File not found")
 
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
@@ -310,7 +313,7 @@ async def get_directory_metadata_asset(
     return Response(
         await to_thread(cached.read_bytes),
         media_type=media_type,
-        headers={"Cache-Control": "private, max-age=300"},
+        headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
     )
 
 
