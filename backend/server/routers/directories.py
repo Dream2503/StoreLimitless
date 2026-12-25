@@ -181,6 +181,8 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
+    current_files = await File.get_all(user.username, directory_id=did)
+    current_file_ids = {str(item.id) for item in current_files if item.id is not None}
 
     async def events():
         stats_sent = False
@@ -193,6 +195,8 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                     manifest = await to_thread(
                         cache_archive_assets, zip_path, cache_root, did, generation
                     )
+                    if int(manifest.get("directory_id", -1)) != did:
+                        raise ValueError("Directory preview archive belongs to a different directory")
                     if not stats_sent:
                         yield json.dumps({
                             "type": "directory_metadata",
@@ -203,7 +207,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                         stats_sent = True
                     for record in manifest.get("files") or []:
                         file_id = str(record.get("file_id") or "")
-                        if not file_id or file_id in emitted:
+                        if not file_id or file_id in emitted or file_id not in current_file_ids:
                             continue
                         emitted.add(file_id)
                         text_preview = None
