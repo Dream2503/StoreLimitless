@@ -81,6 +81,7 @@ def _create_id_map(
     ).fetchone()[0]
 
     if not changed:
+        connection.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(mapping_name)))
         print(
             f"{table_name}: IDs above {reserved_max_id} are already continuous "
             f"from {compaction_start_id}. Reserved IDs were left unchanged."
