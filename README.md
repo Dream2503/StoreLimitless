@@ -2100,7 +2100,7 @@ Install dependencies with `pip install -r requirements.txt`, ensure `ffmpeg` and
 
 ```bash
 # Generate ZIPs and report what would be uploaded, without changing directory pointers.
-python -m scripts.backfill_directory_metadata --dry-run --force
+python -m scripts.backfill_directory_metadata --dry-run --force --limit 5
 
 # Test a small number of directories.
 python -m scripts.backfill_directory_metadata --limit 5
