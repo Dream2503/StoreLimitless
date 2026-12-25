@@ -359,7 +359,11 @@ export default function useDashboardData(currentFolder, navigate) {
                 directory,
             ]));
             const parent = byPath.get(path) || {path};
-            byPath.set(path, {...parent, ...refreshedCounts});
+            byPath.set(path, {
+                ...parent,
+                ...refreshedCounts,
+                metadata: result.metadata ?? parent.metadata ?? null,
+            });
             for (const folder of freshFolders) {
                 byPath.set(normalizeDirectoryPath(folder.path), folder);
             }
