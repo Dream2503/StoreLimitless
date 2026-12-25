@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 MAX_THUMBNAIL_EDGE = 360
 MAX_TEXT_BYTES = 16 * 1024
@@ -37,7 +37,14 @@ def resolve_public_stream_url(share_id: str) -> str:
     """Resolve the current backend tunnel and build a direct, range-capable stream URL."""
     if not re.fullmatch(r"[0-9a-f]{32}", str(share_id)):
         raise ValueError("Invalid StoreLimitless public share ID")
-    with urlopen("https://cdn.storelimitless.workers.dev/api/current-upstream", timeout=10) as response:
+    registry_request = Request(
+        "https://cdn.storelimitless.workers.dev/api/current-upstream",
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "curl/8.0 StoreLimitless-Directory-Preview",
+        },
+    )
+    with urlopen(registry_request, timeout=10) as response:
         payload = json.loads(response.read(64 * 1024).decode("utf-8"))
     api_url = str(payload.get("api_url") or "").rstrip("/")
     parsed = urlsplit(api_url)
