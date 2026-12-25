@@ -87,6 +87,13 @@ async def _load_account(username: str) -> None:
     await MemoryManager.set(f"user:{username}", user)
 
 
+async def _clear_account(username: str) -> None:
+    """Release account snapshots after its directories have been processed."""
+    await MemoryManager.delete(f"user:{username}:directories", "Directory")
+    await MemoryManager.delete(f"user:{username}:files", "File")
+    await MemoryManager.delete(f"user:{username}", "User")
+
+
 async def _process_directory(row, args: argparse.Namespace) -> str:
     directory_id = int(row["id"])
     username = str(row["username"])
@@ -131,6 +138,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 raise OSError(
                     f"File {file.id} was incomplete: downloaded {written} of {expected_total} bytes"
                 )
+            await MemoryManager.delete_key(MemoryManager._file_links_key(file))
             sources.append(({
                 "id": int(file.id),
                 "name": file.name,
@@ -198,32 +206,38 @@ async def main() -> int:
     completed = skipped = dry_runs = 0
     try:
         discord_thread = await _start_runtime()
-        usernames = sorted({str(row["username"]) for row in rows})
-        for username in usernames:
-            await _load_account(username)
-
+        rows_by_username: dict[str, list] = {}
         for row in rows:
+            rows_by_username.setdefault(str(row["username"]), []).append(row)
+
+        # Keep only one account's directory/file snapshot in memory at a time.
+        for username, user_rows in rows_by_username.items():
+            await _load_account(username)
             try:
-                result = await _process_directory(row, args)
-                if result == "uploaded":
-                    completed += 1
-                elif result == "skipped":
-                    skipped += 1
-                    print(json.dumps({
-                        "directory_id": int(row["id"]),
-                        "status": "skipped",
-                        "reason": "metadata already ready (use --force to rebuild)",
-                    }), flush=True)
-                else:
-                    dry_runs += 1
-            except Exception as error:
-                failures += 1
-                print(json.dumps({
-                    "directory_id": int(row["id"]),
-                    "status": "failed",
-                    "error": type(error).__name__,
-                    "message": str(error)[:300],
-                }), flush=True)
+                for row in user_rows:
+                    try:
+                        result = await _process_directory(row, args)
+                        if result == "uploaded":
+                            completed += 1
+                        elif result == "skipped":
+                            skipped += 1
+                            print(json.dumps({
+                                "directory_id": int(row["id"]),
+                                "status": "skipped",
+                                "reason": "metadata already ready (use --force to rebuild)",
+                            }), flush=True)
+                        else:
+                            dry_runs += 1
+                    except Exception as error:
+                        failures += 1
+                        print(json.dumps({
+                            "directory_id": int(row["id"]),
+                            "status": "failed",
+                            "error": type(error).__name__,
+                            "message": str(error)[:300],
+                        }), flush=True)
+            finally:
+                await _clear_account(username)
 
         print(json.dumps({
             "summary": True,

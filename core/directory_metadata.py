@@ -403,6 +403,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                         if len(chunk) != expected:
                             raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
                         output.write(chunk)
+                await MemoryManager.delete_key(MemoryManager._file_links_key(item))
             sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
         try:
             archives, manifest = await asyncio.to_thread(
