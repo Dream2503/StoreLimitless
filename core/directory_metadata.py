@@ -530,8 +530,15 @@ async def generate_range_video_preview(
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                             "-f", "concat", "-safe", "0", "-i", str(concat),
-                            "-c", "copy", "-movflags", "+faststart", str(preview),
-                        ], timeout=120)
+                            # Re-encode the joined montage onto one continuous,
+                            # constant-frame-rate timeline. Stream-copying independently
+                            # encoded one-second MP4s can preserve mismatched timestamps
+                            # and make browsers repeat/freeze on the first segment.
+                            "-an", "-vf", "fps=24,setpts=N/(24*TB)",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                            "-pix_fmt", "yuv420p", "-threads", "1",
+                            "-movflags", "+faststart", str(preview),
+                        ], timeout=180)
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
                     # The preview samples are already local. Extracting embedded
