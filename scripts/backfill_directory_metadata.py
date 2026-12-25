@@ -189,6 +189,8 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     else "video_range_preview_unavailable",
                     "range_bytes_read": (video_record.get("video_metadata") or {}).get("range_bytes_read"),
                     "warning": (video_record.get("preview_warnings") or {}).get("video_preview"),
+                    "error": (video_record.get("video_metadata") or {}).get("range_sampling_error")
+                    or (video_record.get("preview_warnings") or {}).get("error"),
                 }, separators=(",", ":")), flush=True)
                 await MemoryManager.delete_key(MemoryManager._file_links_key(file))
                 file.links = []
