@@ -104,19 +104,49 @@ export default function DashboardWorkspace(props) {
         }
     });
     const [hoveredPreviewId, setHoveredPreviewId] = useState(null);
-    const [touchPreviewId, setTouchPreviewId] = useState(null);
-    const hoveredVideoRef = useRef(null);
-    const touchPreviewIdRef = useRef(null);
-    const activeTouchPreviewCardRef = useRef(null);
-    useEffect(() => () => {
-        const video = hoveredVideoRef.current;
-        if (video) {
-            video.pause();
-            video.removeAttribute("src");
-            video.load();
-        }
-        touchPreviewIdRef.current = null;
+    const [mobileVisiblePreviewIds, setMobileVisiblePreviewIds] = useState(() => new Set());
+    const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+    useEffect(() => {
+        const media = window.matchMedia("(max-width: 767px)");
+        const update = () => setIsMobileViewport(media.matches);
+        update();
+        media.addEventListener?.("change", update);
+        return () => media.removeEventListener?.("change", update);
     }, []);
+    useEffect(() => {
+        if (!isMobileViewport || fileViewMode !== "grid" || typeof IntersectionObserver === "undefined") {
+            setMobileVisiblePreviewIds(new Set());
+            return undefined;
+        }
+        const cards = document.querySelectorAll("[data-mobile-video-preview='true']");
+        const observer = new IntersectionObserver((entries) => {
+            setMobileVisiblePreviewIds(previous => {
+                const next = new Set(previous);
+                for (const entry of entries) {
+                    const id = String(entry.target.dataset.selectionId || "").replace(/^file:/, "");
+                    if (!id) continue;
+                    if (entry.isIntersecting && entry.intersectionRatio >= 0.15) next.add(id);
+                    else next.delete(id);
+                }
+                if (next.size === previous.size && [...next].every(id => previous.has(id))) return previous;
+                return next;
+            });
+        }, {threshold: [0, 0.15, 0.5]});
+        cards.forEach(card => observer.observe(card));
+        return () => observer.disconnect();
+    }, [isMobileViewport, fileViewMode, props.filteredFiles]);
+
+    useEffect(() => {
+        if (!isMobileViewport || fileViewMode !== "grid" || mobileVisiblePreviewIds.size === 0) return;
+        const files = Array.isArray(props.filteredFiles) ? props.filteredFiles : [];
+        for (const file of files) {
+            if (mobileVisiblePreviewIds.has(String(file.id)) &&
+                file.preview_assets?.video_preview_url && !file.preview_assets?.video_preview) {
+                void props.onLoadVideoPreview?.(file);
+            }
+        }
+    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, props.filteredFiles, props.onLoadVideoPreview]);
+
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
         // Favorites content is rendered after its data arrives. Reset the
@@ -253,12 +283,6 @@ export default function DashboardWorkspace(props) {
                 onTouchStart={handleTouchBackgroundStart}
                 onContextMenu={handleBackgroundContextMenu}
                 onClick={(event) => {
-                    // A click outside the active preview card closes its montage.
-                    const activeCard = activeTouchPreviewCardRef.current;
-                    if (activeCard && !activeCard.contains(event.target)) {
-                        activeCard.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
-                        activeTouchPreviewCardRef.current = null;
-                    }
                     // Do not clear selection after a marquee drag or when interacting with an item/control.
                     if (suppressClickRef.current) return;
                     if (event.target.closest("[data-selection-id], [data-selection-ignore], button, input, textarea, select, a")) return;
@@ -672,13 +696,16 @@ export default function DashboardWorkspace(props) {
                                 const preview = file.preview || {};
                                 const assets = file.preview_assets || {};
                                 const isHovered = String(hoveredPreviewId) === String(file.id);
-                                const isTouchPreview = String(touchPreviewId) === String(file.id);
-                                const isPreviewActive = isHovered || isTouchPreview;
+                                const isMobileVisible = mobileVisiblePreviewIds.has(String(file.id));
+                                const isPreviewActive = isMobileViewport
+                                    ? fileViewMode === "grid" && isMobileVisible
+                                    : isHovered;
                                 const thumbnail = assets.thumbnail;
                                 const videoPreview = assets.video_preview;
                                 const textPreview = preview.text_preview_content;
                                 const descriptionLabel = formatFileDescription(file.description);
                                 return <div key={file.id}
+                                    data-mobile-video-preview={preview.kind === "video" ? "true" : undefined}
                                     data-selection-id={itemKey}
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
@@ -696,53 +723,7 @@ export default function DashboardWorkspace(props) {
                                             void onLoadVideoPreview?.(file);
                                         }
                                     }}
-                                    onMouseLeave={() => {
-                                        setHoveredPreviewId(null);
-                                        // A pointer leaving a card must not cancel a touch-owned
-                                        // preview. Touch and hover can overlap on hybrid devices.
-                                        if (touchPreviewIdRef.current === String(file.id)) return;
-                                        const video = hoveredVideoRef.current;
-                                        if (video) {
-                                            video.pause();
-                                            try { video.currentTime = 0; } catch { /* Metadata may not be ready. */ }
-                                            hoveredVideoRef.current = null;
-                                        }
-                                    }}
-                                    ref={(node) => {
-                                        if (!node || node.dataset.touchPreviewBound === "1") return;
-                                        node.dataset.touchPreviewBound = "1";
-                                        node.addEventListener("sl:touch-preview-start", () => {
-                                            const fileId = String(file.id);
-                                            // Re-touching the active card must not update preview
-                                            // state or remount its video element. Let playback continue.
-                                            if (touchPreviewIdRef.current === fileId &&
-                                                activeTouchPreviewCardRef.current === node) {
-                                                return;
-                                            }
-                                            const previousCard = activeTouchPreviewCardRef.current;
-                                            if (previousCard && previousCard !== node) {
-                                                previousCard.dispatchEvent(new CustomEvent("sl:touch-preview-end", {bubbles: true}));
-                                            }
-                                            activeTouchPreviewCardRef.current = node;
-                                            touchPreviewIdRef.current = fileId;
-                                            setTouchPreviewId(file.id);
-                                            if (assets.video_preview_url && !videoPreview) void onLoadVideoPreview?.(file);
-                                        });
-                                        const stopTouchPreview = () => {
-                                            if (touchPreviewIdRef.current === String(file.id)) {
-                                                touchPreviewIdRef.current = null;
-                                                setTouchPreviewId(null);
-                                                if (activeTouchPreviewCardRef.current === node) {
-                                                    activeTouchPreviewCardRef.current = null;
-                                                }
-                                            }
-                                        };
-                                        // A completed tap is not a request to stop playback. Keep the
-                                        // preview active after touchend; explicit outside taps,
-                                        // gesture cancellation/scroll handling, and switching cards
-                                        // dispatch sl:touch-preview-end when the preview should stop.
-                                        node.addEventListener("sl:touch-preview-end", stopTouchPreview);
-                                    }}
+                                    onMouseLeave={() => setHoveredPreviewId(null)}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
                                         {isPreviewActive && videoPreview ? <video key={videoPreview} src={videoPreview}
@@ -754,20 +735,18 @@ export default function DashboardWorkspace(props) {
                                                     }
                                                     return;
                                                 }
-                                                // A new DOM media element owns its own playback listeners.
-                                                // Guard every callback against stale/unmounted elements so a
-                                                // previous card cannot restart or seek the current preview.
-                                                hoveredVideoRef.current = node;
+                                                // Each visible card owns an independent looping preview.
+                                                // The element is mounted only while its card is active.
                                                 node.loop = true;
                                                 node.muted = true;
                                                 node.playsInline = true;
                                                 node.preload = "auto";
                                                 let startRequested = false;
                                                 const startPreview = () => {
-                                                    if (startRequested || !node.isConnected || hoveredVideoRef.current !== node) return;
+                                                    if (startRequested || !node.isConnected) return;
                                                     startRequested = true;
                                                     const play = () => {
-                                                        if (!node.isConnected || hoveredVideoRef.current !== node) return;
+                                                        if (!node.isConnected) return;
                                                         void node.play().catch(() => {
                                                             // Autoplay may be temporarily rejected; a later canplay
                                                             // event or activation render can retry without seeking.
@@ -787,9 +766,7 @@ export default function DashboardWorkspace(props) {
                                             }}
                                             onError={(event) => {
                                                 const node = event.currentTarget;
-                                                if (hoveredVideoRef.current === node) {
-                                                    console.warn("Video preview playback failed:", node.error?.message || "Unknown media error");
-                                                }
+                                                console.warn("Video preview playback failed:", node.error?.message || "Unknown media error");
                                             }}
                                             muted playsInline preload="auto"
                                             className="h-full w-full object-cover"/> : thumbnail ? <img
