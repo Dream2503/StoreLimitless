@@ -21,12 +21,14 @@ def test_directory_archive_contains_only_supplied_direct_file_records(tmp_path):
         "/home/notes",
         [({"id": 123, "name": "notes.txt", "type": "text/plain", "size": source.stat().st_size}, source)],
         tmp_path / "package",
+        total_directories=2,
     )
 
     assert len(archives) == 1
     assert manifest["statistics"]["total_files"] == 1
     archive_manifest = read_archive_manifest(archives[0])
     assert archive_manifest["directory_id"] == 42
+    assert archive_manifest["statistics"]["total_directories"] == 2
     assert [item["file_id"] for item in archive_manifest["files"]] == [123]
     assert archive_manifest["files"][0]["kind"] == "text"
 
