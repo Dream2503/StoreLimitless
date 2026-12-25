@@ -382,11 +382,16 @@ class Directory(StoreLimitlessModel):
                 if row is None:
                     raise ValueError("Directory no longer exists for this user")
                 previous = dict(row.get("metadata") or {})
+                manifest_statistics = manifest.get("statistics") if isinstance(manifest, dict) else {}
                 metadata = {
                     "schema_version": 2,
                     "status": "ready",
                     "generation": int(previous.get("generation") or 0) + 1,
                     "generated_at": now.isoformat(),
+                    "statistics": {
+                        "total_files": max(0, int((manifest_statistics or {}).get("total_files") or 0)),
+                        "total_directories": max(0, int((manifest_statistics or {}).get("total_directories") or 0)),
+                    },
                     "archives": archives,
                 }
                 connection.execute(
