@@ -177,7 +177,7 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     directory = await Directory.get(user.username, did=did)
     if directory is None or directory.id is None or directory.username != user.username:
         raise HTTPException(status_code=404, detail="Directory not found")
-    metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    metadata = await _refresh_directory_preview_pointer(directory)
     if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
@@ -287,7 +287,7 @@ async def get_directory_metadata_asset(
     if not any(int(item.id or 0) == fid and item.deleted_at is None for item in current_files):
         raise HTTPException(status_code=404, detail="File not found")
 
-    metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    metadata = await _refresh_directory_preview_pointer(directory)
     if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=404, detail="Preview asset not found")
     generation = max(0, int(metadata.get("generation") or 0))
@@ -341,13 +341,39 @@ async def get_directory(
     if directory_obj is None:
         raise HTTPException(status_code=404, detail="Directory not found")
 
+    preview_metadata = await _refresh_directory_preview_pointer(directory_obj)
     directories = await Directory.get_all(user.username, directory=Path(directory))
     files = await File.get_all(user.username, directory_id=directory_obj.id)
     return JSONResponse({
         "directories": [item.model_dump(mode="json") for item in directories],
         "files": [_file_record(file) for file in files],
-        "metadata": directory_obj.metadata,
+        "metadata": preview_metadata,
     })
+
+
+async def _refresh_directory_preview_pointer(directory: Directory) -> dict:
+    """Read the tiny archive pointer from PostgreSQL so backfill/worker processes are visible."""
+    if directory.id is None:
+        return dict(directory.metadata or {})
+
+    def read_pointer():
+        with POOL.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT metadata
+                FROM public.directories
+                WHERE id = %s AND username = %s AND deleted_at IS NULL;
+                """,
+                (directory.id, directory.username),
+            ).fetchone()
+            connection.commit()
+            return dict(row["metadata"] or {}) if row is not None else None
+
+    metadata = await to_thread(read_pointer)
+    if metadata is not None:
+        directory.metadata = metadata
+        await MemoryManager.set(f"user:{directory.username}:directories", directory)
+    return metadata or {}
 
 
 def _set_directory_favorite(username: str, did: int, favorite: bool):
@@ -928,6 +954,8 @@ async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) ->
         raise HTTPException(status_code=403, detail="Access denied")
 
     directory = await Directory.get(user.username, did=file.directory_id)
+    if directory is not None:
+        await _refresh_directory_preview_pointer(directory)
     from core.directory_metadata import get_directory_file_metadata
     preview_record = await get_directory_file_metadata(directory, fid)
 
