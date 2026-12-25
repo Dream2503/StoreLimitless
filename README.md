@@ -104,7 +104,7 @@ The application provides these user-facing capabilities:
   server streams the ZIP while reading source files from remote storage instead of staging a complete archive on disk. The browser manages the transfer.
 - Use dashboard keyboard shortcuts for selection, opening, renaming, trashing, permanent deletion, details, and parent-folder navigation. Mouse and touch
   users can also use context menus, drag selection, long-press selection, and drag-and-drop moves.
-- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player shows an aspect-aware loading skeleton until the first video frame is rendered. Video descriptions store encoded dimensions alongside duration (for example, `1920 × 1080 px · 02:10:30`), allowing both the skeleton and player to use the source video's aspect ratio. The player provides playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
+- Stream videos directly from their original storage chunks using HTTP byte ranges, with no server-side transcoding or track extraction. Android's native Media3 path streams the first requested Discord range progressively and prioritizes it ahead of bounded next-part prefetch; first-frame and remote-byte metrics help diagnose startup behaviour. Browser, SDK and ordinary download clients retain the original complete-part cache and ordered streaming path. The custom player shows an aspect-aware loading skeleton until the first video frame is rendered. Technical video details (duration, codec/profile, dimensions, frame rate, audio/subtitle tracks, and chapters) are read from the opened directory's preview archive rather than stored on each file row. The player provides playback-speed controls (0.25x–2x), seeking, volume, and fullscreen; on touch devices, double-tapping the left or right side seeks by 10 seconds. Copy the signed stream URL to open the raw video in VLC. Preview PDFs, audio, Markdown, and common text/source formats.
 - Use keyboard shortcuts on the upload page to return to the dashboard or trigger the upload/import action.
 - Rename and move files and folders, including bulk move operations. The move dialog supports browsing destinations and toggling an already-selected
   destination off.
@@ -1000,7 +1000,7 @@ The tree cache is account-scoped and indexed by the existing directory IDs and p
 - **Cache safety:** a rebuild is scoped to the authenticated username. It replaces that account's User/Directory/File metadata cache while preserving
   upload batches, job progress, transfer sessions, and unrelated operational keys in the running process. If the account cache is missing, a valid PostgreSQL-backed device
   session authorizes a single-flight metadata recovery without asking for credentials again.
-- **Folder navigation:** the URL remains `/home/...` and the Home directory retains its database ID. Each opened directory fetches only its direct children and files. A parent's folder record supplies the child's PostgreSQL-maintained `directory_count` and `file_count` for skeleton rendering; the child listing is then cached under its existing directory ID. Deep links load only the required ancestor chain before the requested directory, not unrelated descendants.
+- **Folder navigation:** the URL remains `/home/...` and the Home directory retains its database ID. Each opened directory fetches only its direct children and files. A directory's ZIP manifest supplies its immediate file/folder counts when opened; the browser persists those derived counts locally for skeleton rendering. Each child folder owns a separate archive pointer. Deep links load only the required ancestor chain before the requested directory, not unrelated descendants.
 - **Global search and storage analysis:** global search uses the account-wide `GET /auth/search` endpoint instead of depending on whichever nested listings happen to be cached. Storage analysis loads the complete tree only when the user opens the analyzer; it is not part of login/bootstrap.
 - **Local changes and uploads:** operations that affect a single folder can still use `GET /auth/directory?directory=...` to refresh just that
   directory from the process-local metadata snapshot after the durable mutation. Completed uploads are synchronized to their target directories by the upload-job hook.
@@ -2090,18 +2090,29 @@ This project should be treated as a self-hosted application that requires securi
 
 ## Developer guide
 
-### Video dimension metadata
+### Directory preview metadata
 
-New video uploads store the encoded video dimensions and duration in the existing `public.files.description` field. The video skeleton and player use those dimensions to match the source aspect ratio before the first frame is rendered.
+Each directory has its own metadata ZIP archive pointer in `public.directories.metadata`. An archive contains only files directly inside that directory: compressed image thumbnails, the first PDF page, short text previews, video technical metadata from FFprobe, and a muted low-resolution video montage assembled from nine one-second samples at 10% through 90%. Child folders are not traversed; each child directory gets its own archive when opened or backfilled.
 
-To inspect and backfill existing video records, run from the repository root:
+The dashboard's normal tree/login response does not download these archives. Opening a directory first renders the ordinary listing, then an authenticated NDJSON stream delivers each file's preview metadata and asset URLs. Grid mode displays thumbnails/text previews and plays video montages on hover; list mode remains unchanged.
+
+Install the preview dependencies and ensure `ffmpeg` and `ffprobe` are available on the host. Then run from the repository root:
 
 ```bash
-python -m scripts.tools.backfill_video_dimensions ~/env.py --dry-run
-python -m scripts.tools.backfill_video_dimensions ~/env.py
+# Generate ZIPs and report what would be uploaded, without changing directory pointers.
+python -m scripts.backfill_directory_metadata --dry-run
+
+# Test a small number of directories.
+python -m scripts.backfill_directory_metadata --limit 5
+
+# Process all directories whose metadata is missing or stale.
+python -m scripts.backfill_directory_metadata
+
+# Rebuild one directory even if its archive is already marked ready.
+python -m scripts.backfill_directory_metadata --directory-id 123 --force
 ```
 
-Stop the normal StoreLimitless backend before running the utility so the same Discord bot token is not connected by two processes. The utility loads the supplied local configuration file without copying it into the repository, connects to the configured PostgreSQL database and Discord bot, and probes candidate video records through bounded byte ranges. It does not download complete video files. Use `--limit N` to test a small batch or `--force` to re-probe records that already contain dimensions. The database update is conditional on the description remaining unchanged during inspection.
+The command initializes its own PostgreSQL metadata cache and Discord client. Do not run it at the same time as another StoreLimitless process using the same Discord bot token. The migration `20261225030000_directory_preview_schema_cleanup.sql` removes the old directory count columns and `files.description`; the four account counts are stored together in `users.statistics` JSONB.
 
 ### Where to make changes
 
