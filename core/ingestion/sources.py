@@ -972,8 +972,8 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                     item["_finalizing"] = True
                     await remote_file.save()
                     try:
-                        from core.directory_metadata import refresh_directory_archive
-                        await refresh_directory_archive(remote_file)
+                        from core.directory_metadata import schedule_directory_archive_refresh
+                        await schedule_directory_archive_refresh(remote_file)
                     except Exception as metadata_error:
                         write_log(
                             "WARNING", Discord, "DIRECTORY PREVIEW", file.username,
