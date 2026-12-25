@@ -182,8 +182,6 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
         raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))
-    if requested_generation is not None and requested_generation != generation:
-        raise HTTPException(status_code=404, detail="Preview asset generation is no longer current")
     cache_root = TRANSFER_PATH / "directory-metadata"
     current_files = await File.get_all(user.username, directory_id=did)
     current_file_ids = {str(item.id) for item in current_files if item.id is not None}
@@ -286,6 +284,8 @@ async def get_directory_metadata_asset(
     if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=404, detail="Preview asset not found")
     generation = max(0, int(metadata.get("generation") or 0))
+    if requested_generation is not None and requested_generation != generation:
+        raise HTTPException(status_code=404, detail="Preview asset generation is no longer current")
     cache_root = TRANSFER_PATH / "directory-metadata"
     cached = cached_asset_path(cache_root, did, generation, fid, asset_name)
     if cached is None:
