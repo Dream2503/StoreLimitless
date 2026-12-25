@@ -30,6 +30,36 @@ from core.file_metadata import describe_remote, is_video_media
 VIDEO_NAME_SQL = r"\.(mp4|m4v|mov|mkv|webm|avi|mpeg|mpg|ts|m2ts|flv|wmv|3gp|3g2)$"
 
 
+
+def format_file_summary(status: str, file_id: int, name: str, metadata: dict[str, Any]) -> str:
+    """Format a compact, human-readable summary for one processed video."""
+    video = metadata.get("video") if isinstance(metadata.get("video"), dict) else {}
+    audio_tracks = metadata.get("audio_tracks") or []
+    subtitle_tracks = metadata.get("subtitle_tracks") or []
+    chapters = metadata.get("chapters") or []
+    warnings = metadata.get("metadata_warnings") or []
+
+    width = video.get("width") or metadata.get("width")
+    height = video.get("height") or metadata.get("height")
+    resolution = f"{width}x{height}" if width and height else "unknown resolution"
+    codec = video.get("codec") or metadata.get("video_codec") or "unknown codec"
+    frame_rate = video.get("frame_rate") or metadata.get("frame_rate")
+    fps = f", {frame_rate:g} FPS" if isinstance(frame_rate, (int, float)) else ""
+    duration = metadata.get("duration_seconds")
+    duration_text = f"{duration / 60:.1f} min" if isinstance(duration, (int, float)) else "unknown duration"
+    container = metadata.get("container") or "unknown container"
+    metadata_status = metadata.get("metadata_status") or "unknown"
+
+    summary = (
+        f"[{status}] id={file_id} {name}: "
+        f"{metadata_status}; {resolution}, {codec}{fps}; {duration_text}; "
+        f"{container}; audio={len(audio_tracks)}, subtitles={len(subtitle_tracks)}, "
+        f"chapters={len(chapters)}"
+    )
+    if warnings:
+        summary += f"; warnings={len(warnings)} ({'; '.join(str(item) for item in warnings)})"
+    return summary
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--username", help="Only backfill files owned by this account.")
@@ -220,7 +250,7 @@ async def run_backfill(args: argparse.Namespace) -> int:
 
                     if args.dry_run:
                         saved += 1
-                        print(f"[dry-run] id={last_id} {row['name']}: {json.dumps(metadata, ensure_ascii=False)}")
+                        print(format_file_summary("dry-run", last_id, str(row["name"]), metadata))
                         continue
 
                     updated = await asyncio.to_thread(
@@ -228,7 +258,7 @@ async def run_backfill(args: argparse.Namespace) -> int:
                     )
                     if updated:
                         saved += 1
-                        print(f"[saved] id={last_id} {row['name']}: {json.dumps(metadata, ensure_ascii=False)}")
+                        print(format_file_summary("saved", last_id, str(row["name"]), metadata))
                     else:
                         skipped += 1
                         print(f"[skip] id={last_id} {row['name']}: row changed or metadata already exists")
