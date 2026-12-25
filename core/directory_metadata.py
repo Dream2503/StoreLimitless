@@ -126,7 +126,7 @@ def _video_thumbnail(source: Path, destination: Path, duration: float) -> bool:
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-ss", f"{timestamp:.3f}", "-i", str(source), "-frames:v", "1",
             "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
-            "-an", "-c:v", "libwebp", "-quality", "72", str(destination),
+            "-an", "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(destination),
         ], timeout=45)
         return destination.exists() and destination.stat().st_size > 0
     except Exception:
