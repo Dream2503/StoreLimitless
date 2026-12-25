@@ -268,3 +268,38 @@ def test_discord_stream_download_can_require_http_206():
     from core.discord_storage import Discord
 
     assert "require_partial" in inspect.signature(Discord.stream_download).parameters
+
+def test_resolve_public_stream_url_uses_json_request_headers(monkeypatch):
+    from urllib.request import Request
+    from core import directory_metadata
+
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return b'{"api_url":"https://example.trycloudflare.com"}'
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(directory_metadata, "urlopen", fake_urlopen)
+    result = directory_metadata.resolve_public_stream_url("c7ccc1c54669476da9d523ab4b77a90b")
+
+    request = captured["request"]
+    assert isinstance(request, Request)
+    assert request.get_header("Accept") == "application/json"
+    assert request.get_header("User-agent") == "curl/8.0 StoreLimitless-Directory-Preview"
+    assert captured["timeout"] == 10
+    assert result == (
+        "https://example.trycloudflare.com/public/stream/"
+        "c7ccc1c54669476da9d523ab4b77a90b?external=1"
+    )
+
