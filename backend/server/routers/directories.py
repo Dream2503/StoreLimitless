@@ -52,8 +52,8 @@ async def _refresh_directory_archives(username: str, directory_ids: set[int]) ->
             continue
         files = await File.get_all(username, directory_id=directory_id)
         if files:
-            # The record identifies the directory; the builder captures every
-            # direct file in that directory.
+            # The archive builder uses the record to locate the parent and
+            # includes all direct children from the current database snapshot.
             await refresh_directory_archive(files[0])
         else:
             await _refresh_empty_directory_archive(username, directory_id)
