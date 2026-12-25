@@ -377,7 +377,7 @@ async def upload_directory_archives(
     await Directory.set_metadata_archives(username, directory_id, archives, manifest)
     return archives
 
-async def refresh_directory_archive(file_record, source_path: str | Path) -> None:
+async def refresh_directory_archive(file_record, source_path: str | Path | None = None) -> None:
     """Rebuild one parent directory's non-recursive archive after an original upload."""
     import tempfile
     from core.discord_storage import Discord
@@ -392,15 +392,24 @@ async def refresh_directory_archive(file_record, source_path: str | Path) -> Non
         for item in files:
             if item.id is None:
                 continue
-            if int(item.id) == int(file_record.id):
-                source = Path(source_path)
+            local_source = Path(source_path) if source_path is not None else None
+            if (
+                int(item.id) == int(file_record.id)
+                and local_source is not None
+                and local_source.is_file()
+                and not local_source.is_symlink()
+            ):
+                source = local_source
             else:
                 source = root / f"{item.id}.source"
                 await item.ensure_links()
                 with source.open("wb") as output:
                     for part_index in range(len(item.links)):
                         expected = min(Discord.MAX_SIZE, max(0, item.size - part_index * Discord.MAX_SIZE))
-                        output.write(await item.download_part(part_index, expected))
+                        chunk = await item.download_part(part_index, expected)
+                        if len(chunk) != expected:
+                            raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
+                        output.write(chunk)
             sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
         archives, manifest = await asyncio.to_thread(
             build_directory_archives, directory.id, str(directory.path), sources, root / "package"
