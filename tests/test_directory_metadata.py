@@ -27,6 +27,7 @@ def test_directory_archive_contains_only_supplied_direct_file_records(tmp_path):
     assert len(archives) == 1
     assert manifest["statistics"]["total_files"] == 1
     archive_manifest = read_archive_manifest(archives[0])
+    assert archive_manifest["schema_version"] == 2
     assert archive_manifest["directory_id"] == 42
     assert archive_manifest["statistics"]["total_directories"] == 2
     assert [item["file_id"] for item in archive_manifest["files"]] == [123]
