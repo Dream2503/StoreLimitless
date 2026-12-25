@@ -698,14 +698,13 @@ export default function DashboardWorkspace(props) {
                                     }}
                                     onMouseLeave={() => {
                                         setHoveredPreviewId(null);
-                                        if (touchPreviewIdRef.current === String(file.id)) {
-                                            touchPreviewIdRef.current = null;
-                                            setTouchPreviewId(null);
-                                        }
+                                        // A pointer leaving a card must not cancel a touch-owned
+                                        // preview. Touch and hover can overlap on hybrid devices.
+                                        if (touchPreviewIdRef.current === String(file.id)) return;
                                         const video = hoveredVideoRef.current;
                                         if (video) {
                                             video.pause();
-                                            video.currentTime = 0;
+                                            try { video.currentTime = 0; } catch { /* Metadata may not be ready. */ }
                                             hoveredVideoRef.current = null;
                                         }
                                     }}
@@ -739,29 +738,49 @@ export default function DashboardWorkspace(props) {
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
                                         {isPreviewActive && videoPreview ? <video key={videoPreview} src={videoPreview}
                                             ref={(node) => {
-                                                if (node) {
-                                                    hoveredVideoRef.current = node;
-                                                    node.loop = false;
-                                                    const startPreview = () => {
-                                                        if (hoveredVideoRef.current !== node) return;
-                                                        if (node.currentTime > 0.08) {
-                                                            try { node.currentTime = 0; } catch { /* Metadata may still be loading. */ }
-                                                        }
-                                                        void node.play().catch(() => {});
-                                                    };
-                                                    if (node.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) startPreview();
-                                                    else node.addEventListener("canplay", startPreview, {once: true});
-                                                } else if (hoveredVideoRef.current) {
-                                                    hoveredVideoRef.current.pause();
-                                                    hoveredVideoRef.current.currentTime = 0;
-                                                    hoveredVideoRef.current = null;
+                                                if (!node) {
+                                                    if (hoveredVideoRef.current && !hoveredVideoRef.current.isConnected) {
+                                                        hoveredVideoRef.current.pause();
+                                                        hoveredVideoRef.current = null;
+                                                    }
+                                                    return;
                                                 }
+                                                // A new DOM media element owns its own playback listeners.
+                                                // Guard every callback against stale/unmounted elements so a
+                                                // previous card cannot restart or seek the current preview.
+                                                hoveredVideoRef.current = node;
+                                                node.loop = true;
+                                                node.muted = true;
+                                                node.playsInline = true;
+                                                node.preload = "auto";
+                                                let startRequested = false;
+                                                const startPreview = () => {
+                                                    if (startRequested || !node.isConnected || hoveredVideoRef.current !== node) return;
+                                                    startRequested = true;
+                                                    const play = () => {
+                                                        if (!node.isConnected || hoveredVideoRef.current !== node) return;
+                                                        void node.play().catch(() => {
+                                                            // Autoplay may be temporarily rejected; a later canplay
+                                                            // event or activation render can retry without seeking.
+                                                            startRequested = false;
+                                                        });
+                                                    };
+                                                    if (node.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) play();
+                                                    else {
+                                                        const onReady = () => {
+                                                            node.removeEventListener("loadeddata", onReady);
+                                                            play();
+                                                        };
+                                                        node.addEventListener("loadeddata", onReady);
+                                                    }
+                                                };
+                                                startPreview();
                                             }}
-                                            onEnded={(event) => {
+                                            onError={(event) => {
                                                 const node = event.currentTarget;
-                                                if (hoveredVideoRef.current !== node) return;
-                                                try { node.currentTime = 0; } catch { /* Wait for the next loaded frame. */ }
-                                                void node.play().catch(() => {});
+                                                if (hoveredVideoRef.current === node) {
+                                                    console.warn("Video preview playback failed:", node.error?.message || "Unknown media error");
+                                                }
                                             }}
                                             muted playsInline preload="auto"
                                             className="h-full w-full object-cover"/> : thumbnail ? <img
