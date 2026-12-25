@@ -400,6 +400,7 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         (video or {}).get("height") or (metadata or {}).get("height"),
         reason,
     )
+
 async def probe_remote_duration
 
 async def probe_remote_video_inventory(reader, name, mime, timeout=90):
