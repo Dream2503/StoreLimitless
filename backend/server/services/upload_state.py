@@ -75,7 +75,8 @@ async def shutdown_upload_workers() -> None:
             task.cancel()
     for task in workers:
         await drain_task(task)
-
+    from core.directory_metadata import shutdown_directory_preview_workers
+    await shutdown_directory_preview_workers()
 
 
 @asynccontextmanager
