@@ -41,7 +41,6 @@ def element(stream, limit):
 
 
 def block_timestamp(stream, start, end):
-    from core.file_metadata import vint
     stream.seek(start)
     track = vint(stream)
     if not track or stream.tell() + 4 > end:

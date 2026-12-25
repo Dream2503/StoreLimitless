@@ -33,7 +33,6 @@ class File(StoreLimitlessModel):
     favorite: bool = False
     tags: list[str] = Field(default_factory=list)
     resume_state: dict[str, Any] = Field(default_factory=dict)
-    metadata_checked: bool = Field(default=False, exclude=True)
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
     links: list[str]

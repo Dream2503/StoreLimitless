@@ -8,7 +8,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
 
 from core.transfers.progress import Progress, upload_growing_file
 from core.transfers.upload_scheduler import FairUploadScheduler
@@ -71,9 +70,7 @@ class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
         chunk_count = 60
         chunk_size = _SharedStorage.MAX_SIZE
 
-        with TemporaryDirectory() as temporary, patch(
-            "core.file_metadata.describe_local", new=AsyncMock(return_value=None)
-        ):
+        with TemporaryDirectory() as temporary:
             root = Path(temporary)
             jobs = []
             files = []
@@ -89,7 +86,6 @@ class OrdinaryUploadSchedulerTests(unittest.IsolatedAsyncioTestCase):
                     type="application/octet-stream",
                     links=[],
                     description=None,
-                    metadata_checked=False,
                 )
                 progress = Progress(file.name, "Uploading", chunk_count * chunk_size)
                 files.append(file)
