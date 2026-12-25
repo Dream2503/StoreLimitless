@@ -369,7 +369,7 @@ async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
         metadata = build_video_metadata(data)
         if not metadata.get("video"):
             metadata["metadata_status"] = "partial"
-        return metadata, reason
+        return metadata, "FFprobe complete stream inventory"
     except asyncio.TimeoutError:
         return None, "FFprobe timed out"
     except Exception as exc:
