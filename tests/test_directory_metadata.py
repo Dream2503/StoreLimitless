@@ -457,6 +457,8 @@ def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monk
     assert video_commands[0][video_commands[0].index("-ss") + 1] == "0.000"
     assert video_commands[0][video_commands[0].index("-t") + 1] == "5.000000"
     assert "426" in video_commands[0][video_commands[0].index("-vf") + 1]
+    assert "-r" not in video_commands[0]
+    assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
     assert record["video_metadata"]["preview_mode"] == "full_video"
 
 
@@ -475,4 +477,6 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
     ]
     assert len(video_commands) == 1
     assert video_commands[0][video_commands[0].index("-t") + 1] == "1.000000"
+    assert "-r" not in video_commands[0]
+    assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
     assert record["video_metadata"]["preview_mode"] == "sampled_montage"
