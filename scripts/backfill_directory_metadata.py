@@ -20,7 +20,7 @@ import tempfile
 
 from core.directory_metadata import (
     _kind,
-    _range_sampling_unavailable_record,
+    generate_range_video_preview,
     build_directory_archives,
     upload_directory_archives,
 )
@@ -162,11 +162,18 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             }
 
             if _kind(file.name, file.type or "") == "video":
-                # Never download the original video just to build preview assets.
-                # Current metadata pipeline lacks a container-aware timestamp-to-byte
-                # index, so mark the preview unavailable rather than transfer the full file.
-                video_record = _range_sampling_unavailable_record(
-                    file_record, "container_aware_range_sampling_not_available"
+                await file.ensure_links()
+                expected_parts = (
+                    file_record["size"] + int(Discord.MAX_SIZE) - 1
+                ) // int(Discord.MAX_SIZE)
+                if len(file.links) != expected_parts:
+                    raise OSError(
+                        f"File {file.id} has {len(file.links)} chunks; expected {expected_parts}"
+                    )
+                video_record = await generate_range_video_preview(
+                    file,
+                    file_record,
+                    root / "package" / "payload",
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
@@ -176,9 +183,15 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 print(json.dumps({
                     "directory_id": directory_id,
                     "file_id": int(file.id),
-                    "status": "video_skipped_full_download",
-                    "reason": "container_aware_range_sampling_not_available",
+                    "status": "video_range_preview_complete"
+                    if video_record.get("video_preview")
+                    else "video_range_preview_unavailable",
+                    "range_bytes_read": (video_record.get("video_metadata") or {}).get("range_bytes_read"),
+                    "warning": (video_record.get("preview_warnings") or {}).get("video_preview"),
                 }, separators=(",", ":")), flush=True)
+                await MemoryManager.delete_key(MemoryManager._file_links_key(file))
+                file.links = []
+                file.links_loaded = False
                 continue
 
             destination = root / f"{int(file.id)}.source"
