@@ -163,6 +163,6 @@ def test_file_preview_invalidation_ignores_trashed_file_rows():
     from pathlib import Path
 
     migration = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "20261225030000_directory_preview_schema_cleanup.sql").read_text(encoding="utf-8")
-    file_branch = migration.split("IF TG_TABLE_NAME = 'files' THEN", 1)[1].split("END IF;", 1)[0]
+    file_branch = migration.split("IF TG_TABLE_NAME = 'files' THEN", 1)[1].split("\n    IF TG_OP = 'UPDATE'", 1)[0]
     assert "OLD.deleted_at IS NULL" in file_branch
     assert "NEW.deleted_at IS NULL" in file_branch
