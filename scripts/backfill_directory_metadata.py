@@ -18,7 +18,12 @@ from threading import Thread
 from time import monotonic
 import tempfile
 
-from core.directory_metadata import build_directory_archives, upload_directory_archives
+from core.directory_metadata import (
+    _kind,
+    _range_sampling_unavailable_record,
+    build_directory_archives,
+    upload_directory_archives,
+)
 
 
 VIDEO_EXTENSIONS = {
@@ -149,14 +154,35 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 "status": "downloading",
                 "size": int(file.size or 0),
             }, separators=(",", ":")), flush=True)
-            destination = root / f"{int(file.id)}.source"
-            await file.ensure_links()
-            expected_total = max(0, int(file.size or 0))
-            expected_parts = (expected_total + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
-            if len(file.links) != expected_parts:
-                raise OSError(
-                    f"File {file.id} has {len(file.links)} storage chunks; expected {expected_parts}"
+            file_record = {
+                "id": int(file.id),
+                "name": file.name,
+                "type": file.type,
+                "size": max(0, int(file.size or 0)),
+            }
+
+            if _kind(file.name, file.type or "") == "video":
+                # Never download the original video just to build preview assets.
+                # Current metadata pipeline lacks a container-aware timestamp-to-byte
+                # index, so mark the preview unavailable rather than transfer the full file.
+                video_record = _range_sampling_unavailable_record(
+                    file_record, "container_aware_range_sampling_not_available"
                 )
+                destination = root / f"{int(file.id)}.source"
+                destination.write_bytes(b"")
+                sidecar = destination.with_suffix(destination.suffix + ".preview.json")
+                sidecar.write_text(json.dumps(video_record, ensure_ascii=False), encoding="utf-8")
+                sources.append((file_record, destination))
+                print(json.dumps({
+                    "directory_id": directory_id,
+                    "file_id": int(file.id),
+                    "status": "video_skipped_full_download",
+                    "reason": "container_aware_range_sampling_not_available",
+                }, separators=(",", ":")), flush=True)
+                continue
+
+            destination = root / f"{int(file.id)}.source"
+            expected_total = file_record["size"]
             written = 0
             with destination.open("wb") as output:
                 for index in range(len(file.links)):
