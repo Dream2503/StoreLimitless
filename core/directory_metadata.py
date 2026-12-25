@@ -36,10 +36,27 @@ VIDEO_HEIGHT = 240
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
 
 
-def resolve_public_stream_url(share_id: str) -> str:
-    """Resolve the current backend tunnel and build a direct, range-capable stream URL."""
+def resolve_public_stream_url(share_id: str) -> str | None:
+    """Resolve a range-capable API URL for cloud/local hosting, or use Discord directly."""
     if not re.fullmatch(r"[0-9a-f]{32}", str(share_id)):
         raise ValueError("Invalid StoreLimitless public share ID")
+
+    # Explicit API origin takes priority. This supports localhost, LAN deployments,
+    # reverse proxies, and self-hosted public HTTPS origins.
+    configured_api = os.environ.get("STORELIMITLESS_API_URL", "").strip().rstrip("/")
+    if configured_api:
+        parsed = urlsplit(configured_api)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("STORELIMITLESS_API_URL must be an absolute HTTP(S) origin")
+        return f"{configured_api}/public/stream/{share_id}?external=1"
+
+    # A local CLI backfill can stream directly from Discord using the local
+    # range adapter. It must not depend on the hosted Cloudflare registry.
+    from core.config import HOST
+    if HOST == "LOCAL":
+        return None
+
+    # Hosted deployments resolve their active backend through the Cloudflare registry.
     registry_request = Request(
         "https://cdn.storelimitless.workers.dev/api/current-upstream",
         headers={
