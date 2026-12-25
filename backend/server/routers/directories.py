@@ -41,41 +41,22 @@ EDITABLE_TEXT_EXTENSIONS = {
 
 
 async def _refresh_directory_archives(username: str, directory_ids: set[int]) -> list[int]:
-    """Rebuild each affected directory once after a group of successful mutations."""
+    """Regenerate and publish every affected directory ZIP, including empty ones.
+
+    Failure is deliberately propagated to callers: a stale archive must never
+    be reported as refreshed merely because the underlying file move succeeded.
+    """
     if not directory_ids:
         return []
-    from core.directory_metadata import refresh_directory_archive
+    from core.directory_metadata import refresh_directory_archive_by_id
     refreshed: list[int] = []
     for directory_id in sorted(directory_ids):
         directory = await Directory.get(username, did=directory_id)
         if directory is None or directory.id is None:
             continue
-        files = await File.get_all(username, directory_id=directory_id)
-        if files:
-            # The archive builder uses the record to locate the parent and
-            # includes all direct children from the current database snapshot.
-            await refresh_directory_archive(files[0])
-        else:
-            await _refresh_empty_directory_archive(username, directory_id)
+        await refresh_directory_archive_by_id(username, directory_id)
         refreshed.append(directory_id)
     return refreshed
-
-
-async def _refresh_empty_directory_archive(username: str, directory_id: int) -> None:
-    """Publish an empty manifest when mutations remove the directory's final file."""
-    import asyncio
-    import tempfile
-    from core.directory_metadata import build_directory_archives, upload_directory_archives
-    directory = await Directory.get(username, did=directory_id)
-    if directory is None or directory.id is None:
-        return
-    folders = await Directory.get_all(username, directory=directory.path)
-    with tempfile.TemporaryDirectory(prefix=f"sl-preview-empty-{directory_id}-") as tmp:
-        archives, manifest = await asyncio.to_thread(
-            build_directory_archives, directory_id, str(directory.path), [],
-            Path(tmp) / "package", total_directories=len(folders),
-        )
-        await upload_directory_archives(directory_id, username, archives, manifest)
 
 
 def _file_record(file: File) -> dict[str, object]:
@@ -754,10 +735,19 @@ async def _move_file_to_directory(user: User, fid: int, destination: Directory, 
     await _update_file_fields(file, name=final_name, directory_id=destination.id, refresh_metadata=refresh_metadata)
     if refresh_metadata:
         try:
-            await _refresh_directory_archives(user.username, {source_directory_id, int(destination.id)})
+            refreshed = await _refresh_directory_archives(
+                user.username, {source_directory_id, int(destination.id)}
+            )
+            if len(refreshed) != len({source_directory_id, int(destination.id)}):
+                raise RuntimeError("One or more affected directories could not be refreshed")
         except Exception as error:
-            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                      f"Move preview refresh deferred for file_id={fid}: {type(error).__name__}")
+            write_log(
+                "ERROR", Database, "DIRECTORY PREVIEW", user.username,
+                f"Move committed but both directory archive refreshes are pending for file_id={fid}: "
+                f"{type(error).__name__}: {str(error)[:180]}",
+            )
+            # The database trigger already marked both parents stale. Keep this
+            # visible to clients instead of pretending both ZIPs were updated.
     return {
         "status": "moved", "type": "file", "id": fid, "name": file.name,
         "message": "File moved successfully", "directory_id": destination.id,
@@ -902,10 +892,16 @@ async def move_items(directory: str = Body(...), items: list[dict[str, object]] 
     if affected_directory_ids:
         MemoryManager.mark_metadata_dirty(user.username)
         try:
-            await _refresh_directory_archives(user.username, affected_directory_ids)
+            refreshed = await _refresh_directory_archives(user.username, affected_directory_ids)
+            missing = affected_directory_ids.difference(refreshed)
+            if missing:
+                raise RuntimeError(f"Directory archive refresh incomplete: {sorted(missing)}")
         except Exception as error:
-            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                      f"Bulk move preview refresh deferred: {type(error).__name__}")
+            write_log(
+                "ERROR", Database, "DIRECTORY PREVIEW", user.username,
+                f"Bulk move committed but archive refresh remains pending for directories="
+                f"{sorted(affected_directory_ids)}: {type(error).__name__}: {str(error)[:180]}",
+            )
 
     write_log(
         "INFO" if not failed else "WARNING",

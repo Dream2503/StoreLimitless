@@ -1025,6 +1025,84 @@ async def schedule_directory_archive_refresh(file_record) -> None:
     task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
 
 
+async def refresh_directory_archive_by_id(username: str, directory_id: int) -> None:
+    """Rebuild and publish the current direct-child archive for one directory.
+
+    This entry point also supports empty directories and does not need a file
+    record as an indirect source of directory identity.
+    """
+    import tempfile
+    from core.discord_storage import Discord
+    from backend.database.models import Directory, File
+    from backend.database.state_store import MemoryManager
+
+    directory = await Directory.get(username, did=directory_id)
+    if directory is None or directory.id is None or directory.username != username:
+        return
+    files = await File.get_all(username, directory_id=directory_id)
+    with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory_id}-") as temporary:
+        root = Path(temporary)
+        package_root = root / "package"
+        staged_video_assets = package_root / "staged-video-assets"
+        sources = []
+        try:
+            for item in files:
+                if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
+                    continue
+                info = {"id": item.id, "name": item.name, "type": item.type, "size": item.size}
+                if _kind(item.name, item.type or "") == "video":
+                    share_id = str(getattr(item, "public_slug", "") or "").strip()
+                    source_url = resolve_public_stream_url(share_id) if re.fullmatch(r"[0-9a-f]{32}", share_id) else None
+                    if source_url is None:
+                        await item.ensure_links()
+                        expected_size = max(0, int(item.size or 0))
+                        expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                        if len(item.links) != expected_parts:
+                            raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
+                    await generate_range_video_preview(item, info, staged_video_assets, source_url=source_url)
+                    source = root / f"{item.id}.source"
+                    source.write_bytes(b"")
+                else:
+                    source = root / f"{item.id}.source"
+                    await item.ensure_links()
+                    expected_size = max(0, int(item.size or 0))
+                    expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                    if len(item.links) != expected_parts:
+                        raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
+                    with source.open("wb") as output:
+                        for index in range(expected_parts):
+                            expected = min(int(Discord.MAX_SIZE), expected_size - index * int(Discord.MAX_SIZE))
+                            chunk = await item.download_part(index, expected)
+                            if len(chunk) != expected:
+                                raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
+                            output.write(chunk)
+                    await MemoryManager.delete_key(MemoryManager._file_links_key(item))
+                sources.append((info, source))
+            total_directories = len(await Directory.get_all(username, directory=directory.path))
+            archives, manifest = await asyncio.to_thread(
+                build_directory_archives, directory_id, str(directory.path), sources,
+                package_root, total_directories=total_directories,
+            )
+            await upload_directory_archives(directory_id, username, archives, manifest)
+        except Exception:
+            from backend.database.connection import POOL
+            def mark_stale():
+                with POOL.connection() as connection:
+                    connection.execute(
+                        """UPDATE public.directories
+                           SET metadata = jsonb_set(
+                               COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
+                               '{status}', '"stale"'::jsonb, TRUE)
+                           WHERE id = %s AND username = %s AND deleted_at IS NULL""",
+                        (directory_id, username),
+                    )
+                    connection.commit()
+            await asyncio.to_thread(mark_stale)
+            await MemoryManager.delete_key(f"user:{username}:directories {directory_id}")
+            MemoryManager.mark_metadata_dirty(username)
+            raise
+
+
 async def refresh_directory_archive(file_record, source_path: str | Path | None = None) -> None:
     """Rebuild a directory archive without reconstructing large video originals."""
     import tempfile

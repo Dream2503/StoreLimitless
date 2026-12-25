@@ -185,6 +185,48 @@ def test_image_extension_fallback_works_with_generic_mime():
 
     assert _kind("cover.png", "application/octet-stream") == "image"
 
+def test_directory_archive_refresh_by_id_supports_empty_directories(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    import core.directory_metadata as metadata
+
+    published = []
+    class FakeDirectory:
+        id = 31
+        path = "/home/empty"
+        username = "tester"
+        @classmethod
+        async def get(cls, username, *, did):
+            assert username == "tester" and did == 31
+            return cls()
+        @classmethod
+        async def get_all(cls, username, *, directory=None):
+            return []
+    class FakeFile:
+        @classmethod
+        async def get_all(cls, username, *, directory_id):
+            assert directory_id == 31
+            return []
+    class FakeDiscord:
+        MAX_SIZE = 1024
+    class FakeMemory:
+        @staticmethod
+        async def delete_key(_key): pass
+        @staticmethod
+        def mark_metadata_dirty(_username): pass
+
+    async def upload(directory_id, username, archives, manifest):
+        published.append((directory_id, username, manifest["statistics"]))
+    monkeypatch.setitem(__import__("sys").modules, "backend.database.models", SimpleNamespace(Directory=FakeDirectory, File=FakeFile))
+    monkeypatch.setitem(__import__("sys").modules, "backend.database.state_store", SimpleNamespace(MemoryManager=FakeMemory))
+    monkeypatch.setitem(__import__("sys").modules, "core.discord_storage", SimpleNamespace(Discord=FakeDiscord))
+    monkeypatch.setattr(metadata, "upload_directory_archives", upload)
+    monkeypatch.setattr(metadata, "build_directory_archives", lambda did, path, sources, root, total_directories=0: ([tmp_path / "empty.zip"], {"statistics": {"total_files": 0, "total_directories": total_directories}}))
+    (tmp_path / "empty.zip").write_bytes(b"zip")
+    asyncio.run(metadata.refresh_directory_archive_by_id("tester", 31))
+    assert published == [(31, "tester", {"total_files": 0, "total_directories": 0})]
+
+
 def test_directory_archive_empty_folder_manifest_has_zero_files(tmp_path):
     archives, manifest = build_directory_archives(
         99, "/home/empty", [], tmp_path / "empty-package", total_directories=3,
