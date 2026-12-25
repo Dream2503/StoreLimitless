@@ -24,6 +24,7 @@ from core.directory_metadata import (
     generate_range_video_preview,
     build_directory_archives,
     upload_directory_archives,
+    resolve_public_stream_url,
 )
 
 
@@ -169,12 +170,14 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     raise ValueError(
                         f"File {file.id} has no valid public share ID; cannot generate a range preview"
                     )
-                share_url = f"https://cdn.storelimitless.workers.dev/s/{share_id}"
+                # Bypass the browser-facing /s/{id} route and Vercel redirect.
+                # Resolve the current tunnel so FFmpeg sends Range requests straight to FastAPI.
+                stream_url = resolve_public_stream_url(share_id)
                 video_record = await generate_range_video_preview(
                     file,
                     file_record,
                     staged_video_assets,
-                    source_url=share_url,
+                    source_url=stream_url,
                 )
                 destination = root / f"{int(file.id)}.source"
                 destination.write_bytes(b"")
