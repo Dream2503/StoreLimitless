@@ -326,3 +326,58 @@ def test_regular_video_stream_is_not_mistaken_for_embedded_artwork():
         and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
     ]
     assert attached == []
+
+
+def test_video_thumbnail_prefers_embedded_picture_and_tracks_source(monkeypatch, tmp_path):
+    import asyncio
+    from pathlib import Path
+    import core.directory_metadata as metadata
+
+    commands = []
+    original_sample_times = metadata._sample_times
+
+    class FakeFile:
+        size = 1000
+
+    def fake_run(command, *, timeout=180):
+        commands.append(command)
+        if command[0] == "ffprobe":
+            payload = {
+                "format": {"duration": "20"},
+                "streams": [
+                    {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+                     "disposition": {"attached_pic": 1}},
+                    {"index": 1, "codec_type": "video", "width": 1920, "height": 1080,
+                     "disposition": {"attached_pic": 0}},
+                ],
+            }
+            return type("Result", (), {"stdout": json.dumps(payload).encode()})()
+        output = Path(command[-1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"asset")
+        return type("Result", (), {"stdout": b""})()
+
+    monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0])
+    monkeypatch.setattr(
+        metadata.asyncio, "to_thread",
+        lambda function, *args, **kwargs: function(*args, **kwargs),
+    )
+    monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
+
+    async def run():
+        return await metadata.generate_range_video_preview(
+            FakeFile(),
+            {"id": 999, "name": "test.mkv", "type": "video/x-matroska", "size": 1000},
+            tmp_path,
+            source_url="https://unit-test.trycloudflare.com/public/stream/" + "a" * 32 + "?external=1",
+        )
+
+    record = asyncio.run(run())
+    assert record["thumbnail"] == "files/999/thumbnail.webp"
+    thumbnail_command = next(
+        command for command in commands
+        if command[-1].endswith("thumbnail.webp")
+    )
+    assert thumbnail_command[thumbnail_command.index("-map") + 1] == "0:0"
