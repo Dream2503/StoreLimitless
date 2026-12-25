@@ -390,8 +390,7 @@ class Directory(StoreLimitlessModel):
                 jobs[str(file_id)] = job
                 metadata["preview_jobs"] = jobs
                 metadata["schema_version"] = max(2, int(metadata.get("schema_version") or 0))
-                if not metadata.get("archives"):
-                    metadata["status"] = "processing" if status == "processing" else "failed"
+                metadata["status"] = "processing" if status == "processing" else "failed"
                 connection.execute(
                     "UPDATE public.directories SET metadata = %s::jsonb WHERE id = %s AND username = %s",
                     (json.dumps(metadata), directory_id, username),
