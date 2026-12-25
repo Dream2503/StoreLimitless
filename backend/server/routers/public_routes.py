@@ -1,0 +1,1380 @@
+"""Public readiness, upload status, and public file-stream endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import zlib
+import unicodedata
+from hashlib import sha256
+from pathlib import Path
+from typing import cast
+from collections.abc import AsyncGenerator
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from backend.database.connection import POOL
+from backend.database.models import Directory, File, User
+from backend.database.models.file import SYSTEM_CLIPBOARD_FILE_NAME
+from backend.database.state_store import MemoryManager
+from backend.server.jwt_handler import get_current_user, session_is_active
+from backend.server.security import create_public_zip_token, resolve_public_directory_share_id, resolve_public_share_id, verify_public_stream_token, verify_public_zip_token
+from backend.server.zip_stream import VirtualZip64Archive, ZipStreamEntry, stream_zip64
+from core.storage import Database
+from core.stream import Stream, get_playback_metrics
+from core.utils import JsonObject, get_file_mime_type, sanitize_sensitive_urls, write_log
+from core.discord_storage import Discord
+from core.transfers.progress import Progress
+from backend.server.services.upload_state import get_upload_job_metadata, resolve_upload_job_status
+
+router: APIRouter = APIRouter()
+
+
+@router.get("/ready")
+async def ready() -> JSONResponse:
+    """Report whether at least one configured storage provider is connected."""
+
+    return JSONResponse({"ready": Discord.ready})
+
+
+@router.get("/upload/{job_id}/status")
+async def upload_status(job_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
+    """Return progress only to the account that owns the upload job."""
+
+    metadata: JsonObject | None = await get_upload_job_metadata(job_id)
+
+    if metadata is None or metadata.get("username") != user.username:
+        raise HTTPException(status_code=404, detail="Upload job not found")
+
+    try:
+        progress: Progress = cast("Progress", await MemoryManager.get(job_id, "Progress"))
+
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Upload job not found")
+
+    status = resolve_upload_job_status(progress.message, metadata)
+    completed = status == "completed"
+    failed = status == "error"
+    cancelled = status == "cancelled"
+    file_id: int | None = None
+
+    if completed and "id=" in progress.message:
+        try:
+            file_id = int(progress.message.split("id=")[-1].split()[0])
+
+        except (ValueError, IndexError):
+            file_id = None
+
+    name: object = progress.name if progress.name not in {"update_name_from_backend", "link", ""} else metadata.get("name")
+    return JSONResponse({
+        "status": "cancelled" if cancelled else "completed" if completed else "error" if failed else "uploading",
+        "message": " ".join(progress.message.split()[:2]) if completed else progress.message,
+        "name": name,
+        "transfer": progress.transfer,
+        "total": max(progress.total, int(metadata.get("total") or 0)),
+        "download_transfer": max(0, int(getattr(progress, "download_transfer", 0) or 0)),
+        "download_total": max(0, int(getattr(progress, "download_total", 0) or 0)),
+        "download_active": bool(getattr(progress, "download_active", False)),
+        "download_speed": max(0.0, float(getattr(progress, "download_speed", 0) or 0)),
+        "upload_speed": max(0.0, float(getattr(progress, "upload_speed", 0) or 0)),
+        "download_eta": getattr(progress, "download_eta", None),
+        "upload_eta": getattr(progress, "upload_eta", None),
+        "ingestion_type": str(getattr(progress, "ingestion_type", "") or ""),
+        "file_counts": getattr(progress, "file_counts", {}) or {},
+        "last_updated_at": max(0.0, float(getattr(progress, "last_updated_at", 0) or 0)),
+        "torrent_items": [
+            {key: value for key, value in item.items() if not key.startswith("_")}
+            for item in (getattr(progress, "torrent_items", []) or [])
+            if isinstance(item, dict)
+        ],
+        "file_id": file_id,
+    })
+
+
+def _file_etag(file: File) -> str:
+    """Create a stable strong validator for a stored file representation."""
+
+    modified_at = getattr(file, "modified_at", None)
+    source = f"{file.id}:{file.size}:{modified_at.isoformat() if modified_at else ''}"
+    return f'"{sha256(source.encode("utf-8")).hexdigest()}"'
+
+
+def _public_cors_headers(request: Request) -> dict[str, str]:
+    """Attach CORS headers to public token-authorized media responses.
+
+    Fetch requests can become redirect-tainted when the stable Vercel API host
+    redirects to the active Cloudflare tunnel. Browsers may then send Origin: null
+    to the final host, so matching only the frontend origin omits the CORS header.
+    These routes are authorized by their signed token rather than browser cookies,
+    so wildcard CORS is safe and keeps direct byte-range streaming available.
+    """
+
+    return {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range, If-None-Match, If-Modified-Since, Accept, Origin, X-Requested-With, X-StoreLimitless-Player, X-StoreLimitless-Playback-Id",
+        "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Disposition, ETag, X-StoreLimitless-Audio-Cache-Ready",
+        "Vary": "Origin",
+    }
+
+
+def _content_disposition(filename: str, attachment: bool) -> str:
+    """Build a safe ASCII fallback plus an RFC 5987 UTF-8 filename."""
+
+    fallback = filename.encode("ascii", "ignore").decode("ascii")
+    fallback = fallback.replace('"', "'").replace("\\", "_").replace("/", "_") or "download"
+    disposition = "attachment" if attachment else "inline"
+    return f"{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+
+async def _stream_while_connected(stream: Stream) -> AsyncGenerator[bytes]:
+    """Yield storage bytes and let Starlette own ASGI client-disconnect detection."""
+
+    iterator = stream.stream()
+    try:
+        async for chunk in iterator:
+            if chunk:
+                yield chunk
+    finally:
+        # StreamingResponse cancels this generator when the ASGI client disconnects.
+        # Do not poll Request.receive() here: Starlette is already listening on it.
+        await iterator.aclose()
+
+
+async def _file_response(file: File, request: Request, *, attachment: bool, head_only: bool = False) -> Response:
+    """Build a byte-range response with validators suitable for interrupted downloads."""
+
+    cors_headers: dict[str, str] = _public_cors_headers(request)
+    range_header = request.headers.get("range")
+    if_range = request.headers.get("if-range")
+    is_media3 = request.headers.get("x-storelimitless-player", "").strip().casefold() == "media3"
+    playback_id = request.headers.get("x-storelimitless-playback-id", "").strip()
+    content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
+    is_pdf_preview = not attachment and (content_type.split(";", 1)[0].strip().lower() == "application/pdf" or file.name.lower().endswith(".pdf"))
+    # The caller already holds a signed file capability. Honor the explicit
+    # range-streaming opt-in even for media stored with a generic MIME type.
+    external_media = not attachment and request.query_params.get("external") == "1"
+    browser_video = (
+        not attachment
+        and content_type.split(";", 1)[0].strip().lower().startswith("video/")
+    )
+    progressive_preview = is_pdf_preview or external_media or browser_video
+    if not file.links and int(file.size) == 0:
+        content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": content_type,
+            "Content-Disposition": _content_disposition(file.name, attachment),
+            "Cache-Control": "private, no-cache, no-transform",
+            "ETag": _file_etag(file),
+            "Content-Length": "0",
+            "X-Content-Type-Options": "nosniff",
+            "X-Accel-Buffering": "no",
+            **cors_headers,
+        }
+        return Response(content=b"", status_code=200, headers=headers, media_type=content_type)
+
+    try:
+        stream = await Stream.prepare(
+            file,
+            range_header,
+            is_media3=is_media3,
+            playback_id=playback_id,
+            progressive=progressive_preview,
+        )
+
+    except ValueError as error:
+        size = max(0, int(file.size))
+        etag = _file_etag(file)
+        write_log(
+            "WARNING",
+            Database,
+            "DOWNLOAD RESPONSE",
+            file.username,
+            f"Rejected byte range file_id={file.id} size={size} error={sanitize_sensitive_urls(str(error))[:160]}",
+        )
+
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes", "ETag": etag, **cors_headers})
+
+    except OSError as error:
+        write_log(
+            "ERROR",
+            Database,
+            "DOWNLOAD RESPONSE",
+            file.username,
+            f"Stream metadata failure file_id={file.id}: {sanitize_sensitive_urls(str(error))[:250]}",
+        )
+        raise HTTPException(status_code=502, detail=f"File storage metadata failure: {error}", headers=cors_headers) from error
+
+    size = max(0, int(file.size))
+    etag = _file_etag(file)
+
+    if range_header and if_range and if_range.strip() != etag:
+        range_header = None
+        stream = Stream(file, None, is_media3=is_media3, playback_id=playback_id, progressive=progressive_preview)
+
+    content_type = get_file_mime_type(file.name, file.type or "application/octet-stream")
+    headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": content_type,
+        "Content-Disposition": _content_disposition(file.name, attachment),
+        "Cache-Control": "private, no-cache, no-transform",
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
+        **cors_headers,
+    }
+
+    start = stream.byte_range.start
+    end = stream.byte_range.end
+    length = end - start + 1
+    partial = range_header is not None
+
+    # Browser media elements commonly cancel an initial full-file 200 response
+    # after reading metadata. Omitting Content-Length avoids browser mismatch
+    # errors on that normal preload/seek cancellation. Native Media3 opts in to
+    # the full length because its progressive extractor uses it for seekability;
+    # explicit byte ranges and attachment downloads are length-delimited too.
+    native_media_player = is_media3
+    if partial or attachment or head_only or native_media_player or progressive_preview:
+        headers["Content-Length"] = str(length)
+
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    if head_only:
+        return Response(status_code=206 if partial else 200, headers=headers, media_type=content_type)
+
+    return StreamingResponse(_stream_while_connected(stream), status_code=206 if partial else 200, headers=headers, media_type=content_type)
+
+
+async def _ensure_private_link_session_active(payload: dict[str, object], request: Request) -> None:
+    """Require a live MemoryManager session for private links; preserve intentional public shares."""
+
+    session_hash = payload.get("session_hash")
+    if session_hash is None:
+        return
+
+    try:
+        active = await session_is_active(session_hash, payload.get("username"))
+    except Exception as error:
+        # Private links fail closed if active state cannot be checked.
+        raise HTTPException(
+            status_code=503,
+            detail="Could not validate the download session. Retry shortly.",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    if not active:
+        raise HTTPException(
+            status_code=401,
+            detail="The login session that created this link has ended.",
+            headers=_public_cors_headers(request),
+        )
+
+
+async def _owned_public_file(token: str, request: Request) -> File:
+    """Resolve either a legacy signed token or a short share ID to its owner's file record."""
+
+    try:
+        payload: dict[str, object] = verify_public_stream_token(token)
+
+    except ValueError as error:
+        # New public URLs use a short, random database-backed ID. Retain support for
+        # existing signed tokens so links already shared by users do not break.
+        short_link = resolve_public_share_id(token)
+        if short_link is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Invalid public download link",
+                headers=_public_cors_headers(request),
+            ) from error
+        payload = short_link
+
+    await _ensure_private_link_session_active(payload, request)
+    file = await File.get(cast("str", payload["username"]), fid=int(cast("int", payload["file_id"])))
+
+    if file is None or file.username != payload["username"]:
+        raise HTTPException(status_code=404, detail="File not found", headers=_public_cors_headers(request))
+
+    return file
+
+
+def _public_folder_snapshot_sync(share_id: str) -> dict[str, object] | None:
+    """Read one active shared folder and its complete active descendant tree from PostgreSQL."""
+
+    if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+        return None
+
+    link = resolve_public_directory_share_id(share_id)
+    if link is None:
+        return None
+
+    username = str(link["username"])
+    directory_id = int(link["directory_id"])
+
+    with POOL.connection() as connection:
+        root = connection.execute(
+            """
+            SELECT id, path, modified_at, username
+            FROM directories
+            WHERE id = %s AND username = %s AND deleted_at IS NULL
+            LIMIT 1;
+            """,
+            (directory_id, username),
+        ).fetchone()
+
+        if root is None:
+            return None
+
+        root_path = Path(str(root["path"]))
+        directory_rows = connection.execute(
+            """
+            SELECT id, path, modified_at, public_slug
+            FROM directories
+            WHERE username = %s AND deleted_at IS NULL;
+            """,
+            (username,),
+        ).fetchall()
+
+        # A folder inside a trashed ancestor must not remain publicly reachable
+        # through an old link. Every parent up to the virtual /home root must exist.
+        active_paths = {str(Path(str(row["path"]))) for row in directory_rows}
+        ancestor = root_path.parent
+        while ancestor != Path("/") and ancestor != ancestor.parent:
+            if str(ancestor) not in active_paths:
+                return None
+            if ancestor == Path("/home"):
+                break
+            ancestor = ancestor.parent
+
+        # Keep only directories whose entire ancestor chain from the shared root
+        # is active. A trashed parent must hide its otherwise-active descendants.
+        valid_directories: dict[str, dict[str, object]] = {
+            str(root_path): {
+                "id": int(root["id"]),
+                "path": root_path,
+                "modified_at": root["modified_at"],
+                "public_slug": "",
+            }
+        }
+        pending = sorted(
+            (row for row in directory_rows if int(row["id"]) != directory_id),
+            key=lambda row: len(Path(str(row["path"])).parts),
+        )
+        for row in pending:
+            candidate_path = Path(str(row["path"]))
+            try:
+                relative = candidate_path.relative_to(root_path)
+            except ValueError:
+                continue
+            if relative == Path(".") or str(candidate_path.parent) not in valid_directories:
+                continue
+            valid_directories[str(candidate_path)] = {
+                "id": int(row["id"]),
+                "path": candidate_path,
+                "modified_at": row["modified_at"],
+                "public_slug": str(row["public_slug"]),
+            }
+
+        directory_ids = [int(item["id"]) for item in valid_directories.values()]
+        if directory_ids:
+            file_rows = connection.execute(
+                """
+                SELECT id, directory_id, name, type, size, modified_at, public_slug
+                FROM files
+                WHERE username = %s
+                  AND directory_id = ANY(%s)
+                  AND deleted_at IS NULL
+                  AND name NOT IN (%s, %s)
+                ORDER BY lower(name), id;
+                """,
+                (username, directory_ids, SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"),
+            ).fetchall()
+        else:
+            file_rows = []
+
+    relative_path_by_id: dict[int, str] = {}
+    for item in valid_directories.values():
+        directory_path = Path(str(item["path"]))
+        relative_path = directory_path.relative_to(root_path)
+        relative_path_by_id[int(item["id"])] = "" if relative_path == Path(".") else relative_path.as_posix()
+
+    folders: list[dict[str, object]] = []
+    for item in valid_directories.values():
+        relative_path = str(relative_path_by_id[int(item["id"])])
+        if not relative_path:
+            continue
+        folders.append({
+            "name": Path(relative_path).name,
+            "path": relative_path,
+            "share_id": str(item["public_slug"]),
+            "modified_at": item["modified_at"].isoformat() if item["modified_at"] else None,
+        })
+    folders.sort(key=lambda item: str(item["path"]).casefold())
+
+    files: list[dict[str, object]] = []
+    for row in file_rows:
+        files.append({
+            "name": str(row["name"]),
+            "type": str(row["type"] or "application/octet-stream"),
+            "size": max(0, int(row["size"] or 0)),
+            "modified_at": row["modified_at"].isoformat() if row["modified_at"] else None,
+            "folder_path": relative_path_by_id.get(int(row["directory_id"]), ""),
+            "share_id": str(row["public_slug"]),
+        })
+    files.sort(key=lambda item: (str(item["folder_path"]).casefold(), str(item["name"]).casefold()))
+
+    return {
+        "folder": {
+            "name": root_path.name or "home",
+            "modified_at": root["modified_at"].isoformat() if root["modified_at"] else None,
+        },
+        "folders": folders,
+        "files": files,
+    }
+
+
+@router.get("/folder/{share_id}")
+async def public_folder(share_id: str, request: Request) -> JSONResponse:
+    """Return a public read-only manifest of a folder and all active descendant files."""
+
+    snapshot = await asyncio.to_thread(_public_folder_snapshot_sync, share_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+    return JSONResponse(
+        snapshot,
+        headers={**_public_cors_headers(request), "Cache-Control": "private, no-store"},
+    )
+
+
+@router.get("/metadata/{token}")
+async def public_file_metadata(token: str, request: Request) -> JSONResponse:
+    """Return only the metadata needed to render a public file view page."""
+
+    file = await _owned_public_file(token, request)
+    return JSONResponse({
+        "id": file.id,
+        "name": file.name,
+        "type": file.type,
+        "size": max(0, int(file.size or 0)),
+    })
+
+
+@router.get("/stream/{token}")
+async def public_stream(token: str, request: Request) -> Response:
+    """Stream a file with single-range and validator support for seeking/resuming."""
+
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False)
+
+
+@router.head("/stream/{token}")
+async def public_stream_head(token: str, request: Request) -> Response:
+    """Expose media type, size, and range support without streaming the file body."""
+
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False, head_only=True)
+
+
+@router.get("/stream/{token}/{filename}")
+async def public_named_stream(token: str, filename: str, request: Request) -> Response:
+    """Compatibility for players that identify the media by the URL suffix."""
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False)
+
+
+@router.head("/stream/{token}/{filename}")
+async def public_named_stream_head(token: str, filename: str, request: Request) -> Response:
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=False, head_only=True)
+
+
+@router.post("/stream/{token}/metrics")
+async def public_stream_metrics(token: str, request: Request) -> JSONResponse:
+    """Record Android's first-frame timing and byte counters for this signed stream."""
+
+    file = await _owned_public_file(token, request)
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > 4096:
+            raise HTTPException(status_code=413, detail="Playback metrics payload is too large")
+
+    try:
+        payload = json.loads(bytes(body))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise HTTPException(status_code=400, detail="Invalid playback metrics payload") from error
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid playback metrics payload")
+
+    playback_id = str(payload.get("playback_id", "")).strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", playback_id) is None:
+        raise HTTPException(status_code=400, detail="Invalid playback session identifier")
+
+    def counter(name: str, maximum: int) -> int:
+        value = payload.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > maximum:
+            raise HTTPException(status_code=400, detail=f"Invalid {name} counter")
+        return value
+
+    first_frame_ms = counter("first_frame_ms", 86_400_000)
+    android_bytes = counter("android_bytes_before_first_frame", 10**12)
+    android_requests = counter("android_requests_before_first_frame", 100_000)
+    backend = get_playback_metrics(playback_id, int(file.id or 0)) or {}
+
+    write_log(
+        "INFO",
+        Database,
+        "STREAM METRIC",
+        file.username,
+        f"event=first_frame_reported file_id={file.id} playback_id={playback_id} "
+        f"first_frame_ms={first_frame_ms} "
+        f"android_bytes_before_first_frame={android_bytes} "
+        f"android_requests_before_first_frame={android_requests} "
+        f"backend_remote_bytes_at_report={backend.get('remote_bytes', 0)} "
+        f"backend_remote_unique_bytes_at_report={backend.get('remote_unique_bytes', 0)} "
+        f"backend_attachment_requests_at_report={backend.get('attachment_requests', 0)} "
+        f"backend_cache_hits={backend.get('cache_hits', 0)} "
+        f"backend_cache_misses={backend.get('cache_misses', 0)} "
+        f"backend_delivered_bytes_at_report={backend.get('delivered_bytes', 0)}",
+    )
+    return JSONResponse({"accepted": True})
+
+
+@router.get("/download/{token}")
+async def public_download(token: str, request: Request) -> Response:
+    """Download an attachment with byte ranges, validators, and resumable transfers."""
+
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=True)
+
+
+@router.head("/download/{token}")
+async def public_download_head(token: str, request: Request) -> Response:
+    """Expose file length and range validators for download managers before transfer."""
+
+    file = await _owned_public_file(token, request)
+    return await _file_response(file, request, attachment=True, head_only=True)
+
+
+def _safe_zip_download_filename(value: str | None) -> str:
+    """Normalize a user-supplied archive filename for a safe Content-Disposition header."""
+
+    filename = unicodedata.normalize("NFC", str(value or "")).strip()
+    # Accept a filename, not a path. Strip directories and replace characters that
+    # are unsafe or invalid in common filesystems and HTTP header values.
+    filename = filename.replace("\\", "/").split("/")[-1]
+    filename = re.sub(r'[\x00-\x1f\x7f<>:"|?*]+', "_", filename).strip(" .")
+    if not filename or filename in {".", ".."}:
+        filename = "StoreLimitless-files"
+    if not filename.lower().endswith(".zip"):
+        filename += ".zip"
+    # Keep Content-Disposition comfortably within common header limits.
+    if len(filename) > 150:
+        stem = filename[:-4] if filename.lower().endswith(".zip") else filename
+        filename = f"{stem[:146]}.zip"
+    return filename
+
+
+# ZIP downloads retain only small CRC32 metadata. The archive itself is never
+# assembled or written to disk: virtual byte offsets are mapped directly to
+# source-file byte ranges by VirtualZip64Archive.
+ZIP_CRC_CACHE_TTL_SECONDS = 6 * 60 * 60
+_ZIP_CRC_MEMORY: dict[str, tuple[int, int]] = {}
+_ZIP_CRC_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _zip_range_headers(
+        range_header: str | None,
+        if_range: str | None,
+        etag: str,
+        total: int,
+) -> tuple[int, int, bool] | None:
+    """Resolve one HTTP byte range. Return None when the range is invalid."""
+
+    if range_header and if_range and if_range.strip() != etag:
+        range_header = None
+
+    if not range_header:
+        return 0, total - 1, False
+
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if match is None or "," in range_header:
+        return None
+
+    first, last = match.groups()
+    if first:
+        start = int(first)
+        end = int(last) if last else total - 1
+        if start >= total or end < start:
+            return None
+        return start, min(end, total - 1), True
+
+    suffix_length = int(last or 0)
+    if suffix_length <= 0:
+        return None
+    return max(0, total - suffix_length), total - 1, True
+
+
+def _zip_crc_key(archive_key: str, entry_index: int) -> str:
+    """Build a MemoryManager key for one checksum within an immutable archive snapshot."""
+
+    return f"storelimitless:zip-crc:{archive_key}:{entry_index}"
+
+
+async def _read_zip_crc_cache(cache_key: str) -> int | None:
+    """Read a small CRC32 value from the process cache or MemoryManager."""
+
+    now = int(time.time())
+    memory_value = _ZIP_CRC_MEMORY.get(cache_key)
+    if memory_value is not None:
+        checksum, expires_at = memory_value
+        if expires_at > now:
+            return checksum
+        _ZIP_CRC_MEMORY.pop(cache_key, None)
+
+    try:
+        cached = await MemoryManager.get_json(cache_key)
+    except Exception as error:
+        write_log(
+            "WARNING",
+            Database,
+            "ZIP CRC CACHE",
+            "server",
+            f"CRC cache read failed error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:180]}",
+        )
+        return None
+
+    if isinstance(cached, int) and not isinstance(cached, bool) and 0 <= cached <= 0xFFFFFFFF:
+        _ZIP_CRC_MEMORY[cache_key] = (cached, now + ZIP_CRC_CACHE_TTL_SECONDS)
+        return cached
+    return None
+
+
+async def _write_zip_crc_cache(cache_key: str, checksum: int, expires_at: int) -> None:
+    """Persist only a four-byte checksum value; never persist generated ZIP bytes."""
+
+    ttl = max(1, min(ZIP_CRC_CACHE_TTL_SECONDS, expires_at - int(time.time())))
+    normalized = int(checksum) & 0xFFFFFFFF
+    _ZIP_CRC_MEMORY[cache_key] = (normalized, int(time.time()) + ttl)
+
+    # Bound the tiny process-local fast cache even if many distinct archives are used.
+    if len(_ZIP_CRC_MEMORY) > 20000:
+        now = int(time.time())
+        expired = [key for key, (_, expiry) in _ZIP_CRC_MEMORY.items() if expiry <= now]
+        for key in expired[:10000]:
+            _ZIP_CRC_MEMORY.pop(key, None)
+
+    try:
+        await MemoryManager.set_json(cache_key, normalized, ttl_seconds=ttl)
+    except Exception as error:
+        write_log(
+            "WARNING",
+            Database,
+            "ZIP CRC CACHE",
+            "server",
+            f"CRC cache write failed error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:180]}",
+        )
+
+
+async def _virtual_zip_response(
+        entries: list[ZipStreamEntry],
+        archive: VirtualZip64Archive,
+        entry_files: dict[int, File],
+        archive_key: str,
+        archive_etag: str,
+        expires_at: int,
+        request: Request,
+        filename: str,
+) -> Response:
+    """Serve a ZIP as a virtual byte sequence with HTTP range and resume support."""
+
+    selected_range = _zip_range_headers(
+        request.headers.get("range"),
+        request.headers.get("if-range"),
+        archive_etag,
+        archive.length,
+    )
+    if selected_range is None:
+        return Response(status_code=416, headers={
+            "Content-Range": f"bytes */{archive.length}",
+            "Accept-Ranges": "bytes",
+            "ETag": archive_etag,
+            "Content-Length": "0",
+            **_public_cors_headers(request),
+        })
+
+    range_start, range_end, partial = selected_range
+    response_length = range_end - range_start + 1
+    is_full_archive_stream = range_start == 0 and range_end == archive.length - 1
+    headers = {
+        "Content-Disposition": _content_disposition(_safe_zip_download_filename(filename), attachment=True),
+        # Keep this media type so Cloudflare Tunnel treats the response as live streaming.
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "private, no-store, no-cache, must-revalidate, no-transform",
+        "Accept-Ranges": "bytes",
+        "ETag": archive_etag,
+        "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
+        "Referrer-Policy": "no-referrer",
+        **_public_cors_headers(request),
+    }
+    # The STORE-only virtual ZIP64 layout includes all headers, descriptors,
+    # central-directory records and source bytes. Its exact length is known
+    # without reading any file, so advertise it for full GETs as well as ranges.
+    # A premature source failure must leave an incomplete download, not a
+    # successful-looking truncated ZIP. Keep the existing streaming body intact.
+    headers["Content-Length"] = str(response_length)
+
+    if partial:
+        headers["Content-Range"] = f"bytes {range_start}-{range_end}/{archive.length}"
+
+    if request.method == "HEAD":
+        return Response(status_code=206 if partial else 200, headers=headers, media_type="text/event-stream")
+
+    async def get_crc32(entry_index: int, entry: ZipStreamEntry) -> int:
+        """Return a cached CRC, calculating it from the original file only when required."""
+
+        cache_key = _zip_crc_key(archive_key, entry_index)
+        cached = await _read_zip_crc_cache(cache_key)
+        if cached is not None:
+            return cached
+
+        lock = _ZIP_CRC_LOCKS.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            cached = await _read_zip_crc_cache(cache_key)
+            if cached is not None:
+                return cached
+
+            file = entry_files.get(entry_index)
+            if file is None:
+                return 0
+
+            try:
+                source = await Stream.prepare(file)
+                checksum = 0
+                async for chunk in source.stream():
+                    checksum = zlib.crc32(chunk, checksum)
+                checksum &= 0xFFFFFFFF
+            except (OSError, ValueError) as error:
+                raise OSError(f'Cannot calculate ZIP checksum for "{file.name}": {error}') from error
+
+            await _write_zip_crc_cache(cache_key, checksum, expires_at)
+            return checksum
+
+    async def cache_streamed_crc(entry_index: int, entry: ZipStreamEntry, checksum: int) -> None:
+        """Cache checksums as a normal forward-only download finishes each file."""
+
+        if entry_index in entry_files:
+            await _write_zip_crc_cache(
+                _zip_crc_key(archive_key, entry_index),
+                checksum,
+                expires_at,
+            )
+
+    if is_full_archive_stream:
+        # A full GET is naturally sequential. Compute CRCs during transfer rather
+        # than pre-reading every source file before sending the first byte.
+        body = stream_zip64(entries, on_crc32=cache_streamed_crc)
+    else:
+        body = archive.stream_range(range_start, range_end, get_crc32)
+
+    return StreamingResponse(
+        body,
+        status_code=206 if partial else 200,
+        headers=headers,
+        media_type="text/event-stream",
+    )
+
+
+
+
+async def _stream_zip_file(file: File) -> AsyncGenerator[bytes]:
+    """Read a complete file sequentially for the initial forward-only ZIP response."""
+
+    try:
+        source = await Stream.prepare(file)
+    except (OSError, ValueError) as error:
+        write_log(
+            "ERROR",
+            Database,
+            "ZIP DOWNLOAD",
+            file.username,
+            f"Entry preparation failed file_id={file.id} name={file.name!r} "
+            f"error={type(error).__name__}: {sanitize_sensitive_urls(str(error))[:250]}",
+        )
+        raise OSError(f'Cannot read "{file.name}": {error}') from error
+
+    try:
+        async for chunk in source.stream():
+            yield chunk
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot read "{file.name}": {error}') from error
+
+
+async def _stream_zip_file_range(file: File, start: int, end: int) -> AsyncGenerator[bytes]:
+    """Read only one inclusive byte range from the original stored file."""
+
+    try:
+        source = await Stream.prepare(file, f"bytes={start}-{end}")
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot prepare byte range for "{file.name}": {error}') from error
+
+    try:
+        async for chunk in source.stream():
+            yield chunk
+    except (OSError, ValueError) as error:
+        raise OSError(f'Cannot read byte range for "{file.name}": {error}') from error
+
+
+def _append_zip_file_entry(
+        entries: list[ZipStreamEntry],
+        entry_files: dict[int, File],
+        name: str,
+        file: File,
+) -> None:
+    """Add one reusable file entry and retain its source record for checksum calculation."""
+
+    size = max(0, int(file.size or 0))
+    entry = ZipStreamEntry(
+        name=name,
+        source=None if size == 0 else _stream_zip_file(file),
+        size=size,
+        range_source=(
+            (lambda start, end, source_file=file: _stream_zip_file_range(source_file, start, end))
+            if size > 0 else None
+        ),
+    )
+    entry_index = len(entries)
+    entries.append(entry)
+    if size > 0:
+        entry_files[entry_index] = file
+
+
+def _record_zip_file_identity(archive_identity: list[dict[str, object]], entry_name: str, file: File) -> None:
+    """Track file metadata that must stay stable across byte-range resume requests."""
+
+    archive_identity.append({
+        "kind": "file",
+        "name": entry_name,
+        "id": file.id,
+        "size": max(0, int(file.size or 0)),
+        "modified_at": file.modified_at.isoformat(),
+        "links": file.links,
+    })
+
+
+async def _serve_virtual_zip(
+        entries: list[ZipStreamEntry],
+        entry_files: dict[int, File],
+        archive_identity: list[dict[str, object]],
+        expires_at: int,
+        request: Request,
+        filename: str,
+        username: str,
+) -> Response:
+    """Create a virtual ZIP layout and serve it without staging the archive."""
+
+    if not entries:
+        raise HTTPException(
+            status_code=422,
+            detail="The selected items do not contain any active files or folders",
+            headers=_public_cors_headers(request),
+        )
+    if len(entries) > 10000:
+        raise HTTPException(
+            status_code=413,
+            detail="This selection contains too many ZIP entries (maximum 10,000)",
+            headers=_public_cors_headers(request),
+        )
+
+    try:
+        archive = VirtualZip64Archive(entries)
+    except (TypeError, ValueError, AssertionError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not prepare the ZIP layout: {error}",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    archive_etag = '"' + sha256(
+        json.dumps(archive_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest() + '"'
+    archive_key = sha256(archive_etag.encode("utf-8")).hexdigest()
+
+    write_log(
+        "INFO",
+        Database,
+        "ZIP DOWNLOAD",
+        username,
+        f"Serving virtual ZIP entries={len(entries)} bytes={archive.length} "
+        f"source_files={len(entry_files)} disk_staging=false",
+    )
+    return await _virtual_zip_response(
+        entries,
+        archive,
+        entry_files,
+        archive_key,
+        archive_etag,
+        expires_at,
+        request,
+        filename,
+    )
+
+
+def _public_folder_zip_records_sync(
+        share_id: str,
+) -> tuple[Directory, list[Directory], list[File]] | None:
+    """Load an active public folder tree and its file metadata directly from PostgreSQL."""
+
+    if not re.fullmatch(r"[0-9a-f]{32}", share_id):
+        return None
+
+    link = resolve_public_directory_share_id(share_id)
+    if link is None:
+        return None
+
+    username = str(link["username"])
+    directory_id = int(link["directory_id"])
+    with POOL.connection() as connection:
+        root_row = connection.execute(
+            """
+            SELECT id, path, modified_at, deleted_at, public_slug, username
+            FROM directories
+            WHERE id = %s AND username = %s AND deleted_at IS NULL
+            LIMIT 1;
+            """,
+            (directory_id, username),
+        ).fetchone()
+        if root_row is None:
+            return None
+
+        root_path = Path(str(root_row["path"]))
+        directory_rows = connection.execute(
+            """
+            SELECT id, path, modified_at, deleted_at, public_slug, username
+            FROM directories
+            WHERE username = %s AND deleted_at IS NULL;
+            """,
+            (username,),
+        ).fetchall()
+
+        active_paths = {str(Path(str(row["path"]))) for row in directory_rows}
+        ancestor = root_path.parent
+        while ancestor != Path("/") and ancestor != ancestor.parent:
+            if str(ancestor) not in active_paths:
+                return None
+            if ancestor == Path("/home"):
+                break
+            ancestor = ancestor.parent
+
+        valid_rows: dict[str, dict[str, object]] = {str(root_path): root_row}
+        for row in sorted(directory_rows, key=lambda item: len(Path(str(item["path"])).parts)):
+            candidate_path = Path(str(row["path"]))
+            if int(row["id"]) == directory_id:
+                continue
+            try:
+                relative = candidate_path.relative_to(root_path)
+            except ValueError:
+                continue
+            if relative == Path(".") or str(candidate_path.parent) not in valid_rows:
+                continue
+            valid_rows[str(candidate_path)] = row
+
+        directory_ids = [int(row["id"]) for row in valid_rows.values()]
+        file_rows = connection.execute(
+            """
+            SELECT f.id, f.directory_id, f.name, f.type, f.size, f.modified_at,
+                   f.deleted_at, f.username, f.public_slug,
+                   COALESCE(cardinality(fl.links), 0) AS total_parts
+            FROM public.files AS f
+            LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
+            WHERE f.username = %s
+              AND f.directory_id = ANY(%s)
+              AND f.deleted_at IS NULL
+              AND f.name NOT IN (%s, %s)
+            ORDER BY lower(f.name), f.id;
+            """,
+            (username, directory_ids, SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"),
+        ).fetchall()
+
+    root = Directory(
+        id=int(root_row["id"]),
+        path=root_path,
+        modified_at=root_row["modified_at"],
+        deleted_at=None,
+        public_slug=str(root_row["public_slug"]),
+        username=username,
+    )
+    descendants = [
+        Directory(
+            id=int(row["id"]),
+            path=Path(str(row["path"])),
+            modified_at=row["modified_at"],
+            deleted_at=None,
+            public_slug=str(row["public_slug"]),
+            username=username,
+        )
+        for path_key, row in valid_rows.items()
+        if path_key != str(root_path)
+    ]
+
+    files: list[File] = []
+    for row in file_rows:
+        files.append(File(
+            id=int(row["id"]),
+            directory_id=int(row["directory_id"]),
+            name=str(row["name"]),
+            type=str(row["type"] or "application/octet-stream"),
+            size=max(0, int(row["size"] or 0)),
+            modified_at=row["modified_at"],
+            deleted_at=None,
+            links=[],
+            links_loaded=False,
+            cached_part_count=int(row["total_parts"] or 0),
+            username=username,
+            public_slug=str(row["public_slug"]),
+        ))
+
+    return root, descendants, files
+
+
+@router.post("/download-zip/folder/{share_id}/selection")
+async def public_folder_selection_zip_link(share_id: str, request: Request) -> JSONResponse:
+    """Create a short-lived ZIP link for selected items inside one public shared folder."""
+
+    try:
+        selection = await request.json()
+    except (ValueError, TypeError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="A valid JSON selection is required",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    if not isinstance(selection, dict):
+        raise HTTPException(status_code=422, detail="Invalid ZIP selection", headers=_public_cors_headers(request))
+
+    file_share_ids = selection.get("file_share_ids", [])
+    folder_share_ids = selection.get("folder_share_ids", [])
+    if not isinstance(file_share_ids, list) or not isinstance(folder_share_ids, list):
+        raise HTTPException(status_code=422, detail="File and folder selections must be lists", headers=_public_cors_headers(request))
+
+    selected_count = len(file_share_ids) + len(folder_share_ids)
+    if selected_count < 1 or selected_count > 500:
+        raise HTTPException(
+            status_code=422,
+            detail="Select between 1 and 500 files and folders to download as a ZIP",
+            headers=_public_cors_headers(request),
+        )
+
+    for share_ids in (file_share_ids, folder_share_ids):
+        if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value) for value in share_ids):
+            raise HTTPException(status_code=422, detail="Invalid public item identifier", headers=_public_cors_headers(request))
+        if len(set(share_ids)) != len(share_ids):
+            raise HTTPException(status_code=422, detail="Duplicate selected items are not allowed", headers=_public_cors_headers(request))
+
+    records = await asyncio.to_thread(_public_folder_zip_records_sync, share_id)
+    if records is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+
+    root, descendants, files = records
+    files_by_share_id = {
+        str(file.public_slug): file
+        for file in files
+        if file.public_slug
+    }
+    folders_by_share_id = {
+        str(folder.public_slug): folder
+        for folder in descendants
+        if folder.public_slug
+    }
+
+    selected_files = [files_by_share_id[value] for value in file_share_ids if value in files_by_share_id]
+    selected_folders = [folders_by_share_id[value] for value in folder_share_ids if value in folders_by_share_id]
+    if len(selected_files) != len(file_share_ids) or len(selected_folders) != len(folder_share_ids):
+        raise HTTPException(
+            status_code=404,
+            detail="One or more selected items are outside this shared folder or are no longer available",
+            headers=_public_cors_headers(request),
+        )
+
+    token = create_public_zip_token(
+        [int(file.id) for file in selected_files if file.id is not None],
+        root.username,
+        folder_ids=[int(folder.id) for folder in selected_folders if folder.id is not None],
+        expires_in=15 * 60,
+    )
+    write_log(
+        "INFO",
+        Database,
+        "PUBLIC ZIP LINK",
+        root.username,
+        f"Created public selection ZIP link files={len(selected_files)} folders={len(selected_folders)}",
+    )
+    return JSONResponse(
+        {"public_token": token, "expires_in": 15 * 60},
+        headers={**_public_cors_headers(request), "Cache-Control": "private, no-store"},
+    )
+
+
+@router.head("/download-zip/folder/{share_id}")
+@router.get("/download-zip/folder/{share_id}")
+async def public_folder_zip_download(
+        share_id: str,
+        request: Request,
+        filename: str | None = Query(default=None, max_length=180),
+) -> Response:
+    """Download a shared folder as a virtual ZIP without authentication or archive staging."""
+
+    records = await asyncio.to_thread(_public_folder_zip_records_sync, share_id)
+    if records is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Public folder not found",
+            headers=_public_cors_headers(request),
+        )
+
+    root, descendants, files = records
+    root_path = Path(root.path)
+    root_name = root_path.name or "shared-folder"
+    entries: list[ZipStreamEntry] = [
+        ZipStreamEntry(name=f"{root_name}/", source=None, size=0)
+    ]
+    entry_files: dict[int, File] = {}
+    archive_identity: list[dict[str, object]] = [{
+        "kind": "directory",
+        "id": root.id,
+        "path": str(root_path),
+        "modified_at": root.modified_at.isoformat(),
+        "entry_name": f"{root_name}/",
+    }]
+
+    directory_path_by_id = {
+        int(item.id): Path(item.path)
+        for item in descendants
+        if item.id is not None
+    }
+    if root.id is not None:
+        directory_path_by_id[int(root.id)] = root_path
+
+    for directory in sorted(
+        descendants,
+        key=lambda item: (len(Path(item.path).parts), str(item.path).casefold()),
+    ):
+        relative = Path(directory.path).relative_to(root_path)
+        if not relative.parts:
+            continue
+        entry_name = f"{root_name}/{relative.as_posix().rstrip('/')}/"
+        entries.append(ZipStreamEntry(name=entry_name, source=None, size=0))
+        archive_identity.append({
+            "kind": "directory",
+            "id": directory.id,
+            "path": str(directory.path),
+            "modified_at": directory.modified_at.isoformat(),
+            "entry_name": entry_name,
+        })
+
+    for file in files:
+        parent_path = directory_path_by_id.get(int(file.directory_id))
+        if parent_path is None or not parent_path.is_relative_to(root_path):
+            continue
+        relative_parent = parent_path.relative_to(root_path)
+        file_name = Path(str(file.name).replace("\\", "/")).name or "download"
+        entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+        # Hydrate chunk references only for the files included in this ZIP.
+        await file.ensure_links()
+        _record_zip_file_identity(archive_identity, entry_name, file)
+        _append_zip_file_entry(entries, entry_files, entry_name, file)
+
+    expires_at = int(time.time()) + ZIP_CRC_CACHE_TTL_SECONDS
+    archive_filename = filename or f"{root_name}.zip"
+    return await _serve_virtual_zip(
+        entries,
+        entry_files,
+        archive_identity,
+        expires_at,
+        request,
+        archive_filename,
+        root.username,
+    )
+
+
+@router.head("/download-zip/{token}")
+@router.get("/download-zip/{token}")
+async def public_zip_download(
+        token: str,
+        request: Request,
+        filename: str = Query(default="StoreLimitless-files.zip", max_length=180),
+) -> Response:
+    """Serve selected files/folders as a virtual ZIP64 byte sequence without disk staging."""
+
+    try:
+        payload = verify_public_zip_token(token)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=404,
+            detail="Invalid or expired ZIP download link",
+            headers=_public_cors_headers(request),
+        ) from error
+
+    await _ensure_private_link_session_active(payload, request)
+
+    username = cast("str", payload["username"])
+    file_ids = cast("list[int]", payload.get("file_ids", []))
+    folder_ids = cast("list[int]", payload.get("folder_ids", []))
+    expires_at = int(payload.get("exp") or (int(time.time()) + ZIP_CRC_CACHE_TTL_SECONDS))
+
+    all_directories = await Directory.get_all(username)
+    # Internal marker records are not user files and must never enter a public archive.
+    all_files = [
+        file for file in await File.get_all(username)
+        if file.name != ".__folder__"
+    ]
+    directories_by_id = {
+        int(directory.id): directory
+        for directory in all_directories
+        if directory.id is not None and directory.username == username
+    }
+    directory_path_by_id = {
+        int(directory.id): Path(directory.path)
+        for directory in all_directories
+        if directory.id is not None and directory.username == username
+    }
+
+    selected_files: list[File] = []
+    for file_id in file_ids:
+        file = await File.get(username, fid=file_id)
+        if file is None or file.username != username or file.name == ".__folder__":
+            raise HTTPException(
+                status_code=404,
+                detail="One or more selected files are no longer available",
+                headers=_public_cors_headers(request),
+            )
+        selected_files.append(file)
+
+    selected_folders: list[Directory] = []
+    for folder_id in folder_ids:
+        folder = directories_by_id.get(folder_id)
+        if folder is None or folder.username != username:
+            raise HTTPException(
+                status_code=404,
+                detail="One or more selected folders are no longer available",
+                headers=_public_cors_headers(request),
+            )
+        if Path(folder.path) == Path("/home"):
+            raise HTTPException(
+                status_code=400,
+                detail="The home root cannot be downloaded as a folder",
+                headers=_public_cors_headers(request),
+            )
+        selected_folders.append(folder)
+
+    # If both a parent and its child are selected, archive only the parent.
+    selected_folders.sort(key=lambda folder: (len(Path(folder.path).parts), str(folder.path).casefold()))
+    folder_roots: list[Directory] = []
+    folder_root_paths: list[Path] = []
+    for folder in selected_folders:
+        folder_path = Path(folder.path)
+        if any(folder_path == root or folder_path.is_relative_to(root) for root in folder_root_paths):
+            continue
+        folder_roots.append(folder)
+        folder_root_paths.append(folder_path)
+
+    entries: list[ZipStreamEntry] = []
+    entry_files: dict[int, File] = {}
+    archive_identity: list[dict[str, object]] = []
+    used_root_names: set[str] = set()
+
+    def unique_root_name(value: str) -> str:
+        base = str(value or "").strip().strip(". ") or "folder"
+        candidate = base
+        suffix = 1
+        while candidate.casefold() in used_root_names:
+            candidate = f"{base} ({suffix})"
+            suffix += 1
+        used_root_names.add(candidate.casefold())
+        return candidate
+
+    for folder in folder_roots:
+        root_path = Path(folder.path)
+        root_name = unique_root_name(root_path.name)
+        root_entry_name = f"{root_name}/"
+        entries.append(ZipStreamEntry(name=root_entry_name, source=None, size=0))
+        archive_identity.append({
+            "kind": "directory",
+            "id": folder.id,
+            "path": str(root_path),
+            "modified_at": folder.modified_at.isoformat(),
+            "entry_name": root_entry_name,
+        })
+
+        descendant_directories = sorted(
+            (
+                directory for directory in all_directories
+                if directory.id != folder.id
+                and directory.username == username
+                and Path(directory.path).is_relative_to(root_path)
+            ),
+            key=lambda directory: (len(Path(directory.path).parts), str(directory.path).casefold()),
+        )
+        for directory in descendant_directories:
+            relative = Path(directory.path).relative_to(root_path)
+            if not relative.parts:
+                continue
+            entry_name = f"{root_name}/{relative.as_posix().rstrip('/')}/"
+            entries.append(ZipStreamEntry(name=entry_name, source=None, size=0))
+            archive_identity.append({
+                "kind": "directory",
+                "id": directory.id,
+                "path": str(directory.path),
+                "modified_at": directory.modified_at.isoformat(),
+                "entry_name": entry_name,
+            })
+
+        for file in all_files:
+            parent_path = directory_path_by_id.get(int(file.directory_id))
+            if parent_path is None or file.username != username or not parent_path.is_relative_to(root_path):
+                continue
+            relative_parent = parent_path.relative_to(root_path)
+            file_name = Path(str(file.name).replace("\\", "/")).name or "download"
+            entry_name = "/".join([root_name, *relative_parent.parts, file_name])
+            await file.ensure_links()
+            _record_zip_file_identity(archive_identity, entry_name, file)
+            _append_zip_file_entry(entries, entry_files, entry_name, file)
+
+    for file in selected_files:
+        parent_path = directory_path_by_id.get(int(file.directory_id))
+        if parent_path is not None and any(
+                parent_path == root or parent_path.is_relative_to(root)
+                for root in folder_root_paths
+        ):
+            continue
+
+        file_name = Path(str(file.name).replace("\\", "/")).name or "download"
+        _record_zip_file_identity(archive_identity, file_name, file)
+        _append_zip_file_entry(entries, entry_files, file_name, file)
+
+    return await _serve_virtual_zip(
+        entries,
+        entry_files,
+        archive_identity,
+        expires_at,
+        request,
+        filename,
+        username,
+    )

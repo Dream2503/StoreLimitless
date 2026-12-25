@@ -1,0 +1,27 @@
+# Desktop/server Python runtime dependencies. Transient jobs and coordination use the standard-library process-local MemoryManager.
+aiohttp
+aiofiles
+asyncssh
+bcrypt==4.0.1
+discord-py
+fastapi[all]
+filelock
+gdown>=6.0.0
+libtorrent
+libtorrent-windows-dll; platform_system == "Windows"
+passlib[bcrypt]==1.7.4
+psycopg-pool
+psycopg[binary]
+pydantic
+Pillow>=10,<13
+PyMuPDF>=1.24,<2
+python-jose
+
+requests
+playwright>=1.49,<2
+uvicorn
+yt-dlp
+
+pypdf>=5,<7
+mutagen>=1.47,<2
+olefile>=0.47,<1
