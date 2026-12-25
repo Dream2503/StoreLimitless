@@ -286,16 +286,20 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 pollTimer = null;
             }
 
-            // Idle tabs do not need to query process-local state while hidden. Active tabs keep
-            // polling in the background so a cancellation made on another device
-            // can still stop an in-progress transfer.
-            if (document.visibilityState !== "visible" && !hasActiveUploads.current) return;
+            // An empty account snapshot is a terminal polling state: make the
+            // initial request once, then wait for a local batch-created event or
+            // an explicit page reload before checking again. This deliberately
+            // avoids discovering uploads started on another device in real time.
+            // Failed requests still retry with backoff so transient API errors do
+            // not get mistaken for an empty queue.
+            if (!hasActiveUploads.current && pollFailures === 0) return;
+            if (document.visibilityState !== "visible" && !hasActiveUploads.current && pollFailures === 0) return;
 
             const requestedDelay = immediate
                 ? 0
                 : hasActiveUploads.current
                     ? ACTIVE_POLL_INTERVAL_MS
-                    : IDLE_POLL_INTERVAL_MS;
+                    : Math.min(MAX_FAILURE_POLL_INTERVAL_MS, 1000 * 2 ** Math.min(pollFailures, 5));
             const minimumWait = Math.max(0, nextPollAllowedAt - Date.now());
             pollTimer = window.setTimeout(refreshUploadBatches, Math.max(requestedDelay, minimumWait));
         };
@@ -322,7 +326,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         };
 
         const requestImmediateRefresh = () => {
-            if (cancelled) return;
+            if (cancelled || (!hasActiveUploads.current && pollFailures === 0)) return;
             if (polling) {
                 pollAgain = true;
                 return;
@@ -515,15 +519,17 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 // one with its row action or clears terminal history from the tray.
                 const visibleBatches = batches;
 
-                // Active batches stay near-real-time; while idle, the longer interval
-                // still discovers work started by another device without constant empty polls.
+                // Poll only while a batch exists. Once the queue becomes empty,
+                // the next check happens on reload or when this browser creates a batch.
+                // Work started on another device is intentionally discovered on reload,
+                // not by background idle polling.
                 const allVisibleBatches = payload.full
                     ? visibleBatches
                     : [...uploadJobs.filter((job) => !job.localFailure).map((job) => {
                         const changed = visibleBatches.find((batch) => batch.jobId === job.jobId);
                         return changed || job;
                     }), ...visibleBatches.filter((job) => !uploadJobs.some((existing) => existing.jobId === job.jobId))];
-                const activeBatches = allVisibleBatches.filter((batch) => ["queued", "uploading"].includes(batch.status));
+                const activeBatches = allVisibleBatches.filter((batch) => ["queued", "uploading", "paused"].includes(batch.status));
                 hasActiveUploads.current = activeBatches.length > 0;
                 const bridge = window.AndroidTransfers;
                 if (bridge && hasActiveUploads.current) {
