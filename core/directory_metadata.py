@@ -1360,13 +1360,7 @@ def cached_asset_path(
     """Resolve a cache path for a supported asset without accepting user paths."""
     extensions = {"thumbnail": ".webp", "video_preview": ".mp4", "text_preview": ".txt"}
     suffix = extensions.get(asset_name)
-    if asset_name == "thumbnail":
-        suffix = ".webp"
-    elif asset_name == "video_preview":
-        suffix = ".mp4"
-    elif asset_name == "text_preview":
-        suffix = ".txt"
-    else:
+    if suffix is None:
         return None
     candidate = (
         Path(cache_root) / str(int(directory_id)) / str(int(generation))
