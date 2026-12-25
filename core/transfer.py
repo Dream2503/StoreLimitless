@@ -256,7 +256,7 @@ async def link_upload(
         except Exception as metadata_error:
             write_log("WARNING", storage, "DIRECTORY PREVIEW", user.username,
                       f"Preview scheduling deferred for file_id={file.id}: {type(metadata_error).__name__}")
-        write_log("INFO", storage, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`
+        write_log("INFO", storage, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")
         progress.name = file.name
         progress.total = progress.transfer = max(0, int(file.size or 0))
         progress.download_total = progress.download_transfer = progress.total
