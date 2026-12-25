@@ -129,6 +129,143 @@ def parse_video_dimensions(data):
     return None, None
 
 
+def _safe_int(value, default=None):
+    try:
+        number = int(value)
+        return number if number >= 0 else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_float(value, default=None):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and number >= 0 else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _ratio(value):
+    if not value or value == "N/A":
+        return None
+    try:
+        left, right = str(value).split("/", 1)
+        denominator = float(right)
+        result = float(left) / denominator if denominator else 0
+        return result if math.isfinite(result) and result > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _track_record(item, kind, ordinal):
+    disposition = item.get("disposition") or {}
+    tags = item.get("tags") or {}
+    record = {
+        "index": _safe_int(item.get("index"), ordinal),
+        "type": kind,
+        "codec": item.get("codec_name"),
+        "codec_long_name": item.get("codec_long_name"),
+        "profile": item.get("profile"),
+        "language": tags.get("language") or tags.get("LANGUAGE") or "und",
+        "title": tags.get("title") or tags.get("TITLE") or "",
+        "default": bool(disposition.get("default")),
+        "forced": bool(disposition.get("forced")),
+    }
+    if kind == "video":
+        record.update({
+            "width": _safe_int(item.get("width")),
+            "height": _safe_int(item.get("height")),
+            "coded_width": _safe_int(item.get("coded_width")),
+            "coded_height": _safe_int(item.get("coded_height")),
+            "pixel_format": item.get("pix_fmt"),
+            "frame_rate": _ratio(item.get("avg_frame_rate")) or _ratio(item.get("r_frame_rate")),
+            "bit_rate": _safe_int(item.get("bit_rate")),
+            "pixel_aspect_ratio": _ratio(item.get("sample_aspect_ratio")),
+            "rotation": _safe_int((item.get("tags") or {}).get("rotate"), 0),
+            "color_space": item.get("color_space"),
+            "color_transfer": item.get("color_transfer"),
+            "color_primaries": item.get("color_primaries"),
+            "color_range": item.get("color_range"),
+            "bits_per_raw_sample": _safe_int(item.get("bits_per_raw_sample")),
+            "attached_picture": bool(disposition.get("attached_pic")),
+        })
+    elif kind == "audio":
+        record.update({
+            "channels": _safe_int(item.get("channels")),
+            "channel_layout": item.get("channel_layout"),
+            "sample_rate": _safe_int(item.get("sample_rate")),
+            "bit_rate": _safe_int(item.get("bit_rate")),
+        })
+    elif kind == "subtitle":
+        record["bitmap"] = str(item.get("codec_name") or "").lower() in {
+            "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"
+        }
+    return {key: value for key, value in record.items() if value is not None}
+
+
+def build_video_metadata(data):
+    """Build a startup inventory from FFprobe's format, streams, and chapter output."""
+    streams = data.get("streams") or []
+    primary_video = next((
+        item for item in streams
+        if item.get("codec_type") == "video"
+        and not (item.get("disposition") or {}).get("attached_pic")
+    ), None)
+    format_data = data.get("format") or {}
+    duration = parse_duration(data)
+    metadata = {
+        "schema_version": 2,
+        "metadata_status": "complete",
+        "duration_seconds": round(duration, 3) if duration is not None else None,
+        "container": format_data.get("format_name"),
+        "format_long_name": format_data.get("format_long_name"),
+        "format_bit_rate": _safe_int(format_data.get("bit_rate")),
+        "start_time": _safe_float(format_data.get("start_time")),
+        "size_bytes": _safe_int(format_data.get("size")),
+        "video": _track_record(primary_video, "video", 0) if primary_video else None,
+        "audio_tracks": [],
+        "subtitle_tracks": [],
+        "attachments": [],
+        "other_streams": [],
+        "chapters": [],
+        "metadata_warnings": [],
+    }
+    if primary_video:
+        metadata.update({
+            "width": _safe_int(primary_video.get("width")),
+            "height": _safe_int(primary_video.get("height")),
+            "video_codec": primary_video.get("codec_name"),
+            "video_profile": primary_video.get("profile"),
+            "pixel_format": primary_video.get("pix_fmt"),
+            "frame_rate": _ratio(primary_video.get("avg_frame_rate")) or _ratio(primary_video.get("r_frame_rate")),
+        })
+    for ordinal, item in enumerate(streams):
+        kind = item.get("codec_type") or "unknown"
+        if kind == "video":
+            continue
+        record = _track_record(item, kind, ordinal)
+        if kind == "audio":
+            metadata["audio_tracks"].append(record)
+        elif kind == "subtitle":
+            metadata["subtitle_tracks"].append(record)
+        elif kind == "attachment":
+            metadata["attachments"].append(record)
+        else:
+            metadata["other_streams"].append(record)
+    for chapter in data.get("chapters") or []:
+        metadata["chapters"].append({
+            "id": _safe_int(chapter.get("id")),
+            "start_time": _safe_float(chapter.get("start_time")),
+            "end_time": _safe_float(chapter.get("end_time")),
+            "title": (chapter.get("tags") or {}).get("title") or "",
+        })
+    if primary_video is None:
+        metadata["metadata_warnings"].append("No primary video stream was identified.")
+    if duration is None:
+        metadata["metadata_warnings"].append("Container duration was not available during inspection.")
+    return {key: value for key, value in metadata.items() if value is not None}
+
+
 async def probe_remote_metadata(reader, name, mime, timeout=90):
     """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
 
@@ -221,7 +358,7 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         process = await asyncio.create_subprocess_exec(
             executable, "-v", "error", "-protocol_whitelist", "http,tcp",
             "-f", demuxer, "-probesize", "2097152", "-analyzeduration", "3000000",
-            "-show_entries", "format=duration:stream=duration,codec_type,width,height:stream_tags=DURATION", "-of", "json",
+            "-show_format", "-show_streams", "-show_chapters", "-of", "json",
             f"http://127.0.0.1:{port}/{token}",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
         )
@@ -229,10 +366,10 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         if process.returncode != 0:
             return None, None, None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
         data = json.loads(stdout)
-        duration = parse_duration(data)
-        width, height = parse_video_dimensions(data)
-        reason = "FFprobe" if width and height else ("FFprobe found no video dimensions")
-        return duration, width, height, reason
+        metadata = build_video_metadata(data)
+        if not metadata.get("video"):
+            metadata["metadata_status"] = "partial"
+        return metadata, "FFprobe complete stream inventory"
     except asyncio.TimeoutError:
         return None, None, None, "FFprobe timed out"
     except Exception as exc:
@@ -249,5 +386,5 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
 
 async def probe_remote_duration(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""
-    duration, _width, _height, reason = await probe_remote_metadata(reader, name, mime, timeout)
-    return duration, reason
+    metadata, reason = await probe_remote_metadata(reader, name, mime, timeout)
+    return (metadata or {}).get("duration_seconds"), reason
