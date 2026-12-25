@@ -86,118 +86,65 @@ def _probe_media(path: Path) -> dict[str, Any] | None:
 
 
 async def _probe_video_range(file) -> dict[str, Any] | None:
-    """Read video metadata through bounded byte ranges backed by Discord chunks."""
-    from aiohttp import web
-    from asyncio import Lock
+    """Read video metadata with the same Discord range source used by directory backfill.
 
-    executable = shutil.which("ffprobe")
-    size = max(0, int(file.size or 0))
-    if not executable or size <= 0:
+    Keep this on the shared implementation so byte-range parsing, Discord streaming,
+    content type, and FFprobe invocation do not drift between backfill scripts.
+    """
+    from core.directory_metadata import DiscordRangeVideoSource, _run
+
+    if shutil.which("ffprobe") is None or int(file.size or 0) <= 0:
         return None
 
-    budget = {"used": 0}
-    budget_lock = Lock()
-
-    async def handle(request):
-        if request.method == "HEAD":
-            return web.Response(headers={"Accept-Ranges": "bytes", "Content-Length": str(size)})
-        range_header = request.headers.get("Range", "")
-        match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_header)
-        if request.method != "GET" or match is None:
-            return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
-        start = int(match.group(1))
-        end = int(match.group(2)) if match.group(2) else size - 1
-        if start < 0 or end < start or start >= size:
-            return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
-        end = min(end, size - 1)
-        length = end - start + 1
-        async with budget_lock:
-            if budget["used"] + length > VIDEO_RANGE_PROBE_MAX_BYTES:
-                return web.Response(status=509, text="Video metadata probe byte budget exceeded")
-            budget["used"] += length
-        iterator = file.stream_range(start, end)
-        try:
-            first = await anext(iterator)
-        except StopAsyncIteration:
-            await iterator.aclose()
-            return web.Response(status=502, text="Empty Discord range response")
-        except Exception as error:
-            await iterator.aclose()
-            return web.Response(status=502, text=f"Discord range failed: {type(error).__name__}")
-        response = web.StreamResponse(status=206, headers={
-            "Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}",
-            "Content-Length": str(length), "Content-Type": "application/octet-stream",
-        })
-        await response.prepare(request)
-        try:
-            await response.write(first)
-            async for block in iterator:
-                await response.write(block)
-            await response.write_eof()
-        finally:
-            await iterator.aclose()
-        return response
-
-    app = web.Application(client_max_size=1024)
-    app.router.add_route("*", "/file", handle)
-    runner = web.AppRunner(app, access_log=None)
     try:
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        sockets = site._server.sockets
-        if not sockets:
-            raise RuntimeError("Could not bind video metadata range server")
-        url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/file"
-        command = [executable, "-v", "error", "-show_format", "-show_streams", "-of", "json", "-seekable", "1", url]
-        try:
+        async with DiscordRangeVideoSource(
+            file,
+            max_bytes=VIDEO_RANGE_PROBE_MAX_BYTES,
+        ) as source:
             result = await asyncio.to_thread(
-                subprocess.run, command, check=True, capture_output=True,
-                text=True, timeout=75,
+                _run,
+                [
+                    "ffprobe", "-v", "error", "-show_format", "-show_streams",
+                    "-show_chapters", "-of", "json", "-seekable", "1", source.url,
+                ],
+                timeout=90,
             )
-            payload = json.loads(result.stdout)
-            streams = payload.get("streams") or []
-            video = next((item for item in streams if item.get("codec_type") == "video"), None)
-            fmt = payload.get("format") or {}
-            description: dict[str, Any] = {}
-            if video:
-                if video.get("width") is not None:
-                    description["width"] = int(video["width"])
-                if video.get("height") is not None:
-                    description["height"] = int(video["height"])
-            duration = fmt.get("duration") or next(
-                (item.get("duration") for item in streams if item.get("duration")), None
-            )
-            if duration is not None:
-                seconds = float(duration)
-                if seconds > 0:
-                    description["duration_seconds"] = round(seconds, 3)
-            if description:
-                description["range_bytes_read"] = budget["used"]
-            return description or None
-        except subprocess.CalledProcessError as error:
-            stderr = (error.stderr or "").strip()
-            stdout = (error.stdout or "").strip()
-            print(json.dumps({
-                "file_id": int(getattr(file, "id", 0) or 0),
-                "probe": "ffprobe_failed",
-                "exit_code": error.returncode,
-                "stderr": stderr[-1200:],
-                "stdout": stdout[-400:],
-                "range_bytes_read": budget["used"],
-            }), flush=True)
-            return None
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError) as error:
-            print(json.dumps({
-                "file_id": int(getattr(file, "id", 0) or 0),
-                "probe": "range_probe_failed",
-                "error": type(error).__name__,
-                "message": str(error)[:800],
-                "range_bytes_read": budget["used"],
-            }), flush=True)
-            return None
-    finally:
-        await runner.cleanup()
+            payload = json.loads(result.stdout.decode("utf-8", "replace"))
+
+        streams = payload.get("streams") or []
+        video = next(
+            (item for item in streams if item.get("codec_type") == "video"),
+            None,
+        )
+        fmt = payload.get("format") or {}
+        description: dict[str, Any] = {}
+
+        if video:
+            if video.get("width") is not None:
+                description["width"] = int(video["width"])
+            if video.get("height") is not None:
+                description["height"] = int(video["height"])
+
+        duration = fmt.get("duration") or next(
+            (item.get("duration") for item in streams if item.get("duration")),
+            None,
+        )
+        if duration is not None:
+            seconds = float(duration)
+            if seconds > 0:
+                description["duration_seconds"] = round(seconds, 3)
+
+        if description:
+            description["range_bytes_read"] = int(source.budget["used"])
+        return description or None
+    except Exception as error:
+        print(json.dumps({
+            "file_id": int(getattr(file, "id", 0) or 0),
+            "probe": "video_metadata_probe_failed",
+            "error": type(error).__name__,
+            "message": str(error)[:1200],
+        }), flush=True)
+        return None
 
 
 def describe_file(path: Path, name: str, mime_type: str) -> dict[str, Any] | None:
