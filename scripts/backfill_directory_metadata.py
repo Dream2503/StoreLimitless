@@ -83,7 +83,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
     with tempfile.TemporaryDirectory(prefix=f"sl-dir-{directory_id}-") as temporary:
         root = Path(temporary)
         for file in files:
-            if file.id is None:
+            if file.id is None or file.name in {".clipboard.json", ".__folder__"}:
                 continue
             destination = root / f"{int(file.id)}.source"
             await file.ensure_links()

@@ -390,7 +390,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
         root = Path(temporary)
         sources = []
         for item in files:
-            if item.id is None:
+            if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
                 continue
             local_source = Path(source_path) if source_path is not None else None
             if (
