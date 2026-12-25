@@ -123,10 +123,9 @@ class File(StoreLimitlessModel):
                 inserted = connection.execute(
                     """
                     INSERT INTO public.files (
-                        directory_id, username, name, type, size, description,
-                        modified_at, deleted_at
+                        directory_id, username, name, type, size, modified_at, deleted_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, public_slug;
                     """,
                     (
@@ -135,7 +134,6 @@ class File(StoreLimitlessModel):
                         self.name,
                         self.type,
                         self.size,
-                        Jsonb(self.description) if self.description is not None else None,
                         self.modified_at,
                         self.deleted_at,
                     ),
@@ -327,14 +325,10 @@ class File(StoreLimitlessModel):
         if include_links and not self.links_loaded:
             raise ValueError("Cannot update content without loading chunk references")
 
-        description_assignment = ", description = %s" if include_links else ""
         params = (
             self.directory_id, self.name, self.type, self.size,
-            self.modified_at, self.deleted_at,
+            self.modified_at, self.deleted_at, self.id, self.username,
         )
-        if include_links:
-            params += (Jsonb(self.description) if self.description is not None else None,)
-        params += (self.id, self.username)
 
         with POOL.connection() as connection:
             try:
@@ -419,8 +413,6 @@ class File(StoreLimitlessModel):
                                 self.directory_id, self.name, self.type, self.size,
                                 self.modified_at, self.deleted_at,
                             )
-                            if include_links:
-                                params += (Jsonb(self.description) if self.description is not None else None,)
                             params += (self.id, self.username)
 
                     updated = connection.execute(
@@ -432,9 +424,8 @@ class File(StoreLimitlessModel):
                             size = %s,
                             modified_at = %s,
                             deleted_at = %s
-                            {description_assignment}
                         WHERE id = %s AND username = %s
-                        RETURNING public_slug, description;
+                        RETURNING public_slug;
                         """,
                         params,
                     ).fetchone()
@@ -465,7 +456,7 @@ class File(StoreLimitlessModel):
                         total_parts = int(part_row["total_parts"])
 
                     self.public_slug = str(updated["public_slug"])
-                    self.description = updated["description"]
+                    self.description = None
                     connection.commit()
                     break
                 else:
@@ -500,13 +491,6 @@ class File(StoreLimitlessModel):
         expected_parts = (staged.size + Discord.MAX_SIZE - 1) // Discord.MAX_SIZE
         if staged.size < 0 or len(staged.links) != expected_parts:
             raise OSError("Replacement upload has incomplete storage parts")
-        if staged.description is None and not staged.metadata_checked:
-            from core.file_metadata import describe_remote
-            staged.description = await describe_remote(staged)
-            staged.metadata_checked = True
-        from core.file_metadata import is_video_media, video_metadata_object
-        if is_video_media(staged.name, staged.type) and staged.description is not None:
-            staged.description = video_metadata_object(staged.description)
         previous_modified = self.modified_at
         modified = datetime.now(timezone.utc)
 
@@ -516,13 +500,12 @@ class File(StoreLimitlessModel):
                     row = connection.execute(
                         """
                         UPDATE public.files
-                        SET size = %s, type = %s, modified_at = %s, description = %s
+                        SET size = %s, type = %s, modified_at = %s
                         WHERE id = %s AND username = %s AND directory_id = %s
                           AND name = %s AND modified_at = %s AND deleted_at IS NULL
                         RETURNING public_slug;
                         """,
                         (staged.size, staged.type, modified,
-                         Jsonb(staged.description) if staged.description is not None else None,
                          self.id, self.username, self.directory_id, self.name, previous_modified),
                     ).fetchone()
                     if row is None:
@@ -544,7 +527,7 @@ class File(StoreLimitlessModel):
         self.public_slug = await to_thread(commit)
         self.size = staged.size
         self.type = staged.type
-        self.description = staged.description
+        self.description = None
         self.links = list(staged.links)
         self.links_loaded = True
         self.modified_at = modified
