@@ -236,8 +236,12 @@ export default function useDashboardData(currentFolder, navigate) {
                         };
                     });
 
-                const rawFavoriteFileCount = Number(treeData?.favorite_file_count);
-                const rawFavoriteFolderCount = Number(treeData?.favorite_folder_count);
+                const rawFavoriteFileCount = Number(
+                    treeData?.statistics?.favorites?.file_count ?? treeData?.favorite_file_count
+                );
+                const rawFavoriteFolderCount = Number(
+                    treeData?.statistics?.favorites?.directory_count ?? treeData?.favorite_folder_count
+                );
                 const nextFavoriteCounts = {
                     file_count: Number.isSafeInteger(rawFavoriteFileCount) && rawFavoriteFileCount >= 0
                         ? rawFavoriteFileCount : nextFavoriteFiles.length,
@@ -249,9 +253,18 @@ export default function useDashboardData(currentFolder, navigate) {
                 const storageTotal = Number(treeData?.storage_used_bytes);
                 if (requestVersion !== treeVersionRef.current) return;
 
+                const homeStatistics = treeData?.statistics?.home || {};
                 const normalizedMetadata = directoryData
                     .filter((folder) => folder && typeof folder.path === "string")
-                    .map((folder) => ({...folder, path: normalizeDirectoryPath(folder.path)}));
+                    .map((folder) => {
+                        const normalizedPath = normalizeDirectoryPath(folder.path);
+                        return normalizedPath === HOME_PATH ? {
+                            ...folder,
+                            path: normalizedPath,
+                            directory_count: Number(homeStatistics.directory_count ?? folder.directory_count ?? 0),
+                            file_count: Number(homeStatistics.file_count ?? folder.file_count ?? 0),
+                        } : {...folder, path: normalizedPath};
+                    });
 
                 // Replace the complete React listing with the latest PostgreSQL result.
                 const nextFiles = allFiles;
