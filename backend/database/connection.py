@@ -582,7 +582,7 @@ try:
         connection.execute("""
             ALTER TABLE public.directories
                 ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
-                '{"schema_version":1,"status":"empty","generation":0,"archives":[]}'::jsonb;
+                '{"schema_version":2,"status":"empty","generation":0,"archives":[]}'::jsonb;
             ALTER TABLE public.directories
                 DROP CONSTRAINT IF EXISTS ck_directories_metadata_object;
             ALTER TABLE public.directories
