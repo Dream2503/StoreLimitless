@@ -81,6 +81,10 @@ def _sample_times(duration: float) -> list[float]:
     """Return one-second clip start times at 10%-90% of the video duration."""
     if duration <= 0:
         return []
+    # A video shorter than one second cannot provide nine distinct one-second
+    # samples. Produce one sample from its beginning instead of nine duplicates.
+    if duration <= VIDEO_SAMPLE_SECONDS:
+        return [0.0]
     return [
         min(max(0.0, duration * fraction), max(0.0, duration - VIDEO_SAMPLE_SECONDS))
         for fraction in VIDEO_SAMPLE_FRACTIONS
