@@ -18,7 +18,7 @@ BEGIN
         JOIN pg_catalog.pg_proc AS proc ON proc.oid = trg.tgfoid
         WHERE NOT trg.tgisinternal
           AND ns.nspname = 'public'
-          AND rel.relname IN ('directories', 'files', 'users')
+          AND rel.relname IN ('directories', 'files', 'users', 'file_links')
           AND (
               proc.prosrc ILIKE '%directory_count%'
               OR proc.prosrc ILIKE '%home_directory_count%'
