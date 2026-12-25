@@ -52,6 +52,8 @@ async def _refresh_directory_archives(username: str, directory_ids: set[int]) ->
             continue
         files = await File.get_all(username, directory_id=directory_id)
         if files:
+            # The record identifies the directory; the builder captures every
+            # direct file in that directory.
             await refresh_directory_archive(files[0])
         else:
             await _refresh_empty_directory_archive(username, directory_id)
@@ -770,6 +772,13 @@ async def _move_directory_to_destination(user: User, did: int, destination: Dire
         raise HTTPException(status_code=409, detail=f'A folder named "{new_path.name}" already exists in the destination')
 
     await _rewrite_directory_tree_path(user, source, new_path)
+    parent_directory = await Directory.get(user.username, path=new_path.parent)
+    if parent_directory is not None and parent_directory.id is not None:
+        try:
+            await _refresh_directory_archives(user.username, {int(parent_directory.id)})
+        except Exception as error:
+            write_log("WARNING", Database, "DIRECTORY PREVIEW", user.username,
+                      f"Parent preview refresh deferred after directory move: {type(error).__name__}")
     return {
         "status": "moved", "type": "folder", "id": did, "name": new_path.name,
         "message": "Directory moved successfully", "path": str(new_path),
