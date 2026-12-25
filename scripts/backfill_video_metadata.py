@@ -77,7 +77,8 @@ def fetch_video_batch(
         conditions.append("f.id = %s")
         params.append(file_id)
     if not force:
-        conditions.append("COALESCE(f.description->'metadata', '{}'::jsonb) = '{}'::jsonb")
+        # Older duration-only metadata used no schema_version or version 1.
+        conditions.append("COALESCE((f.description->'metadata'->>'schema_version')::int, 0) < 2")
 
     query = f"""
         SELECT
@@ -123,7 +124,7 @@ def persist_metadata(row: dict[str, Any], metadata: dict[str, Any], *, force: bo
           AND username = %s
           AND size = %s
           AND modified_at = %s
-          AND (%s OR COALESCE(description->'metadata', '{}'::jsonb) = '{}'::jsonb);
+          AND (%s OR COALESCE((description->'metadata'->>'schema_version')::int, 0) < 2);
     """
     with POOL.connection() as connection:
         connection.execute("SET LOCAL statement_timeout = '30s';")
