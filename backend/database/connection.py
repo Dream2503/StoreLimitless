@@ -253,7 +253,7 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 WHERE namespace.nspname = 'public'
                   AND relation.relname = 'directories'
                   AND attribute.attname = 'metadata'
-                  AND pg_catalog.pg_get_expr(definition.adbin, definition.adrelid)
+                  AND replace(pg_catalog.pg_get_expr(definition.adbin, definition.adrelid), ' ', '')
                       ILIKE '%"schema_version":2%'
             )
             AND EXISTS (
