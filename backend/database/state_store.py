@@ -669,7 +669,7 @@ class MemoryManager:
                             SELECT id, path, modified_at, deleted_at,
                                    COALESCE(tags @> '["favorite"]'::jsonb, FALSE) AS favorite,
                                    COALESCE(tags, '[]'::jsonb) AS tags,
-                                   public_slug, directory_count, file_count, username
+                                   public_slug, directory_count, file_count, metadata, username
                             FROM directories
                             WHERE username = %s;
                             """,
