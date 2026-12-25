@@ -353,7 +353,7 @@ async def generate_range_video_preview(
                             "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
                             "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
                             "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-                            "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
+                            "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                             "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
                         ], timeout=90)
                         if clip.is_file() and clip.stat().st_size:
@@ -499,7 +499,7 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
                 "-an", "-vf",
                 f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,"
                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-                "-r", "12", "-c:v", "libx264", "-preset", "veryfast",
+                "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 "-threads", "1", str(output),
             ]
