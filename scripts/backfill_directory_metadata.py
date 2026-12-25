@@ -142,6 +142,13 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
         for file in files:
             if file.id is None or file.name in {".clipboard.json", ".__folder__"}:
                 continue
+            print(json.dumps({
+                "directory_id": directory_id,
+                "file_id": int(file.id),
+                "file": file.name,
+                "status": "downloading",
+                "size": int(file.size or 0),
+            }, separators=(",", ":")), flush=True)
             destination = root / f"{int(file.id)}.source"
             await file.ensure_links()
             expected_total = max(0, int(file.size or 0))
@@ -159,7 +166,23 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     )
                     if expected <= 0:
                         break
-                    chunk = await file.download_part(index, expected)
+                    print(json.dumps({
+                        "directory_id": directory_id,
+                        "file_id": int(file.id),
+                        "chunk": index + 1,
+                        "chunks": len(file.links),
+                        "status": "downloading_chunk",
+                    }, separators=(",", ":")), flush=True)
+                    try:
+                        chunk = await asyncio.wait_for(
+                            file.download_part(index, expected),
+                            timeout=Discord.DOWNLOAD_TOTAL_TIMEOUT + 45,
+                        )
+                    except asyncio.TimeoutError as error:
+                        raise TimeoutError(
+                            f"Timed out downloading file {file.id} chunk {index + 1}/{len(file.links)} "
+                            f"after {Discord.DOWNLOAD_TOTAL_TIMEOUT + 45}s"
+                        ) from error
                     if len(chunk) != expected:
                         raise OSError(
                             f"File {file.id} chunk {index + 1} was incomplete: "
@@ -167,6 +190,15 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                         )
                     output.write(chunk)
                     written += len(chunk)
+                    print(json.dumps({
+                        "directory_id": directory_id,
+                        "file_id": int(file.id),
+                        "chunk": index + 1,
+                        "chunks": len(file.links),
+                        "received": written,
+                        "expected": expected_total,
+                        "status": "chunk_complete",
+                    }, separators=(",", ":")), flush=True)
             if written != expected_total:
                 raise OSError(
                     f"File {file.id} was incomplete: downloaded {written} of {expected_total} bytes"
