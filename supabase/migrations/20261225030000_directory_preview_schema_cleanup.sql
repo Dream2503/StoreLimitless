@@ -185,7 +185,7 @@ BEGIN
             IF OLD.name NOT IN ('.clipboard.json', '.__folder__') THEN
                 UPDATE public.directories
                 SET metadata = jsonb_set(
-                    COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                    COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
                     '{status}', '"stale"'::jsonb, TRUE
                 )
                 WHERE id = OLD.directory_id;
@@ -195,7 +195,7 @@ BEGIN
             IF NEW.name NOT IN ('.clipboard.json', '.__folder__') THEN
                 UPDATE public.directories
                 SET metadata = jsonb_set(
-                    COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+                    COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
                     '{status}', '"stale"'::jsonb, TRUE
                 )
                 WHERE id = NEW.directory_id;
@@ -211,7 +211,7 @@ BEGIN
         parent_path := regexp_replace(OLD.path, '/[^/]+$', '');
         UPDATE public.directories
         SET metadata = jsonb_set(
-            COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+            COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
             '{status}', '"stale"'::jsonb, TRUE
         )
         WHERE username = OLD.username AND path = parent_path;
@@ -220,7 +220,7 @@ BEGIN
         parent_path := regexp_replace(NEW.path, '/[^/]+$', '');
         UPDATE public.directories
         SET metadata = jsonb_set(
-            COALESCE(metadata, '{"schema_version":1,"generation":0,"archives":[]}'::jsonb),
+            COALESCE(metadata, '{"schema_version":2,"generation":0,"archives":[]}'::jsonb),
             '{status}', '"stale"'::jsonb, TRUE
         )
         WHERE username = NEW.username AND path = parent_path;
