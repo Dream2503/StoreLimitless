@@ -473,12 +473,12 @@ class Discord(Storage, metaclass=ConfigMeta):
             *,
             on_request_started: Callable[[], None] | None = None,
             on_bytes_received: Callable[[int, int], None] | None = None,
+            require_partial: bool = False,
     ) -> AsyncGenerator[bytes]:
         """Yield a requested attachment range as response bytes arrive.
 
-        A 206 response is validated against Content-Range. If the attachment endpoint ignores
-        Range and sends 200, only requested bytes are yielded but all network
-        bytes actually received are counted for diagnostics.
+        When require_partial is True, a server that ignores Range and returns
+        HTTP 200 is rejected before any response body is consumed.
         """
 
         if expected_size <= 0:
@@ -530,6 +530,8 @@ class Discord(Storage, metaclass=ConfigMeta):
                     if response.status not in {200, 206}:
                         raise OSError(f"Discord attachment delivery returned HTTP {response.status}")
                     response_is_partial = response.status == 206
+                    if partial and require_partial and not response_is_partial:
+                        raise OSError("Discord attachment delivery ignored Range; strict partial response required")
                     if response_is_partial:
                         match = re.fullmatch(
                             r"bytes (\d+)-(\d+)/(\d+|\*)",
