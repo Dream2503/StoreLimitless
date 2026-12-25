@@ -469,7 +469,7 @@ def read_archive_asset(path: str | Path, relative: str) -> tuple[bytes, str]:
     from pathlib import PurePosixPath
 
     candidate = PurePosixPath(str(relative))
-    if candidate.is_absolute() or not candidate.parts or any(
+    if "\\" in str(relative) or candidate.is_absolute() or not candidate.parts or any(
         part in {"", ".", ".."} for part in candidate.parts
     ):
         raise ValueError("Invalid directory preview asset path")
@@ -487,6 +487,8 @@ def cache_archive_assets(
     """Extract only manifest-declared preview assets into a generation-scoped cache."""
     root = Path(cache_root) / str(int(directory_id)) / str(int(generation))
     manifest = read_archive_manifest(archive_path)
+    if int(manifest.get("directory_id", -1)) != int(directory_id):
+        raise ValueError("Directory preview archive belongs to a different directory")
     manifest_cache = root / f"{Path(archive_path).stem}.manifest.json"
     manifest_cache.parent.mkdir(parents=True, exist_ok=True)
     temporary_manifest = manifest_cache.with_name(manifest_cache.name + ".tmp")
