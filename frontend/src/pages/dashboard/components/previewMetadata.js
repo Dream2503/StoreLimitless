@@ -73,15 +73,13 @@ function withArchiveVideoMetadata(entry) {
     if (!videoMetadata || typeof videoMetadata !== "object") return entry;
     const video = Array.isArray(videoMetadata.video) ? videoMetadata.video[0] || {} : {};
     const duration = Number(videoMetadata.duration_seconds);
-    const description = {
-        metadata: {
-            duration_seconds: Number.isFinite(duration) && duration > 0 ? duration : 0,
-            video,
-            width: Number(video.width) || 0,
-            height: Number(video.height) || 0,
+    return {
+        ...entry,
+        preview: {
+            ...(entry.preview && typeof entry.preview === "object" ? entry.preview : {}),
+            video_metadata: videoMetadata,
         },
     };
-    return {...entry, description};
 }
 
 export function previewMetadataHint({fileId, publicToken, privateFile, publicFile, navigationEntry, routeHint}) {

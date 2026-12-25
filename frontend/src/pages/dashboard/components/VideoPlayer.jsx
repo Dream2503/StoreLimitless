@@ -96,7 +96,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const stageRef = useRef(null);
     const pictureRef = useRef(null);
     const controlsRef = useRef(null);
-    const aspectRef = useRef(getVideoAspectRatio(file?.description) || DEFAULT_VIDEO_ASPECT);
+    const aspectRef = useRef(getVideoAspectRatio(file?.preview?.video_metadata) || DEFAULT_VIDEO_ASPECT);
     const motionRef = useRef({frame: 0, rect: null, busy: false, inline: null, sequence: 0});
     const videoRef = useRef(null);
     const moviCanvasRef = useRef(null);
@@ -147,10 +147,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
 
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
-    const startupMetadata = file?.description?.metadata && typeof file.description.metadata === "object"
-        ? file.description.metadata : {};
+    const startupMetadata = file?.preview?.video_metadata && typeof file.preview.video_metadata === "object"
+        ? file.preview.video_metadata : {};
     const [duration, setDuration] = useState(() => Number(startupMetadata.duration_seconds) > 0 ? Number(startupMetadata.duration_seconds) : 0);
-    const durationHint = storedDuration(file?.description);
+    const durationHint = storedDuration(file?.preview?.video_metadata);
     const displayedDuration = duration > 0 ? duration : durationHint?.seconds || 0;
     const estimatedDuration = duration <= 0 && durationHint?.estimated;
     const storedVideo = startupMetadata.video && typeof startupMetadata.video === "object"
@@ -165,7 +165,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
             aspectRef.current = validVideoAspect(storedAspect);
             syncVideoLayout();
         }
-    }, [duration, file?.description, storedAspect, startupMetadata.duration_seconds, syncVideoLayout]);
+    }, [duration, file?.preview?.video_metadata, storedAspect, startupMetadata.duration_seconds, syncVideoLayout]);
     const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 10));
     const volumeRef = useRef(volume);
     const volumeWheelAccumulatorRef = useRef(0);
@@ -2516,7 +2516,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         <div
             ref={wrapRef}
             className={["ytp-player", isNativeMedia3 ? "ytp-native-media3" : "", isNativeMedia3 && fullscreen ? "ytp-native-fullscreen" : "", playing ? "ytp-playing" : "", controlsVisible && !pausedCleanView ? "" : "ytp-controls-hidden", pausedCleanView ? "ytp-paused-clean" : "", volumeExpanded ? "ytp-volume-expanded" : ""].join(" ")}
-            style={{"--ytp-aspect-ratio": String(getVideoAspectRatio(file?.description) || 16 / 9)}}
+            style={{"--ytp-aspect-ratio": String(getVideoAspectRatio(file?.preview?.video_metadata) || 16 / 9)}}
             tabIndex={0}
             role="region"
             aria-label="Video player"
