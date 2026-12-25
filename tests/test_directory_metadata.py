@@ -1,0 +1,67 @@
+import json
+import zipfile
+
+import pytest
+
+from core.directory_metadata import (
+    build_directory_archives,
+    cache_archive_assets,
+    cached_asset_path,
+    read_archive_asset,
+    read_archive_manifest,
+)
+
+
+def test_directory_archive_contains_only_supplied_direct_file_records(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_text("first line\nsecond line\nthird line\n", encoding="utf-8")
+
+    archives, manifest = build_directory_archives(
+        42,
+        "/home/notes",
+        [({"id": 123, "name": "notes.txt", "type": "text/plain", "size": source.stat().st_size}, source)],
+        tmp_path / "package",
+    )
+
+    assert len(archives) == 1
+    assert manifest["statistics"]["total_files"] == 1
+    archive_manifest = read_archive_manifest(archives[0])
+    assert archive_manifest["directory_id"] == 42
+    assert [item["file_id"] for item in archive_manifest["files"]] == [123]
+    assert archive_manifest["files"][0]["kind"] == "text"
+
+    preview_path = archive_manifest["files"][0]["text_preview"]
+    preview, content_type = read_archive_asset(archives[0], preview_path)
+    assert preview.decode("utf-8").startswith("first line")
+    assert content_type == "text/plain"
+
+
+def test_directory_archive_asset_reader_rejects_path_traversal(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_text("safe text", encoding="utf-8")
+    archives, _ = build_directory_archives(
+        7,
+        "/home",
+        [({"id": 1, "name": "notes.txt", "type": "text/plain", "size": 9}, source)],
+        tmp_path / "package",
+    )
+
+    with pytest.raises(ValueError):
+        read_archive_asset(archives[0], "../manifest.json")
+
+
+def test_directory_archive_assets_are_cached_by_generation(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_text("cached preview", encoding="utf-8")
+    archives, _ = build_directory_archives(
+        9,
+        "/home",
+        [({"id": 77, "name": "notes.txt", "type": "text/plain", "size": 14}, source)],
+        tmp_path / "package",
+    )
+
+    manifest = cache_archive_assets(archives[0], tmp_path / "cache", 9, 3)
+    assert manifest["files"][0]["file_id"] == 77
+    cached = cached_asset_path(tmp_path / "cache", 9, 3, 77, "text_preview")
+    assert cached is not None
+    assert cached.read_text(encoding="utf-8").startswith("cached preview")
