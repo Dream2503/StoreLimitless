@@ -383,7 +383,7 @@ class Directory(StoreLimitlessModel):
                     raise ValueError("Directory no longer exists for this user")
                 previous = dict(row.get("metadata") or {})
                 metadata = {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "status": "ready",
                     "generation": int(previous.get("generation") or 0) + 1,
                     "generated_at": now.isoformat(),
