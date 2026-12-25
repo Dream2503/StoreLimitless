@@ -312,66 +312,84 @@ export default function DashboardWorkspace(props) {
                                     <span className="material-symbols-outlined text-[18px] text-[#898989]" aria-hidden="true">description</span>
                                     Files
                                 </h3>
-                                <div className="relative flex min-w-0 max-w-full sm:hidden">
-                                    <div className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-[#343434] bg-[#202020] px-3 text-xs font-medium text-[#c9d5cd]">
-                                        <span className="material-symbols-outlined text-[17px] text-[#3ecf8e]" aria-hidden="true">sort</span>
-                                        Sort
-                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">expand_more</span>
+                                <div className="flex items-center gap-2" data-selection-ignore>
+                                    <div className="inline-flex items-center rounded-lg border border-[#343434] bg-[#202020] p-1">
+                                        <button type="button" onClick={() => setFileViewMode("list")}
+                                            aria-label="List view" aria-pressed={fileViewMode === "list"} title="List view"
+                                            className={fileViewMode === "list" ? "flex h-8 w-8 items-center justify-center rounded-md bg-[#303a33] text-[#78e0ae]" : "flex h-8 w-8 items-center justify-center rounded-md text-[#8c9990] hover:text-white"}>
+                                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_list</span>
+                                        </button>
+                                        <button type="button" onClick={() => setFileViewMode("grid")}
+                                            aria-label="Grid view" aria-pressed={fileViewMode === "grid"} title="Grid view"
+                                            className={fileViewMode === "grid" ? "flex h-8 w-8 items-center justify-center rounded-md bg-[#303a33] text-[#78e0ae]" : "flex h-8 w-8 items-center justify-center rounded-md text-[#8c9990] hover:text-white"}>
+                                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">grid_view</span>
+                                        </button>
+                                    </div>
+                                    <div className="relative flex min-w-0 max-w-full sm:hidden" data-selection-ignore>
+                                        <div className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-[#343434] bg-[#202020] px-3 text-xs font-medium text-[#c9d5cd]">
+                                            <span className="material-symbols-outlined text-[17px] text-[#3ecf8e]" aria-hidden="true">sort</span>
+                                            Sort
+                                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">expand_more</span>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
-                            <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
-                                <div className="min-w-0 sm:min-w-[1100px]">
-                                    <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                        {[
-                                            ["ID", "unfold_more"],
-                                            ["Name", "arrow_upward"],
-                                            ["", ""],
-                                            ["Description", "unfold_more"],
-                                            ["Size", "unfold_more"],
-                                            ["Date Modified", "unfold_more"],
-                                            ["Total Parts", "unfold_more"],
-                                            ["", ""],
-                                        ].map(([label, sortIcon], index) => (
-                                            <div key={`file-skeleton-heading-${index}`} aria-hidden="true">
-                                                {label ? (
-                                                    <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
-                                                        {label}
-                                                        <span className={`material-symbols-outlined text-[14px] ${sortIcon === "arrow_upward" ? "opacity-100 text-[#3ecf8e]" : "opacity-0"}`}>
-                                                            {sortIcon}
-                                                        </span>
-                                                    </span>
-                                                ) : null}
+                            {fileViewMode === "grid" ? (
+                                <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" aria-hidden="true">
+                                    {fileSkeletons.map(index => <div key={`file-grid-skeleton-${index}`}
+                                        className="relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c]">
+                                        <div className="sl-skeleton-shimmer relative aspect-[4/3] w-full overflow-hidden bg-[#111511]"/>
+                                        <div className="flex min-w-0 items-center gap-2 p-3">
+                                            <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="h-3 w-4/5 rounded sl-skeleton-block"/>
+                                                <div className="mt-2 h-2 w-12 rounded sl-skeleton-block"/>
                                             </div>
-                                        ))}
-                                    </div>
-                                    <div className="divide-y divide-[#2e2e2e]">
-                                        {fileSkeletons.map(index => <div
-                                            key={`file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
-                                        >
-                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
-                                            <div className="flex min-w-0 items-center gap-3">
-                                                <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
-                                                    <div className="mt-2 flex gap-2 sm:hidden">
-                                                        <div className="h-2 w-10 rounded sl-skeleton-block"/>
-                                                        <div className="h-2 w-12 rounded sl-skeleton-block"/>
-                                                        <div className="h-2 w-16 rounded sl-skeleton-block"/>
+                                            <div className="h-7 w-7 shrink-0 rounded-md sl-skeleton-block"/>
+                                            <div className="h-7 w-7 shrink-0 rounded-md sl-skeleton-block"/>
+                                        </div>
+                                    </div>)}
+                                </div>
+                            ) : (
+                                <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
+                                    <div className="min-w-0 sm:min-w-[1100px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                                <div key={`file-skeleton-heading-${index}`} aria-hidden="true">
+                                                    {label ? <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a8b5ad]">
+                                                        {label}
+                                                        <span className={`material-symbols-outlined text-[14px] ${index === 1 ? "text-[#3ecf8e]" : "opacity-0"}`}>
+                                                            {index === 1 ? "arrow_upward" : "unfold_more"}
+                                                        </span>
+                                                    </span> : null}
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <div className="divide-y divide-[#2e2e2e]">
+                                            {fileSkeletons.map(index => <div key={`file-list-skeleton-${index}`}
+                                                className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                                <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                                <div className="flex min-w-0 items-center gap-3">
+                                                    <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="h-3 w-2/5 max-w-64 rounded sl-skeleton-block"/>
+                                                        <div className="mt-2 flex gap-2 sm:hidden">
+                                                            <div className="h-2 w-10 rounded sl-skeleton-block"/>
+                                                            <div className="h-2 w-12 rounded sl-skeleton-block"/>
+                                                            <div className="h-2 w-16 rounded sl-skeleton-block"/>
+                                                        </div>
                                                     </div>
                                                 </div>
-                                            </div>
-                                            <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-4/5 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-8 w-8 rounded-md sl-skeleton-block sm:block"/>
-                                        </div>)}
+                                                <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-8 w-8 rounded-md sl-skeleton-block sm:block"/>
+                                            </div>)}
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
+                            )}
                         </section>}
                         {isHomeFolder && !isTrash && !isSearching && hasFavoriteSkeletonItems && <section className="mt-10 border-t border-[#343434] pt-6">
                             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#d2ded6]">
