@@ -517,14 +517,21 @@ async def generate_range_video_preview(
                             failed_samples=[item[0] for item in failed_samples],
                         )
                     report("assembling_preview", completed_samples=len(clips))
-                    concat = clips_dir / "concat.txt"
-                    concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
                     preview = root / "preview.mp4"
-                    await asyncio.to_thread(_run, [
-                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                        "-f", "concat", "-safe", "0", "-i", str(concat),
-                        "-c", "copy", "-movflags", "+faststart", str(preview),
-                    ], timeout=120)
+                    if preview_mode == "full_video" and len(clips) == 1:
+                        # A short video is already encoded as one complete clip.
+                        # Do not pass it through the concat demuxer: with a
+                        # single input, timestamp/duration probing can collapse
+                        # the resulting MP4 timeline on some source containers.
+                        await asyncio.to_thread(shutil.copy2, clips[0], preview)
+                    else:
+                        concat = clips_dir / "concat.txt"
+                        concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
+                        await asyncio.to_thread(_run, [
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                            "-f", "concat", "-safe", "0", "-i", str(concat),
+                            "-c", "copy", "-movflags", "+faststart", str(preview),
+                        ], timeout=120)
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
                     # The preview samples are already local. Extracting embedded
