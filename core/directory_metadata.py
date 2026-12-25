@@ -879,12 +879,25 @@ async def upload_directory_archives(
 
 _DIRECTORY_PREVIEW_REFRESH_TASKS: dict[tuple[str, int], asyncio.Task] = {}
 _DIRECTORY_PREVIEW_REFRESH_PENDING: dict[tuple[str, int], list[Any]] = {}
+_DIRECTORY_PREVIEW_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+async def shutdown_directory_preview_workers() -> None:
+    """Cancel and drain preview workers during a graceful application shutdown."""
+    tasks = list(_DIRECTORY_PREVIEW_BACKGROUND_TASKS)
+    for task in tasks:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 async def schedule_directory_archive_refresh(file_record) -> None:
     """Mark preview work pending and enqueue a coalesced per-directory background refresh."""
     from backend.database.models import Directory
-    from backend.server.services.upload_state import track_upload_task
     from core.storage import Database
     from core.utils import write_log
 
@@ -937,7 +950,8 @@ async def schedule_directory_archive_refresh(file_record) -> None:
 
     task = asyncio.create_task(run_refreshes(), name=f"directory-preview-{directory_id}")
     _DIRECTORY_PREVIEW_REFRESH_TASKS[key] = task
-    track_upload_task(task)
+    _DIRECTORY_PREVIEW_BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
 
 
 async def refresh_directory_archive(file_record, source_path: str | Path | None = None) -> None:
