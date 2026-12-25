@@ -250,6 +250,8 @@ def build_directory_archives(
     directory_path: str,
     file_sources: list[tuple[dict[str, Any], str | Path]],
     workspace: str | Path,
+    *,
+    total_directories: int = 0,
 ) -> tuple[list[Path], dict[str, Any]]:
     """Build deterministic-size ZIP shards for the immediate file records only.
 
@@ -291,7 +293,7 @@ def build_directory_archives(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "statistics": {
             "total_files": len(files),
-            "total_directories": None,
+            "total_directories": max(0, int(total_directories)),
         },
         "files": files,
     }
@@ -414,11 +416,16 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                 await MemoryManager.delete_key(MemoryManager._file_links_key(item))
             sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
         try:
-            archives, manifest = await asyncio.to_thread(
-                build_directory_archives, directory.id, str(directory.path), sources, root / "package"
-            )
-            manifest["statistics"]["total_directories"] = len(
+            total_directories = len(
                 await Directory.get_all(file_record.username, directory=directory.path)
+            )
+            archives, manifest = await asyncio.to_thread(
+                build_directory_archives,
+                directory.id,
+                str(directory.path),
+                sources,
+                root / "package",
+                total_directories=total_directories,
             )
             await upload_directory_archives(directory.id, file_record.username, archives, manifest)
         except Exception:

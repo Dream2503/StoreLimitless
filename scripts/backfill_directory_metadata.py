@@ -156,8 +156,8 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             str(directory.path),
             sources,
             root / "package",
+            total_directories=len(direct_folders),
         )
-        manifest["statistics"]["total_directories"] = len(direct_folders)
         summary = {
             "directory_id": directory_id,
             "username": username,
