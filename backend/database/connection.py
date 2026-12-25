@@ -220,6 +220,16 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 SELECT 1 FROM pg_catalog.pg_trigger
                 WHERE tgname = 'trg_storelimitless_user_stats_directories'
                   AND NOT tgisinternal
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'trg_storelimitless_invalidate_file_preview_metadata'
+                  AND NOT tgisinternal
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'trg_storelimitless_invalidate_directory_preview_metadata'
+                  AND NOT tgisinternal
             ) AS ready;
         """
     ).fetchone()
