@@ -589,6 +589,15 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
     assert "-r" not in video_commands[0]
     assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
     assert record["video_metadata"]["preview_mode"] == "sampled_montage"
+    montage_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and "-f" in command
+        and command[command.index("-f") + 1] == "concat"
+    ]
+    assert len(montage_commands) == 1
+    assert "-c:v" in montage_commands[0]
+    assert montage_commands[0][montage_commands[0].index("-c:v") + 1] == "libx264"
+    assert "setpts=N/(24*TB)" in montage_commands[0][montage_commands[0].index("-vf") + 1]
 
 
 def test_backfill_backend_selection_prefers_reachable_local_api(monkeypatch):
