@@ -266,7 +266,8 @@ def build_video_metadata(data):
     return {key: value for key, value in metadata.items() if value is not None}
 
 
-async def _probe_remote_video_inventory(reader, name, mime, timeout=90):    """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
+async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
+    """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
 
     Only a random loopback URL is exposed. A forced demuxer and restricted
     protocol list prevent interpreting arbitrary files as external playlists.
