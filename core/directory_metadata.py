@@ -374,6 +374,7 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
     import tempfile
     from core.discord_storage import Discord
     from backend.database.models import Directory, File
+    from backend.database.state_store import MemoryManager
     directory = await Directory.get(file_record.username, did=file_record.directory_id)
     if directory is None or directory.id is None:
         return
