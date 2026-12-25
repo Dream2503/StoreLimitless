@@ -425,3 +425,55 @@ def test_video_thumbnail_falls_back_to_generated_frame_when_no_embedded_artwork(
     thumbnail_command = next(command for command in commands if command[-1].endswith("thumbnail.webp"))
     assert "-map" not in thumbnail_command
     assert str(tmp_path / "files" / "1000" / "00.mp4") in thumbnail_command
+
+def test_video_thumbnail_extracts_matroska_image_attachment(monkeypatch, tmp_path):
+    import asyncio
+    from pathlib import Path
+    import core.directory_metadata as metadata
+
+    commands = []
+
+    class FakeFile:
+        size = 1000
+
+    def fake_run(command, *, timeout=180):
+        commands.append(command)
+        if command[0] == "ffprobe":
+            return type("Result", (), {"stdout": json.dumps({
+                "format": {"duration": "20"},
+                "streams": [
+                    {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+                     "disposition": {"attached_pic": 0}},
+                    {"index": 1, "codec_type": "attachment",
+                     "tags": {"filename": "cover.jpg"}},
+                ],
+            }).encode()})()
+        if "-dump_attachment:t" in command:
+            output = Path(command[command.index("-dump_attachment:t") + 1])
+        else:
+            output = Path(command[-1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"asset")
+        return type("Result", (), {"stdout": b""})()
+
+    monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0])
+    monkeypatch.setattr(
+        metadata.asyncio, "to_thread",
+        lambda function, *args, **kwargs: function(*args, **kwargs),
+    )
+    monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
+
+    async def run():
+        return await metadata.generate_range_video_preview(
+            FakeFile(),
+            {"id": 1001, "name": "test.mkv", "type": "video/x-matroska", "size": 1000},
+            tmp_path,
+            source_url="https://unit-test.trycloudflare.com/public/stream/" + "c" * 32 + "?external=1",
+        )
+
+    record = asyncio.run(run())
+    assert record["thumbnail"] == "files/1001/thumbnail.webp"
+    assert any("-dump_attachment:t" in command for command in commands)
+    assert not list((tmp_path / "files" / "1001").glob("thumbnail.jpg"))
