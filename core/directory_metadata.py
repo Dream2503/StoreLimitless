@@ -353,7 +353,7 @@ async def _validate_preview_stream_url(source_url: str) -> None:
         ) from None
 
 
-def generate_range_video_preview(
+async def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
     *, source_url: str | None = None,
     max_bytes: int = 256 * 1024 * 1024,
