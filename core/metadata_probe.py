@@ -386,6 +386,11 @@ async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
 
 async def probe_remote_duration
 
+async def probe_remote_video_inventory(reader, name, mime, timeout=90):
+    """Return the full versioned startup inventory for a video."""
+    return await _probe_remote_video_inventory(reader, name, mime, timeout)
+
+
 async def probe_remote_metadata(reader, name, mime, timeout=90):
     """Backward-compatible dimensions/duration probe."""
     metadata, reason = await _probe_remote_video_inventory(reader, name, mime, timeout)
