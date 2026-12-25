@@ -15,11 +15,10 @@ from core.directory_metadata import (
 def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
     import asyncio
     async def scenario():
-        from types import SimpleNamespace
+        import sys
+        from types import ModuleType, SimpleNamespace
 
         import core.directory_metadata as directory_metadata
-        import sys
-        from types import SimpleNamespace
 
         states = []
         refreshed = []
@@ -31,7 +30,9 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
             refreshed.append(file_record.id)
 
         fake_directory = type("FakeDirectory", (), {"set_preview_job": classmethod(set_preview_job)})
-        monkeypatch.setitem(sys.modules, "backend.database.models", SimpleNamespace(Directory=fake_directory))
+        fake_models = ModuleType("backend.database.models")
+        fake_models.Directory = fake_directory
+        monkeypatch.setitem(sys.modules, "backend.database.models", fake_models)
         monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
 
         key = ("preview-test-user", 987654)
