@@ -366,6 +366,7 @@ async def generate_range_video_preview(
                     attached_files = [
                         stream for stream in streams
                         if stream.get("codec_type") == "attachment"
+                        and stream.get("index") is not None
                         and Path(str(stream.get("tags", {}).get("filename") or "")).suffix.lower()
                         in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
                     ]
