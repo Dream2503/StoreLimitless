@@ -182,6 +182,8 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
         raise HTTPException(status_code=409, detail="Directory preview metadata is stale")
     archives = metadata.get("archives") or []
     generation = max(0, int(metadata.get("generation") or 0))
+    if requested_generation is not None and requested_generation != generation:
+        raise HTTPException(status_code=404, detail="Preview asset generation is no longer current")
     cache_root = TRANSFER_PATH / "directory-metadata"
     current_files = await File.get_all(user.username, directory_id=did)
     current_file_ids = {str(item.id) for item in current_files if item.id is not None}
@@ -228,8 +230,8 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
                             "metadata": record,
                             "text_preview_content": text_preview,
                             "assets": {
-                                "thumbnail": f"/auth/directory/{did}/metadata/assets/{file_id}/thumbnail" if record.get("thumbnail") else None,
-                                "video_preview": f"/auth/directory/{did}/metadata/assets/{file_id}/video_preview" if record.get("video_preview") else None,
+                                "thumbnail": f"/auth/directory/{did}/metadata/assets/{file_id}/thumbnail?generation={generation}" if record.get("thumbnail") else None,
+                                "video_preview": f"/auth/directory/{did}/metadata/assets/{file_id}/video_preview?generation={generation}" if record.get("video_preview") else None,
                             },
                         }, separators=(",", ":")) + "\n"
             if not stats_sent:
@@ -259,7 +261,9 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
 
 @router.get("/directory/{did}/metadata/assets/{fid}/{asset_name}")
 async def get_directory_metadata_asset(
-    did: int, fid: int, asset_name: str, user: User = Depends(get_current_user),
+    did: int, fid: int, asset_name: str,
+    requested_generation: int | None = Query(default=None, ge=0),
+    user: User = Depends(get_current_user),
 ):
     """Serve a preview asset only for a direct file in the authenticated directory."""
     import tempfile
