@@ -35,9 +35,25 @@ BEGIN
 END;
 $drop_legacy_count_triggers$;
 
-DROP FUNCTION IF EXISTS public.storelimitless_reconcile_directory_counts();
-DROP FUNCTION IF EXISTS public.storelimitless_move_directory_tree(TEXT, BIGINT, TEXT);
-DROP FUNCTION IF EXISTS public.storelimitless_delete_directory_tree(TEXT, BIGINT);
+DO $drop_legacy_tree_functions$
+DECLARE
+    item RECORD;
+BEGIN
+    FOR item IN
+        SELECT proc.oid::regprocedure AS signature
+        FROM pg_catalog.pg_proc AS proc
+        JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+        WHERE ns.nspname = 'public'
+          AND proc.proname IN (
+              'storelimitless_reconcile_directory_counts',
+              'storelimitless_move_directory_tree',
+              'storelimitless_delete_directory_tree'
+          )
+    LOOP
+        EXECUTE format('DROP FUNCTION %s', item.signature);
+    END LOOP;
+END;
+$drop_legacy_tree_functions$;
 
 -- Preserve existing counters in JSONB before removing their physical columns.
 ALTER TABLE public.users
