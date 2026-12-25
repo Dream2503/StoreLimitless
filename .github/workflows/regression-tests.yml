@@ -21,12 +21,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install minimal upload-manager and ingestion-import test dependencies
-        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py
+        run: python -m pip install filelock pydantic fastapi requests yt-dlp gdown discord.py Pillow PyMuPDF pytest
       - name: Compile backend, core, and tests
         run: python -m compileall -q backend core tests
       # Includes byte-accurate torrent progress regression coverage.
       - name: Run upload manager tests
         run: python -m unittest -v tests.test_global_transfer_scheduler tests.test_upload_manager tests.test_upload_concurrency tests.test_upload_progress tests.test_ordinary_upload_scheduler tests.test_ingestion_imports tests.test_public_http tests.test_http_stream tests.test_initial_http_retry tests.test_torrent_metadata tests.test_torrent_recovery tests.test_torrent_progress tests.test_torrent_progressive tests.test_torrent_parallel_admission tests.test_torrent_pipeline tests.test_file_metadata
+      - name: Test directory preview archive generation and safe asset caching
+        run: python -m pytest -q tests/test_directory_metadata.py
 
   torrent-storage-safety:
     name: Native libtorrent storage safety tests
