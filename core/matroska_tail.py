@@ -10,8 +10,28 @@ TRAILING = {0x1c53bb6b, 0x1254c367, 0x114d9b74, 0x1941a469, 0x1043a770, 0xec, 0x
 CLUSTER_CHILDREN = {0xe7, 0xa3, 0xa0, 0xa7, 0xab, 0x5854, 0x9f, 0xec, 0xbf}
 
 
+def vint(stream, keep_marker=False):
+    """Read an EBML variable-length integer without depending on file metadata code."""
+    first = stream.read(1)
+    if not first or not first[0]:
+        raise ValueError("Invalid EBML integer")
+    mask = 128
+    width = 1
+    while not first[0] & mask:
+        mask >>= 1
+        width += 1
+    rest = stream.read(width - 1)
+    if len(rest) != width - 1:
+        raise EOFError()
+    value = int.from_bytes(first + rest, "big")
+    if not keep_marker:
+        value ^= 1 << (7 * width)
+        if value == (1 << (7 * width)) - 1:
+            return None
+    return value
+
+
 def element(stream, limit):
-    from core.file_metadata import vint
     tag, length = vint(stream, True), vint(stream)
     start = stream.tell()
     end = limit if length is None else start + length
