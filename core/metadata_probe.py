@@ -266,7 +266,7 @@ def build_video_metadata(data):
     return {key: value for key, value in metadata.items() if value is not None}
 
 
-async def probe_remote_metadata(reader, name, mime, timeout=90):
+async def _probe_remote_video_inventory(reader, name, mime, timeout=90):
     """FFprobe sees a normal seekable HTTP file backed by the SAME byte budget.
 
     Only a random loopback URL is exposed. A forced demuxer and restricted
@@ -284,10 +284,10 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
     detected = container_format(header)
     demuxer = detected or media_format(name, mime)
     if demuxer is None:
-        return None, None, None, "no safe FFprobe demuxer for format"
+        return None, "no safe FFprobe demuxer for format"
     length = reader.file.size
     if length <= 0:
-        return None, None, None, "empty media file"
+        return None, "empty media file"
     token = uuid.uuid4().hex
     lock = asyncio.Lock()
     failed = None
@@ -364,16 +364,16 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         )
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
         if process.returncode != 0:
-            return None, None, None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
+            return None, "FFprobe: " + safe_probe_error(stderr) + (f" ({failed})" if failed else "")
         data = json.loads(stdout)
         metadata = build_video_metadata(data)
         if not metadata.get("video"):
             metadata["metadata_status"] = "partial"
-        return metadata, "FFprobe complete stream inventory"
+        return metadata, reason
     except asyncio.TimeoutError:
-        return None, None, None, "FFprobe timed out"
+        return None, "FFprobe timed out"
     except Exception as exc:
-        return None, None, None, "FFprobe: " + type(exc).__name__
+        return None, "FFprobe: " + type(exc).__name__
     finally:
         if process is not None and process.returncode is None:
             try:
@@ -384,7 +384,19 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
         await runner.cleanup()
 
 
-async def probe_remote_duration(reader, name, mime, timeout=90):
+async def probe_remote_duration
+
+async def probe_remote_metadata(reader, name, mime, timeout=90):
+    """Backward-compatible dimensions/duration probe."""
+    metadata, reason = await _probe_remote_video_inventory(reader, name, mime, timeout)
+    video = metadata.get("video") if isinstance(metadata, dict) else None
+    return (
+        (metadata or {}).get("duration_seconds"),
+        (video or {}).get("width") or (metadata or {}).get("width"),
+        (video or {}).get("height") or (metadata or {}).get("height"),
+        reason,
+    )
+(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""
     duration, _width, _height, reason = await probe_remote_metadata(reader, name, mime, timeout)
     return duration, reason
