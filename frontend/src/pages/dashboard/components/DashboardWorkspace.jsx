@@ -134,18 +134,18 @@ export default function DashboardWorkspace(props) {
         }, {threshold: [0, 0.15, 0.5]});
         cards.forEach(card => observer.observe(card));
         return () => observer.disconnect();
-    }, [isMobileViewport, fileViewMode, props.filteredFiles]);
+    }, [isMobileViewport, fileViewMode, filteredFiles]);
 
     useEffect(() => {
         if (!isMobileViewport || fileViewMode !== "grid" || mobileVisiblePreviewIds.size === 0) return;
-        const files = Array.isArray(props.filteredFiles) ? props.filteredFiles : [];
+        const files = Array.isArray(filteredFiles) ? filteredFiles : [];
         for (const file of files) {
             if (mobileVisiblePreviewIds.has(String(file.id)) &&
                 file.preview_assets?.video_preview_url && !file.preview_assets?.video_preview) {
-                void props.onLoadVideoPreview?.(file);
+                void onLoadVideoPreview?.(file);
             }
         }
-    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, props.filteredFiles, props.onLoadVideoPreview]);
+    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, filteredFiles, onLoadVideoPreview]);
 
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
@@ -728,13 +728,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
                                         {isPreviewActive && videoPreview ? <video key={videoPreview} src={videoPreview}
                                             ref={(node) => {
-                                                if (!node) {
-                                                    if (hoveredVideoRef.current && !hoveredVideoRef.current.isConnected) {
-                                                        hoveredVideoRef.current.pause();
-                                                        hoveredVideoRef.current = null;
-                                                    }
-                                                    return;
-                                                }
+                                                if (!node) return;
                                                 // Each visible card owns an independent looping preview.
                                                 // The element is mounted only while its card is active.
                                                 node.loop = true;
