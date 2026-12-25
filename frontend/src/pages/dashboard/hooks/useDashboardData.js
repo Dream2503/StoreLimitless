@@ -132,7 +132,7 @@ export default function useDashboardData(currentFolder, navigate) {
     /** Load exactly one directory's direct children for lazy navigation. */
     const fetchDirectory = useCallback(async (directoryPath, token) => {
         const path = normalizeDirectoryPath(directoryPath);
-        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}&refresh=true`, token);
+        const data = await getJSON(`${API_URL}/auth/directory?directory=${encodeURIComponent(path)}`, token);
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
         return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
@@ -141,7 +141,10 @@ export default function useDashboardData(currentFolder, navigate) {
     const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
         // Show the previous persistent-count skeleton immediately, even when
         // an initial cache hydration/tree request is already in flight.
-        if (refreshFromPostgres) setLoadingFiles(true);
+        if (refreshFromPostgres) {
+            setLoadingFiles(true);
+            setTreeLoaded(false);
+        }
 
         // Share an in-flight request when React StrictMode re-runs the mount effect.
         // An explicit database refresh must run after an already-started cache read.
@@ -496,9 +499,24 @@ export default function useDashboardData(currentFolder, navigate) {
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
 
-    // The complete tree is loaded once at login (and again on an explicit
-    // browser refresh). Navigation only changes which already-loaded records
-    // are visible; opening a folder or returning to its parent never calls SQL.
+    // The complete metadata tree is already warm after login. On navigation,
+    // fetch only the active directory from the process cache and stream its
+    // directory-scoped preview archive; this does not rebuild the account cache.
+    useEffect(() => {
+        if (!treeLoaded) return;
+        const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
+        if (!loadedDirectoryPathsRef.current.has(path)) return;
+        void refreshDirectory(path).catch((error) => {
+            if (error.status === 401) {
+                const token = getToken();
+                clearDashboardTreeCache(token);
+                if (getToken() === token && endAuthSession(token)) navigateRef.current("/");
+                return;
+            }
+            console.warn("Could not load the active directory preview metadata:", error);
+        });
+    }, [currentFolder, treeLoaded, refreshDirectory]);
+
     useEffect(() => {
         if (!treeLoaded) return;
         setLoadedFolder(currentFolder || "");
