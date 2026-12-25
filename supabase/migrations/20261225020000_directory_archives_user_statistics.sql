@@ -12,13 +12,13 @@ SET statistics =
     jsonb_build_object(
         'home',
         jsonb_build_object(
-            'directory_count', COALESCE(u.home_directory_count, 0),
-            'file_count', COALESCE(u.home_file_count, 0)
+            'directory_count', COALESCE((to_jsonb(u)->>'home_directory_count')::bigint, 0),
+            'file_count', COALESCE((to_jsonb(u)->>'home_file_count')::bigint, 0)
         ),
         'favorites',
         jsonb_build_object(
-            'file_count', COALESCE(u.favorite_file_count, 0),
-            'directory_count', COALESCE(u.favorite_folder_count, 0)
+            'file_count', COALESCE((to_jsonb(u)->>'favorite_file_count')::bigint, 0),
+            'directory_count', COALESCE((to_jsonb(u)->>'favorite_folder_count')::bigint, 0)
         )
     )
 WHERE u.statistics = '{"home":{"directory_count":0,"file_count":0},"favorites":{"file_count":0,"directory_count":0}}'::jsonb
