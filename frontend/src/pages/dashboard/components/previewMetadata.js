@@ -65,19 +65,40 @@ export function previewLoadingHint(kind, description) {
     }
     return "";
 }
+function withArchiveVideoMetadata(entry) {
+    if (!entry || typeof entry !== "object") return entry;
+    const videoMetadata = entry.video_metadata
+        ?? entry.preview?.video_metadata
+        ?? entry.metadata?.video_metadata;
+    if (!videoMetadata || typeof videoMetadata !== "object") return entry;
+    const video = Array.isArray(videoMetadata.video) ? videoMetadata.video[0] || {} : {};
+    const duration = Number(videoMetadata.duration_seconds);
+    const description = {
+        metadata: {
+            duration_seconds: Number.isFinite(duration) && duration > 0 ? duration : 0,
+            video,
+            width: Number(video.width) || 0,
+            height: Number(video.height) || 0,
+        },
+    };
+    return {...entry, description};
+}
+
 export function previewMetadataHint({fileId, publicToken, privateFile, publicFile, navigationEntry, routeHint}) {
     if (publicToken) {
-        if (publicFile) return publicFile;
-        return routeHint?.shareId === publicToken ? routeHint : null;
+        if (publicFile) return withArchiveVideoMetadata(publicFile);
+        return routeHint?.shareId === publicToken ? withArchiveVideoMetadata(routeHint) : null;
     }
     const directoryEntry = navigationEntry && String(navigationEntry.id) === String(fileId)
         ? navigationEntry
         : null;
-    // The directory snapshot is the first source for description metadata.
-    // Merge it over the detail response so a video opens using the metadata
-    // already returned with the directory, without triggering another probe.
-    if (privateFile && directoryEntry) return {...privateFile, ...directoryEntry};
-    if (directoryEntry) return directoryEntry;
-    if (privateFile) return privateFile;
-    return routeHint?.id != null && String(routeHint.id) === String(fileId) ? routeHint : null;
+    // Directory archive metadata is preferred to the file detail response.
+    if (privateFile && directoryEntry) {
+        return withArchiveVideoMetadata({...privateFile, ...directoryEntry});
+    }
+    if (directoryEntry) return withArchiveVideoMetadata(directoryEntry);
+    if (privateFile) return withArchiveVideoMetadata(privateFile);
+    return routeHint?.id != null && String(routeHint.id) === String(fileId)
+        ? withArchiveVideoMetadata(routeHint)
+        : null;
 }

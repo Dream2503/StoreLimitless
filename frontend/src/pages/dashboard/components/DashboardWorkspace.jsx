@@ -17,6 +17,10 @@ const FILE_SORT_OPTIONS = [
 ];
 
 function displayFileDescription(file) {
+    const archiveVideo = file?.preview?.video_metadata;
+    if (archiveVideo && Number(archiveVideo.duration_seconds) > 0) {
+        return formatDurationLabel(Number(archiveVideo.duration_seconds), false);
+    }
     const description = file?.description;
     if (!description) return "—";
     // Keep dimensions in metadata for preview aspect-ratio layout, but show

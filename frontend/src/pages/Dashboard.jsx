@@ -551,7 +551,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             : null;
 
         navigate(`/view/${encodeURIComponent(String(file.id))}`, {
-            state: {fileNavigation, previewMetadata: {id: String(file.id), name: file.name, description: file.description ?? null}, returnTo: dashboardPath, returnIndex: window.history.state?.idx},
+            state: {fileNavigation, previewMetadata: {id: String(file.id), name: file.name, description: file.description ?? null, video_metadata: file.preview?.video_metadata ?? null}, returnTo: dashboardPath, returnIndex: window.history.state?.idx},
         });
     }, [saveCurrentSelectionSnapshot, location.pathname, dashboardPath, activeTab, searchQuery, selectedItems, currentFolder, files, navigate]);
 
