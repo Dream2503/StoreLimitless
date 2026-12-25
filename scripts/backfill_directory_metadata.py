@@ -177,6 +177,16 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     "status": "resolving_stream_url",
                 }, separators=(",", ":")), flush=True)
                 stream_url = resolve_public_stream_url(share_id)
+                if stream_url is None:
+                    print(json.dumps({
+                        "directory_id": directory_id, "file_id": int(file.id),
+                        "status": "using_local_discord_range_source",
+                    }, separators=(",", ":")), flush=True)
+                else:
+                    print(json.dumps({
+                        "directory_id": directory_id, "file_id": int(file.id),
+                        "status": "using_api_range_source", "source": stream_url.split("/public/")[0],
+                    }, separators=(",", ":")), flush=True)
 
                 def report_video_progress(stage: str, details: dict) -> None:
                     print(json.dumps({
