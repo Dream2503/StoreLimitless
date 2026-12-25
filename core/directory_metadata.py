@@ -498,15 +498,52 @@ def build_directory_archives(
     base = Path(workspace)
     base.mkdir(parents=True, exist_ok=True)
     files_dir = base / "payload"
+    staged_assets = base / "staged-video-assets"
+    staged_records: dict[str, dict[str, Any]] = {}
+    if staged_assets.exists():
+        for staged_file in staged_assets.rglob("*"):
+            if not staged_file.is_file() or staged_file.name != "metadata.json":
+                continue
+            try:
+                record = json.loads(staged_file.read_text(encoding="utf-8"))
+                staged_records[str(int(record["file_id"]))] = record
+            except Exception:
+                continue
     shutil.rmtree(files_dir, ignore_errors=True)
     files_dir.mkdir(parents=True, exist_ok=True)
+    if staged_assets.exists():
+        for staged_file in staged_assets.rglob("*"):
+            if staged_file.is_file():
+                relative = staged_file.relative_to(staged_assets)
+                target = files_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staged_file, target)
     records = []
     for file_record, source_path in file_sources:
         source = Path(source_path)
         try:
             if not source.is_file():
                 raise FileNotFoundError("The original source file is unavailable")
-            records.append(_generate_one(source, file_record, files_dir))
+            file_id = str(int(file_record["id"]))
+            staged_record = staged_records.get(file_id)
+            if staged_record is not None and _kind(
+                str(file_record.get("name") or source.name),
+                str(file_record.get("type") or ""),
+            ) == "video":
+                staged_record["name"] = str(file_record.get("name") or source.name)
+                staged_record["type"] = str(file_record.get("type") or "")
+                staged_record["size"] = max(0, int(file_record.get("size") or 0))
+                _enforce_preview_asset_size(staged_record, files_dir)
+                metadata_path = files_dir / "files" / file_id / "metadata.json"
+                metadata_path.parent.mkdir(parents=True, exist_ok=True)
+                metadata_path.write_text(
+                    json.dumps(staged_record, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                staged_record["metadata"] = metadata_path.relative_to(files_dir).as_posix()
+                records.append(staged_record)
+            else:
+                records.append(_generate_one(source, file_record, files_dir))
         except Exception as error:
             record = {
                 "file_id": int(file_record["id"]),
@@ -685,15 +722,6 @@ async def refresh_directory_archive(file_record, source_path: str | Path | None 
                         target = payload_root / relative
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(staged_file, target)
-            # Rebuild the ZIPs after restoring assets so they are included in each shard.
-            archives, manifest = await asyncio.to_thread(
-                build_directory_archives,
-                directory.id,
-                str(directory.path),
-                sources,
-                package_root,
-                total_directories=total_directories,
-            )
             await upload_directory_archives(directory.id, file_record.username, archives, manifest)
         except Exception:
             from backend.database.connection import POOL
