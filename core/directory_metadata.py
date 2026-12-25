@@ -432,6 +432,7 @@ async def generate_range_video_preview(
                     )
                     record["video_preview"] = preview.relative_to(output_dir).as_posix()
                     record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
+                    record["video_metadata"]["thumbnail_source"] = thumbnail_source
                     record["video_metadata"]["range_bytes_read"] = range_source.budget["used"] if range_source else None
                     report(
                         "preview_complete",
