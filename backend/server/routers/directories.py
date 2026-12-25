@@ -309,7 +309,7 @@ async def get_directory_metadata_asset(
         download_archive_shard, cache_archive_assets, cached_asset_path,
     )
 
-    if asset_name not in {"thumbnail", "video_preview"}:
+    if asset_name != "thumbnail" and asset_name != "video_preview":
         raise HTTPException(status_code=404, detail="Preview asset not found")
     directory = await Directory.get(user.username, did=did)
     if directory is None or directory.id is None or directory.username != user.username:
