@@ -95,11 +95,19 @@ export default function useDashboardData(currentFolder, navigate) {
     const loadedDirectoryPathsRef = useRef(new Set());
     const directoryMetadataRef = useRef(directoryMetadata);
     const folderRecordsRef = useRef(folderRecords);
+    const videoPreviewRequestsRef = useRef(new Set());
+    const previewObjectUrlsRef = useRef(new Set());
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
     directoryMetadataRef.current = directoryMetadata;
     folderRecordsRef.current = folderRecords;
+
+    useEffect(() => () => {
+        for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
+        previewObjectUrlsRef.current.clear();
+        videoPreviewRequestsRef.current.clear();
+    }, [currentFolder]);
 
     const fetchMetadata = useCallback(async () => {
         const token = getToken();
@@ -409,6 +417,8 @@ export default function useDashboardData(currentFolder, navigate) {
                                 writePersistedDirectoryCounts(token, targetDirectoryId, counts, path);
                             } else if (event.type === "file_metadata") {
                                 const assets = event.assets || {};
+                                const thumbnailUrl = assets.thumbnail ? `${API_URL}${assets.thumbnail}` : null;
+                                const videoPreviewUrl = assets.video_preview ? `${API_URL}${assets.video_preview}` : null;
                                 setFiles((current) => current.map((item) =>
                                     String(item.id) === String(event.file_id)
                                         ? {
@@ -418,12 +428,40 @@ export default function useDashboardData(currentFolder, navigate) {
                                                 text_preview_content: event.text_preview_content ?? null,
                                             },
                                             preview_assets: {
-                                                thumbnail: assets.thumbnail ? `${API_URL}${assets.thumbnail}` : null,
-                                                video_preview: assets.video_preview ? `${API_URL}${assets.video_preview}` : null,
+                                                thumbnail: null,
+                                                thumbnail_url: thumbnailUrl,
+                                                video_preview: null,
+                                                video_preview_url: videoPreviewUrl,
                                             },
                                         }
                                         : item
                                 ));
+
+                                // img/video elements cannot attach the Bearer header.
+                                // Fetch authenticated assets and hand the renderer blob URLs.
+                                if (thumbnailUrl) {
+                                    void fetch(thumbnailUrl, {
+                                        headers: {Authorization: `Bearer ${token}`},
+                                        cache: "force-cache",
+                                    }).then(async (assetResponse) => {
+                                        if (!assetResponse.ok) return null;
+                                        return URL.createObjectURL(await assetResponse.blob());
+                                    }).then((objectUrl) => {
+                                        if (!objectUrl) return;
+                                        previewObjectUrlsRef.current.add(objectUrl);
+                                        if (getToken() !== token || requestVersion !== treeVersionRef.current) {
+                                            URL.revokeObjectURL(objectUrl);
+                                            previewObjectUrlsRef.current.delete(objectUrl);
+                                            return;
+                                        }
+                                        setFiles((current) => current.map((item) =>
+                                            String(item.id) === String(event.file_id)
+                                                && item.preview_assets?.thumbnail_url === thumbnailUrl
+                                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: objectUrl}}
+                                                : item
+                                        ));
+                                    }).catch(() => {});
+                                }
                             }
                         }
                     }
@@ -527,6 +565,39 @@ export default function useDashboardData(currentFolder, navigate) {
         };
     }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
+    const loadVideoPreview = useCallback(async (file) => {
+        const fileId = String(file?.id ?? "");
+        const url = file?.preview_assets?.video_preview_url;
+        if (!fileId || !url || file?.preview_assets?.video_preview
+            || videoPreviewRequestsRef.current.has(fileId)) return;
+        const token = getToken();
+        if (!token) return;
+        videoPreviewRequestsRef.current.add(fileId);
+        try {
+            const response = await fetch(url, {
+                headers: {Authorization: `Bearer ${token}`},
+                cache: "force-cache",
+            });
+            if (!response.ok) return;
+            const objectUrl = URL.createObjectURL(await response.blob());
+            previewObjectUrlsRef.current.add(objectUrl);
+            if (getToken() !== token) {
+                URL.revokeObjectURL(objectUrl);
+                previewObjectUrlsRef.current.delete(objectUrl);
+                return;
+            }
+            setFiles((current) => current.map((item) =>
+                String(item.id) === fileId && item.preview_assets?.video_preview_url === url
+                    ? {...item, preview_assets: {...item.preview_assets, video_preview: objectUrl}}
+                    : item
+            ));
+        } catch (error) {
+            console.warn("Could not load authenticated video preview:", error);
+        } finally {
+            videoPreviewRequestsRef.current.delete(fileId);
+        }
+    }, []);
+
     return {
         files,
         setFiles,
@@ -547,5 +618,6 @@ export default function useDashboardData(currentFolder, navigate) {
         setPageError,
         fetchFiles,
         refreshDirectory,
+        loadVideoPreview,
     };
 }
