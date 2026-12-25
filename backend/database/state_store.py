@@ -398,6 +398,7 @@ class MemoryManager:
                             public_slug=str(record.get("public_slug") or ""),
                             directory_count=int(record.get("directory_count", 0) or 0),
                             file_count=int(record.get("file_count", 0) or 0),
+                            metadata=dict(record.get("metadata") or {}),
                             username=cast("str", record["username"]),
                         )
                         for record in records
@@ -478,6 +479,7 @@ class MemoryManager:
                 "public_slug": str(record.get("public_slug") or ""),
                 "directory_count": int(record.get("directory_count", 0) or 0),
                 "file_count": int(record.get("file_count", 0) or 0),
+                "metadata": dict(record.get("metadata") or {}),
                 "username": str(record.get("username") or username),
                 "is_deleted": bool(record.get("deleted_at")),
             })
@@ -769,6 +771,7 @@ class MemoryManager:
                         "public_slug": value.public_slug,
                         "directory_count": value.directory_count,
                         "file_count": value.file_count,
+                        "metadata": value.metadata,
                         "username": value.username,
                     },
                     default=str,
