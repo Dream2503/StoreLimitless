@@ -198,12 +198,22 @@ def _kind(name: str, mime: str) -> str:
     if content_type == "application/pdf" or suffix == ".pdf":
         return "pdf"
     if content_type.startswith("video/") or suffix in {
-        ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg"
+        ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg",
+        ".m2ts", ".flv", ".wmv", ".3gp", ".3g2",
     }:
         return "video"
     if content_type.startswith("text/") or suffix in {
-        ".txt", ".md", ".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".xml", ".csv", ".log",
-        ".yml", ".yaml", ".toml", ".ini", ".sql", ".html", ".css", ".sh"
+        ".txt", ".text", ".log", ".csv", ".tsv", ".json", ".jsonl", ".xml",
+        ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
+        ".html", ".htm", ".css", ".scss", ".sass", ".js", ".jsx", ".mjs", ".cjs",
+        ".ts", ".tsx", ".py", ".pyw", ".ipynb", ".c", ".h", ".cc", ".cpp",
+        ".cxx", ".hpp", ".hh", ".hxx", ".rs", ".go", ".java", ".kt", ".kts",
+        ".swift", ".rb", ".php", ".sh", ".bash", ".zsh", ".fish", ".sql",
+        ".r", ".lua", ".pl", ".pm", ".ex", ".exs", ".erl", ".hrl", ".hs",
+        ".lhs", ".scala", ".sc", ".dart", ".vue", ".svelte", ".graphql",
+        ".gql", ".proto", ".make", ".cmake", ".dockerfile", ".gitignore",
+        ".editorconfig", ".diff", ".patch", ".properties", ".gradle", ".md5",
+        ".url", ".bat", ".cmd", ".md", ".markdown", ".mdown", ".mkd",
     }:
         return "text"
     return "other"

@@ -43,7 +43,7 @@ export function formatDate(dateStr) {
 /** Return the supported preview category for a filename. */
 export function getFileKind(filename, mime = "") {
     const ext = filename?.split(".").pop()?.toLowerCase();
-    if (["mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "mpg", "mpeg"].includes(ext)) return "video";
+    if (["mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "mpg", "mpeg", "m2ts", "flv", "wmv", "3gp", "3g2"].includes(ext)) return "video";
     if (["jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff", "avif", "heic", "heif", "svg", "ico"].includes(ext)) return "image";
     if (["mp3", "mp2", "mpa", "mpga", "m2a", "aac", "m4a", "m4b", "m4p", "m4r", "wav", "wave", "bwf", "rf64", "ogg", "oga", "opus", "spx", "weba", "flac", "fla", "aif", "aiff", "aifc", "au", "snd", "amr", "3ga", "caf", "wma", "ac3", "eac3", "dts", "ape", "mpc", "wv", "tta", "mka", "ra", "ram", "voc", "dss"].includes(ext)) return "audio";
     if (ext === "pdf") return "pdf";

@@ -166,3 +166,12 @@ def test_file_preview_invalidation_ignores_trashed_file_rows():
     file_branch = migration.split("IF TG_TABLE_NAME = 'files' THEN", 1)[1].split("\n    IF TG_OP = 'UPDATE'", 1)[0]
     assert "OLD.deleted_at IS NULL" in file_branch
     assert "NEW.deleted_at IS NULL" in file_branch
+
+
+def test_kind_detection_covers_frontend_text_and_backfill_video_extensions():
+    from core.directory_metadata import _kind
+
+    for name in ("sample.avi", "sample.m2ts", "sample.flv", "sample.wmv", "sample.3gp", "sample.3g2"):
+        assert _kind(name, "application/octet-stream") == "video", name
+    for name in ("sample.ipynb", "sample.scss", "sample.go", "sample.cpp", "sample.jsonl", "sample.toml", "sample.markdown"):
+        assert _kind(name, "application/octet-stream") == "text", name
