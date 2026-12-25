@@ -443,11 +443,6 @@ async def upload_growing_file(
         # Sort durable Discord message references by original chunk index,
         # not completion order, so parallel uploads reconstruct the file correctly.
         file.links = [results[index] for index in sorted(results)]
-        # Inspect the completed local source before callers delete their staging file.
-        from core.file_metadata import describe_local
-        file.description = await describe_local(path, file.name, file.type, file.size)
-        file.metadata_checked = True
-
     finally:
         pending_tasks: list[Task[tuple[int, int, str]]] = list(upload_tasks)
 

@@ -76,21 +76,9 @@ async def main():
             }))
             if args.dry_run:
                 continue
-            refs = []
-            for archive in archives:
-                archive_file = File(
-                    directory_id=directory_id,
-                    name=archive.name,
-                    type="application/zip",
-                    size=archive.stat().st_size,
-                    description=None,
-                    links=[],
-                    username=username,
-                )
-                from core.transfer import upload_archive_file
-                archive_ref = await upload_archive_file(archive_file, archive)
-                refs.append(archive_ref)
-            await Directory.set_metadata_archives(username, directory_id, refs, manifest)
+            from core.directory_metadata import upload_directory_archives
+            manifest["statistics"]["total_directories"] = int(directory.directory_count)
+            await upload_directory_archives(directory_id, username, archives, manifest)
 
 
 if __name__ == "__main__":

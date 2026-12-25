@@ -368,6 +368,49 @@ class Directory(StoreLimitlessModel):
                 write_log("ERROR", Database, "UPDATE DIRECTORY", self.username, f"Failed to update directory: {e}")
                 raise
 
+
+    @classmethod
+    async def set_metadata_archives(
+        cls, username: str, directory_id: int, archives: list[dict], manifest: dict,
+    ) -> None:
+        """Atomically publish uploaded archive references for an owned directory."""
+        now = datetime.now(timezone.utc)
+        import json
+        with POOL.connection() as connection:
+            try:
+                row = connection.execute(
+                    """
+                    SELECT metadata FROM public.directories
+                    WHERE id = %s AND username = %s AND deleted_at IS NULL
+                    FOR UPDATE;
+                    """,
+                    (directory_id, username),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Directory no longer exists for this user")
+                previous = dict(row.get("metadata") or {})
+                metadata = {
+                    "schema_version": 1,
+                    "status": "ready",
+                    "generation": int(previous.get("generation") or 0) + 1,
+                    "generated_at": now.isoformat(),
+                    "statistics": manifest.get("statistics") or {},
+                    "archives": archives,
+                }
+                connection.execute(
+                    "UPDATE public.directories SET metadata = %s::jsonb "
+                    "WHERE id = %s AND username = %s",
+                    (json.dumps(metadata), directory_id, username),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        directory = await cls.get(username, did=directory_id)
+        if directory is not None:
+            directory.metadata = metadata
+            await MemoryManager.set(f"user:{username}:directories", directory)
+
     async def move_to_trash(self) -> None:
         """Mark the directory as deleted by setting deleted_at and modified_at to the current UTC time, then persist the change."""
 

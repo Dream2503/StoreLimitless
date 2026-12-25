@@ -303,6 +303,88 @@ def build_directory_archives(
     return archive_paths, manifest
 
 
+async def _upload_archive(path: Path, username: str, directory_id: int, shard_index: int) -> dict[str, Any]:
+    """Upload a ZIP as ordered Discord chunks through the shared fair scheduler."""
+    from core.discord_storage import Discord
+    from core.transfers.progress import Progress
+    import uuid
+    size = path.stat().st_size
+    progress = Progress(path.name, "Uploading directory preview archive", size)
+    links: list[str] = []
+    chunk_size = int(Discord.MAX_SIZE)
+    for index, offset in enumerate(range(0, size, chunk_size)):
+        length = min(chunk_size, size - offset)
+        async def load(offset=offset, length=length):
+            def read():
+                with path.open("rb") as stream:
+                    stream.seek(offset)
+                    return stream.read(length)
+            payload = await asyncio.to_thread(read)
+            if len(payload) != length:
+                raise OSError("Could not read complete archive chunk")
+            return payload
+        reference = await Discord.upload_part(
+            load,
+            f"sl-dir-{directory_id}-{shard_index}-{index}-{uuid.uuid4().hex}.bin",
+            progress,
+            producer=progress,
+        )
+        links.append(reference)
+        progress.transfer += length
+    return {
+        "archive_id": f"{directory_id}-{shard_index}-{uuid.uuid4().hex[:8]}",
+        "size": size,
+        "links": links,
+        "file_count": 0,
+    }
+
+
+async def upload_directory_archives(
+    directory_id: int, username: str, archive_paths: list[Path], manifest: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Upload new shards, then atomically publish pointers on the directory."""
+    archives = []
+    for index, path in enumerate(archive_paths, start=1):
+        item = await _upload_archive(path, username, directory_id, index)
+        item["file_count"] = len(manifest.get("files") or [])
+        archives.append(item)
+    from backend.database.models import Directory
+    await Directory.set_metadata_archives(username, directory_id, archives, manifest)
+    return archives
+
+
+async def refresh_directory_archive(file_record, source_path: str | Path) -> None:
+    """Rebuild one parent directory's non-recursive archive after an original upload."""
+    import tempfile
+    from core.discord_storage import Discord
+    from backend.database.models import Directory, File
+    directory = await Directory.get(file_record.username, did=file_record.directory_id)
+    if directory is None or directory.id is None:
+        return
+    files = await File.get_all(file_record.username, directory_id=directory.id)
+    with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory.id}-") as temporary:
+        root = Path(temporary)
+        sources = []
+        for item in files:
+            if item.id is None:
+                continue
+            if int(item.id) == int(file_record.id):
+                source = Path(source_path)
+            else:
+                source = root / f"{item.id}.source"
+                await item.ensure_links()
+                with source.open("wb") as output:
+                    for part_index in range(len(item.links)):
+                        expected = min(Discord.MAX_SIZE, max(0, item.size - part_index * Discord.MAX_SIZE))
+                        output.write(await item.download_part(part_index, expected))
+            sources.append(({"id": item.id, "name": item.name, "type": item.type, "size": item.size}, source))
+        archives, manifest = await asyncio.to_thread(
+            build_directory_archives, directory.id, str(directory.path), sources, root / "package"
+        )
+        manifest["statistics"]["total_directories"] = int(directory.directory_count)
+        await upload_directory_archives(directory.id, file_record.username, archives, manifest)
+
+
 def upload_archive_sync_placeholder() -> None:
     """Marker for the async Discord storage adapter, implemented in core below."""
     return

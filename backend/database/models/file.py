@@ -42,14 +42,6 @@ class File(StoreLimitlessModel):
     username: str
     public_slug: str = ""
 
-    @validator("description", pre=True)
-    def _normalize_description(cls, value):
-        """Accept stale cached text during rollout, but expose only JSON objects."""
-        if value is None or isinstance(value, dict):
-            return value
-        from core.file_metadata import normalize_description
-        return normalize_description(value)
-
     def __repr__(self) -> str:
         """Return a readable representation of the file metadata."""
 
@@ -177,13 +169,6 @@ class File(StoreLimitlessModel):
 
         if self.id is not None:
             return
-        if self.description is None and not self.metadata_checked:
-            from core.file_metadata import describe_remote
-            self.description = await describe_remote(self)
-            self.metadata_checked = True
-        from core.file_metadata import is_video_media, video_metadata_object
-        if is_video_media(self.name, self.type) and self.description is not None:
-            self.description = video_metadata_object(self.description)
         await to_thread(self._save_to_database)
 
         try:

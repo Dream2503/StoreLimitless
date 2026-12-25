@@ -81,6 +81,16 @@ async def file_upload(
 
             if not intermediate:
                 await file.save()
+                # Generate previews before removing the local source. Failures are
+                # isolated from the original upload and leave the archive marked stale.
+                try:
+                    from core.directory_metadata import refresh_directory_archive
+                    await refresh_directory_archive(file, file_path)
+                except Exception as metadata_error:
+                    write_log(
+                        "WARNING", storage, "DIRECTORY PREVIEW", file.username,
+                        f"Preview generation deferred for file_id={file.id}: {type(metadata_error).__name__}",
+                    )
                 write_log(
                     "INFO", storage, "UPLOAD", file.username,
                     f"Original upload completed file_id={file.id} name={file.name!r} "
