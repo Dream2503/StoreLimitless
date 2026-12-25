@@ -27,6 +27,7 @@ VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
 VIDEO_SAMPLE_SECONDS = 1.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
+BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
 
 
 def _run(command: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess:
@@ -132,7 +133,7 @@ class DiscordRangeVideoSource:
                 })
             if request.method != "GET":
                 return web.Response(status=405)
-            match = re.fullmatch(r"bytes=(\\d+)-(\\d*)", request.headers.get("Range", ""))
+            match = BYTE_RANGE_PATTERN.fullmatch(request.headers.get("Range", ""))
             if match is None:
                 return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
             start = int(match.group(1))
@@ -238,7 +239,7 @@ async def generate_range_video_preview(
                     if not clips:
                         raise RuntimeError("FFmpeg did not produce any sample clips")
                     concat = clips_dir / "concat.txt"
-                    concat.write_text("".join(f"file '{clip.as_posix()}'\\n" for clip in clips), encoding="utf-8")
+                    concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
                     preview = root / "preview.mp4"
                     await asyncio.to_thread(_run, [
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
