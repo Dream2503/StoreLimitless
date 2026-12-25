@@ -409,6 +409,14 @@ async def download_http_directory(
 
                         item["_finalizing"] = True
                         await remote_file.save()
+                        try:
+                            from core.directory_metadata import refresh_directory_archive
+                            await refresh_directory_archive(remote_file)
+                        except Exception as metadata_error:
+                            write_log(
+                                "WARNING", storage, "DIRECTORY PREVIEW", file.username,
+                                f"HTTP-directory preview generation deferred for file_id={remote_file.id}: {type(metadata_error).__name__}",
+                            )
                         final_path = "/".join((listing.root_name, *relative_parts[:-1], remote_file.name))
                         final_size = max(0, int(remote_file.size or 0))
                         item.update({
