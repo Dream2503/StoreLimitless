@@ -43,12 +43,30 @@ def _require_video_tools(files) -> None:
         if str(content_type or "").casefold().startswith("video/") or Path(str(name)).suffix.casefold() in VIDEO_EXTENSIONS:
             has_video = True
             break
-    if not has_video:
+    has_pdf = any(
+        Path(str(file.get("name", "") if isinstance(file, dict) else getattr(file, "name", ""))).suffix.casefold() == ".pdf"
+        for file in files
+    )
+    has_presentation = any(
+        Path(str(file.get("name", "") if isinstance(file, dict) else getattr(file, "name", ""))).suffix.casefold() in {".ppt", ".pptx"}
+        for file in files
+    )
+    if not (has_video or has_pdf or has_presentation):
         return
-    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    missing = []
+    if has_video:
+        missing.extend(name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None)
+    if has_pdf and shutil.which("pdftoppm") is None:
+        try:
+            import fitz  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except Exception:
+            missing.append("PyMuPDF/Pillow or pdftoppm")
+    if has_presentation and not (shutil.which("libreoffice") or shutil.which("soffice")):
+        missing.append("LibreOffice (libreoffice/soffice)")
     if missing:
         raise RuntimeError(
-            "Video preview generation requires " + ", ".join(missing)
+            "Document/video preview generation requires " + ", ".join(missing)
             + ". Install FFmpeg and ensure both executables are on PATH."
         )
 

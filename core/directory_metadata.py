@@ -641,30 +641,60 @@ def _image_preview(source: Path, destination: Path) -> bool:
 
 
 def _pdf_preview(source: Path, destination: Path) -> bool:
+    """Render the first PDF page to a bounded WebP thumbnail."""
     try:
         import fitz
+        from PIL import Image
         document = fitz.open(source)
         try:
             if not document.page_count:
                 return False
-            pixmap = document.load_page(0).get_pixmap(matrix=fitz.Matrix(0.75, 0.75), alpha=False)
-            pixmap.save(destination)
-            return destination.exists()
+            page = document.load_page(0)
+            scale = min(1.0, MAX_THUMBNAIL_EDGE / max(page.rect.width, page.rect.height))
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            image.save(destination, "WEBP", quality=74, method=4)
+            return destination.is_file() and destination.stat().st_size > 0
         finally:
             document.close()
     except Exception:
         try:
-            result = _run([
-                "pdftoppm", "-f", "1", "-singlefile", "-scale-to", "640",
+            _run([
+                "pdftoppm", "-f", "1", "-singlefile", "-scale-to", str(MAX_THUMBNAIL_EDGE),
                 "-webp", str(source), str(destination.with_suffix("")),
             ], timeout=60)
             produced = destination.with_suffix(".webp")
-            if produced.exists():
+            if produced.is_file() and produced.stat().st_size:
                 produced.replace(destination)
                 return True
         except Exception:
             pass
+        destination.unlink(missing_ok=True)
         return False
+
+
+def _powerpoint_preview(source: Path, destination: Path) -> bool:
+    """Render slide one through LibreOffice, then convert it to WebP."""
+    executable = shutil.which("libreoffice") or shutil.which("soffice")
+    if not executable:
+        return False
+    with tempfile.TemporaryDirectory(prefix="sl-ppt-preview-") as temporary:
+        root = Path(temporary)
+        profile = root / "lo-profile"
+        rendered = root / "rendered"
+        rendered.mkdir()
+        try:
+            _run([
+                executable, "-env:UserInstallation=" + profile.as_uri(),
+                "--headless", "--convert-to", "pdf", "--outdir", str(rendered), str(source),
+            ], timeout=90)
+            pdf_path = rendered / (source.stem + ".pdf")
+            if not pdf_path.is_file() or not pdf_path.stat().st_size:
+                return False
+            return _pdf_preview(pdf_path, destination)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            return False
 
 
 def _text_preview(source: Path, destination: Path) -> bool:
@@ -690,6 +720,11 @@ def _kind(name: str, mime: str) -> str:
         return "image"
     if content_type == "application/pdf" or suffix == ".pdf":
         return "pdf"
+    if suffix in {".ppt", ".pptx"} or content_type in {
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    }:
+        return "presentation"
     if content_type.startswith("video/") or suffix in {
         ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".mpg", ".mpeg",
         ".m2ts", ".flv", ".wmv", ".3gp", ".3g2",
@@ -767,6 +802,16 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
         target = root / "first_page.webp"
         if _pdf_preview(source, target):
             record["thumbnail"] = target.relative_to(output_dir).as_posix()
+        else:
+            record["preview_warnings"] = {"thumbnail": "pdf_render_failed_or_missing_renderer"}
+    elif kind == "presentation":
+        target = root / "first_slide.webp"
+        if _powerpoint_preview(source, target):
+            record["thumbnail"] = target.relative_to(output_dir).as_posix()
+        else:
+            record["preview_warnings"] = {
+                "thumbnail": "presentation_render_failed_or_libreoffice_missing"
+            }
     elif kind == "text":
         target = root / "text_preview.txt"
         if _text_preview(source, target):

@@ -751,3 +751,19 @@ def test_preview_stream_url_rejects_non_backend_hosts(url):
 
     with pytest.raises(ValueError, match="direct StoreLimitless backend stream URL"):
         _validate_preview_stream_url(url)
+
+
+
+def test_kind_identifies_pdf_and_powerpoint_documents():
+    from core.directory_metadata import _kind
+
+    assert _kind("notes.pdf", "application/pdf") == "pdf"
+    assert _kind("slides.pptx", "") == "presentation"
+    assert _kind("legacy.ppt", "application/vnd.ms-powerpoint") == "presentation"
+
+
+def test_pdf_preview_and_presentation_preview_helpers_exist():
+    from core.directory_metadata import _pdf_preview, _powerpoint_preview
+
+    assert callable(_pdf_preview)
+    assert callable(_powerpoint_preview)
