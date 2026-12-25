@@ -23,8 +23,6 @@ class Directory(StoreLimitlessModel):
 
     id: int | None = None
     path: Path
-    directory_count: int = 0
-    file_count: int = 0
     metadata: dict = Field(default_factory=lambda: {"schema_version": 1, "status": "empty", "generation": 0, "archives": []})
     modified_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     deleted_at: datetime | None = None
@@ -150,8 +148,7 @@ class Directory(StoreLimitlessModel):
                               AND directory.path = requested.path
                               AND directory.deleted_at IS NOT NULL
                             RETURNING directory.id, directory.path, directory.modified_at,
-                                      directory.deleted_at, directory.directory_count,
-                                      directory.file_count, directory.metadata, directory.public_slug,
+                                      directory.deleted_at, directory.metadata, directory.public_slug,
                                       directory.username, directory.tags
                         ),
                         inserted AS (
@@ -171,13 +168,11 @@ class Directory(StoreLimitlessModel):
                             DO UPDATE SET
                                 deleted_at = NULL,
                                 modified_at = EXCLUDED.modified_at
-                            RETURNING id, path, modified_at, deleted_at, directory_count,
-                                      file_count, metadata, public_slug, username, tags
+                            RETURNING id, path, modified_at, deleted_at, metadata, public_slug, username, tags
                         ),
                         existing AS (
                             SELECT directory.id, directory.path, directory.modified_at,
-                                   directory.deleted_at, directory.directory_count,
-                                   directory.file_count, directory.metadata, directory.public_slug,
+                                   directory.deleted_at, directory.metadata, directory.public_slug,
                                    directory.username, directory.tags
                             FROM public.directories AS directory
                             JOIN requested ON requested.path = directory.path
@@ -207,8 +202,6 @@ class Directory(StoreLimitlessModel):
                 path=Path(str(row["path"])),
                 modified_at=row["modified_at"],
                 deleted_at=row["deleted_at"],
-                directory_count=int(row.get("directory_count") or 0),
-                file_count=int(row.get("file_count") or 0),
                 metadata=dict(row.get("metadata") or {}),
                 public_slug=str(row.get("public_slug") or ""),
                 username=str(row["username"]),
@@ -394,7 +387,6 @@ class Directory(StoreLimitlessModel):
                     "status": "ready",
                     "generation": int(previous.get("generation") or 0) + 1,
                     "generated_at": now.isoformat(),
-                    "statistics": manifest.get("statistics") or {},
                     "archives": archives,
                 }
                 connection.execute(
