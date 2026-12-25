@@ -877,6 +877,69 @@ async def upload_directory_archives(
     await Directory.set_metadata_archives(username, directory_id, archives, manifest)
     return archives
 
+_DIRECTORY_PREVIEW_REFRESH_TASKS: dict[tuple[str, int], asyncio.Task] = {}
+_DIRECTORY_PREVIEW_REFRESH_PENDING: dict[tuple[str, int], list[Any]] = {}
+
+
+async def schedule_directory_archive_refresh(file_record) -> None:
+    """Mark preview work pending and enqueue a coalesced per-directory background refresh."""
+    from backend.database.models import Directory
+    from backend.server.services.upload_state import track_upload_task
+    from core.storage import Database
+    from core.utils import write_log
+
+    if file_record.id is None:
+        return
+    directory_id = int(file_record.directory_id)
+    username = str(file_record.username)
+    key = (username, directory_id)
+    await Directory.set_preview_job(username, directory_id, int(file_record.id), "processing")
+    pending = _DIRECTORY_PREVIEW_REFRESH_PENDING.setdefault(key, [])
+    if all(int(item.id or 0) != int(file_record.id) for item in pending):
+        pending.append(file_record)
+    active = _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key)
+    if active is not None and not active.done():
+        return
+
+    async def run_refreshes() -> None:
+        try:
+            while True:
+                await asyncio.sleep(0.75)
+                records = _DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, [])
+                if not records:
+                    break
+                for record in records:
+                    await Directory.set_preview_job(username, directory_id, int(record.id), "processing")
+                try:
+                    # One build captures every file committed in this directory during the burst.
+                    await refresh_directory_archive(records[-1])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    for record in records:
+                        try:
+                            await Directory.set_preview_job(
+                                username, directory_id, int(record.id), "failed",
+                                message=f"Preview generation failed: {type(error).__name__}",
+                            )
+                        except Exception:
+                            pass
+                    write_log(
+                        "WARNING", Database, "DIRECTORY PREVIEW", username,
+                        f"Background preview refresh failed directory_id={directory_id}: "
+                        f"{type(error).__name__}: {str(error)[:240]}",
+                    )
+        finally:
+            if _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key) is asyncio.current_task():
+                _DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
+            if _DIRECTORY_PREVIEW_REFRESH_PENDING.get(key):
+                await schedule_directory_archive_refresh(_DIRECTORY_PREVIEW_REFRESH_PENDING[key][0])
+
+    task = asyncio.create_task(run_refreshes(), name=f"directory-preview-{directory_id}")
+    _DIRECTORY_PREVIEW_REFRESH_TASKS[key] = task
+    track_upload_task(task)
+
+
 async def refresh_directory_archive(file_record, source_path: str | Path | None = None) -> None:
     """Rebuild a directory archive without reconstructing large video originals."""
     import tempfile
