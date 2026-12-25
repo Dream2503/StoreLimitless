@@ -134,18 +134,18 @@ export default function DashboardWorkspace(props) {
         }, {threshold: [0, 0.15, 0.5]});
         cards.forEach(card => observer.observe(card));
         return () => observer.disconnect();
-    }, [isMobileViewport, fileViewMode, filteredFiles]);
+    }, [isMobileViewport, fileViewMode, props.filteredFiles]);
 
     useEffect(() => {
         if (!isMobileViewport || fileViewMode !== "grid" || mobileVisiblePreviewIds.size === 0) return;
-        const files = Array.isArray(filteredFiles) ? filteredFiles : [];
+        const files = Array.isArray(props.filteredFiles) ? props.filteredFiles : [];
         for (const file of files) {
             if (mobileVisiblePreviewIds.has(String(file.id)) &&
                 file.preview_assets?.video_preview_url && !file.preview_assets?.video_preview) {
-                void onLoadVideoPreview?.(file);
+                void props.onLoadVideoPreview?.(file);
             }
         }
-    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, filteredFiles, onLoadVideoPreview]);
+    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, props.filteredFiles, props.onLoadVideoPreview]);
 
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
