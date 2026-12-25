@@ -19,11 +19,9 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
 
         import core.directory_metadata as directory_metadata
         from backend.database.models import Directory
-        from backend.server.services import upload_state
 
         states = []
         refreshed = []
-        tracked = []
 
         async def set_preview_job(cls, username, directory_id, file_id, status, *, message=None):
             states.append((username, directory_id, file_id, status, message))
@@ -33,7 +31,6 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
 
         monkeypatch.setattr(Directory, "set_preview_job", classmethod(set_preview_job))
         monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
-        monkeypatch.setattr(upload_state, "track_upload_task", tracked.append)
 
         key = ("preview-test-user", 987654)
         directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
@@ -47,8 +44,8 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
 
             # Upload finalization only queues the work; it does not wait for FFmpeg/archive work.
             assert refreshed == []
-            assert len(tracked) == 1
-            await asyncio.gather(*tracked)
+            assert len(directory_metadata._DIRECTORY_PREVIEW_BACKGROUND_TASKS) == 1
+            await asyncio.gather(*list(directory_metadata._DIRECTORY_PREVIEW_BACKGROUND_TASKS))
 
             # Both files are represented by one directory archive refresh.
             assert refreshed == [1002]
@@ -429,10 +426,10 @@ def _run_video_thumbnail_preview_test(
     monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
     monkeypatch.setattr(metadata, "_run", fake_run)
     monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0])
-    monkeypatch.setattr(
-        metadata.asyncio, "to_thread",
-        lambda function, *args, **kwargs: function(*args, **kwargs),
-    )
+    async def fake_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(metadata.asyncio, "to_thread", fake_to_thread)
     monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
 
     async def run():
