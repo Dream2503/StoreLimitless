@@ -279,7 +279,7 @@ async def get_directory_metadata_asset(
         raise HTTPException(status_code=404, detail="File not found")
 
     metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
-    if metadata.get("status") != "ready":
+    if metadata.get("status") != "ready" or int(metadata.get("schema_version") or 0) < 2:
         raise HTTPException(status_code=404, detail="Preview asset not found")
     generation = max(0, int(metadata.get("generation") or 0))
     cache_root = TRANSFER_PATH / "directory-metadata"
