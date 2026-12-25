@@ -70,6 +70,23 @@ ALTER TABLE public.directories
     ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
     '{"schema_version":2,"status":"empty","generation":0,"archives":[]}'::jsonb;
 
+-- The preceding statistics migration may already have created metadata with
+-- schema_version 1. ADD COLUMN IF NOT EXISTS does not update an existing
+-- column's default, so explicitly upgrade both the default and legacy rows.
+ALTER TABLE public.directories
+    ALTER COLUMN metadata SET DEFAULT
+    '{"schema_version":2,"status":"empty","generation":0,"archives":[]}'::jsonb;
+
+UPDATE public.directories
+SET metadata = jsonb_set(
+    jsonb_set(
+        COALESCE(metadata, '{"schema_version":2,"status":"empty","generation":0,"archives":[]}'::jsonb),
+        '{schema_version}', '2'::jsonb, TRUE
+    ),
+    '{status}', '"stale"'::jsonb, TRUE
+)
+WHERE COALESCE((metadata->>'schema_version')::integer, 0) < 2;
+
 CREATE OR REPLACE FUNCTION public.storelimitless_refresh_user_statistics(p_username TEXT)
 RETURNS VOID
 LANGUAGE plpgsql

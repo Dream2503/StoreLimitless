@@ -98,3 +98,17 @@ def test_backfill_requires_ffmpeg_only_for_video_directories(monkeypatch):
         _require_video_tools([{"name": "clip.mp4"}])
     with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
         _require_video_tools([{"name": "opaque.bin", "type": "video/x-matroska"}])
+
+
+def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_metadata_default():
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "20261225030000_directory_preview_schema_cleanup.sql").read_text(encoding="utf-8")
+    assert migration.count("BEGIN;") == 1
+    assert migration.count("COMMIT;") == 1
+    assert migration.count("CREATE FUNCTION public.storelimitless_move_directory_tree") == 1
+    assert migration.count("CREATE FUNCTION public.storelimitless_delete_directory_tree") == 1
+    assert "ALTER COLUMN metadata SET DEFAULT" in migration
+    assert "DROP COLUMN IF EXISTS description" in migration
+    assert "DROP COLUMN IF EXISTS directory_count" in migration
+    assert "DROP COLUMN IF EXISTS home_directory_count" in migration
