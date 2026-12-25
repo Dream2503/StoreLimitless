@@ -209,6 +209,28 @@ def _kind(name: str, mime: str) -> str:
     return "other"
 
 
+def _enforce_preview_asset_size(record: dict[str, Any], output_dir: Path) -> None:
+    """Drop a single oversized/unavailable preview without invalidating its ZIP shard."""
+    warnings = {}
+    for key in ("thumbnail", "video_preview", "text_preview"):
+        relative = record.get(key)
+        if not relative:
+            continue
+        asset_path = output_dir / str(relative)
+        try:
+            asset_size = asset_path.stat().st_size
+        except OSError:
+            record.pop(key, None)
+            warnings[key] = "asset_unavailable"
+            continue
+        if asset_size > MAX_PREVIEW_ASSET_BYTES:
+            asset_path.unlink(missing_ok=True)
+            record.pop(key, None)
+            warnings[key] = "asset_too_large"
+    if warnings:
+        record.setdefault("preview_warnings", {}).update(warnings)
+
+
 def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     file_id = str(int(file_record["id"]))
     root = output_dir / "files" / file_id
@@ -244,6 +266,7 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
         thumbnail = root / "thumbnail.webp"
         if _video_thumbnail(source, thumbnail, duration):
             record["thumbnail"] = thumbnail.relative_to(output_dir).as_posix()
+    _enforce_preview_asset_size(record, output_dir)
     metadata_path = root / "metadata.json"
     metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     record["metadata"] = metadata_path.relative_to(output_dir).as_posix()

@@ -112,3 +112,25 @@ def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_
     assert "DROP COLUMN IF EXISTS description" in migration
     assert "DROP COLUMN IF EXISTS directory_count" in migration
     assert "DROP COLUMN IF EXISTS home_directory_count" in migration
+
+
+def test_oversized_preview_asset_is_dropped_without_dropping_file_metadata(tmp_path, monkeypatch):
+    import core.directory_metadata as directory_metadata
+
+    monkeypatch.setattr(directory_metadata, "MAX_PREVIEW_ASSET_BYTES", 4)
+    asset = tmp_path / "files" / "1" / "thumbnail.webp"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"12345")
+    record = {"file_id": 1, "thumbnail": "files/1/thumbnail.webp"}
+
+    directory_metadata._enforce_preview_asset_size(record, tmp_path)
+
+    assert "thumbnail" not in record
+    assert record["preview_warnings"] == {"thumbnail": "asset_too_large"}
+    assert not asset.exists()
+
+
+def test_image_extension_fallback_works_with_generic_mime():
+    from core.directory_metadata import _kind
+
+    assert _kind("cover.png", "application/octet-stream") == "image"
