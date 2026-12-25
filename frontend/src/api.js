@@ -24,13 +24,13 @@ const FALLBACK_API_URL = String(
 
 export let API_URL = FALLBACK_API_URL;
 
-// Cloud shares use the stable Worker so browser and media clients can be routed separately.
+// Hosted share links should always open on the Vercel frontend.
 // LOCAL and custom origins retain their direct local/self-hosted links.
 function usesCloudShareOrigin() {
     return usesDynamicTunnel || /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(API_URL);
 }
 export function publicShareUrl(path) {
-    return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+    return new URL(path, usesCloudShareOrigin() ? CLOUD_FRONTEND_ORIGIN : window.location.origin).toString();
 }
 export function publicMediaUrl(path) {
     return new URL(path, usesCloudShareOrigin() ? STABLE_API_PROXY_ORIGIN : API_URL).toString();
