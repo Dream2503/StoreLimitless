@@ -399,9 +399,9 @@ export default function useDashboardData(currentFolder, navigate) {
         const streamController = new AbortController();
         previewStreamControllerRef.current = streamController;
         if (targetDirectoryId != null
-            && result.metadata?.status === "ready"
-            && Array.isArray(result.metadata?.archives)
-            && result.metadata.archives.length > 0) {
+            && Number(result.metadata?.schema_version || 0) >= 2
+            && ["ready", "processing", "failed"].includes(String(result.metadata?.status || ""))
+            && Array.isArray(result.metadata?.archives)) {
             void (async () => {
                 let reader = null;
                 try {
@@ -437,7 +437,16 @@ export default function useDashboardData(currentFolder, navigate) {
                             if (event.type === "error") {
                                 throw new Error(event.message || "Directory preview metadata could not be loaded.");
                             }
-                            if (event.type === "directory_metadata") {
+                            if (event.type === "preview_job") {
+                                setFiles((current) => current.map((item) =>
+                                    String(item.id) === String(event.file_id)
+                                        ? {...item, preview_processing: {
+                                            status: String(event.status || "processing"),
+                                            message: String(event.message || ""),
+                                        }}
+                                        : item
+                                ));
+                            } else if (event.type === "directory_metadata") {
                                 const stats = event.statistics || {};
                                 const counts = {
                                     directory_count: Math.max(0, Number(stats.total_directories) || 0),
@@ -459,6 +468,7 @@ export default function useDashboardData(currentFolder, navigate) {
                                                 ...(event.metadata || {}),
                                                 text_preview_content: event.text_preview_content ?? null,
                                             },
+                                            preview_processing: null,
                                             preview_assets: {
                                                 thumbnail: null,
                                                 thumbnail_url: thumbnailUrl,
@@ -544,6 +554,19 @@ export default function useDashboardData(currentFolder, navigate) {
         loadedDirectoryPathsRef.current = nextLoadedPaths;
         void fetchMetadata();
     }, [fetchDirectory, fetchMetadata]);
+
+    useEffect(() => {
+        if (!files.some((file) => file?.preview_processing?.status === "processing")) return undefined;
+        const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
+        const timer = window.setInterval(() => {
+            if (loadedDirectoryPathsRef.current.has(path)) {
+                void refreshDirectory(path).catch((error) => {
+                    if (error?.status !== 401) console.warn("Could not refresh pending directory previews:", error);
+                });
+            }
+        }, 5000);
+        return () => window.clearInterval(timer);
+    }, [files, currentFolder, refreshDirectory]);
 
     // The complete metadata tree is already warm after login. On navigation,
     // fetch only the active directory from the process cache and stream its
