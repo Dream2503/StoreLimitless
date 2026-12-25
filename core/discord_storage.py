@@ -170,6 +170,10 @@ class Discord(Storage, metaclass=ConfigMeta):
     DOWNLOAD_CONNECTIONS_PER_HOST: ClassVar[int] = 8
     DOWNLOAD_DNS_CACHE_TTL: ClassVar[int] = 300
     DOWNLOAD_KEEPALIVE_TIMEOUT: ClassVar[int] = 45
+    DOWNLOAD_CONNECT_TIMEOUT: ClassVar[int] = 30
+    DOWNLOAD_READ_TIMEOUT: ClassVar[int] = 45
+    DOWNLOAD_TOTAL_TIMEOUT: ClassVar[int] = 300
+    DOWNLOAD_MAX_ATTEMPTS: ClassVar[int] = 3
     _download_session: ClassVar[ClientSession | None] = None
     _download_session_loop: ClassVar[AbstractEventLoop | None] = None
     TOKEN: str = DISCORD_TOKEN
@@ -210,7 +214,11 @@ class Discord(Storage, metaclass=ConfigMeta):
         )
         cls._download_session = ClientSession(
             connector=connector,
-            timeout=ClientTimeout(total=None, sock_connect=30, sock_read=120),
+            timeout=ClientTimeout(
+                total=cls.DOWNLOAD_TOTAL_TIMEOUT,
+                sock_connect=cls.DOWNLOAD_CONNECT_TIMEOUT,
+                sock_read=cls.DOWNLOAD_READ_TIMEOUT,
+            ),
             trust_env=False,
             trace_configs=[_rate_limit_trace()],
         )
@@ -486,7 +494,11 @@ class Discord(Storage, metaclass=ConfigMeta):
         while not Discord.ready:
             await sleep(0.1)
         session = await Discord._get_download_session()
-        timeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
+        timeout = ClientTimeout(
+            total=Discord.DOWNLOAD_TOTAL_TIMEOUT,
+            sock_connect=Discord.DOWNLOAD_CONNECT_TIMEOUT,
+            sock_read=Discord.DOWNLOAD_READ_TIMEOUT,
+        )
         candidate_url = None
         last_error: Exception | None = None
 
@@ -590,7 +602,7 @@ class Discord(Storage, metaclass=ConfigMeta):
 
         timeout = ClientTimeout(total=None, sock_connect=30, sock_read=120)
         last_error: Exception | None = None
-        for attempt in range(1, 6):
+        for attempt in range(1, Discord.DOWNLOAD_MAX_ATTEMPTS + 1):
             try:
                 fetch_future = run_coroutine_threadsafe(
                     Discord._fetch_message(message_reference),
@@ -612,7 +624,7 @@ class Discord(Storage, metaclass=ConfigMeta):
 
             except (ClientPayloadError, ClientConnectionError, TimeoutError, OSError, discord.HTTPException) as error:
                 last_error = error
-                if attempt == 5:
+                if attempt == Discord.DOWNLOAD_MAX_ATTEMPTS:
                     break
 
                 write_log(
@@ -621,12 +633,14 @@ class Discord(Storage, metaclass=ConfigMeta):
                     "DOWNLOAD",
                     "",
                     f"Discord message/attachment read failed for {message_reference} "
-                    f"(attempt {attempt}/5): {sanitize_sensitive_urls(str(error))[:250]}",
+                    f"(attempt {attempt}/{Discord.DOWNLOAD_MAX_ATTEMPTS}): "
+                    f"{sanitize_sensitive_urls(str(error))[:250]}",
                 )
                 await sleep(min(2 ** (attempt - 1), 8))
 
         raise OSError(
-            f"Could not retrieve Discord attachment for message {message_reference} after 5 attempts"
+            f"Could not retrieve Discord attachment for message {message_reference} "
+            f"after {Discord.DOWNLOAD_MAX_ATTEMPTS} attempts"
         ) from last_error
 
     @staticmethod
