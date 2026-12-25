@@ -137,8 +137,6 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
             if seconds > 0:
                 description["duration_seconds"] = round(seconds, 3)
 
-        if description:
-            description["range_source"] = "public_api"
         return description or None
     except Exception as error:
         print(json.dumps({
