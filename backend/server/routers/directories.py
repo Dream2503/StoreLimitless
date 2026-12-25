@@ -912,12 +912,18 @@ async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) ->
     if file.username != user.username:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    directory = await Directory.get(user.username, did=file.directory_id)
+    from core.directory_metadata import get_directory_file_metadata
+    preview_record = await get_directory_file_metadata(directory, fid)
+
     return {
         "id": fid,
         "name": file.name,
         "type": file.type,
         "size": max(0, int(file.size or 0)),
-        "description": file.description,
+        "description": None,
+        "video_metadata": preview_record.get("video_metadata") if preview_record else None,
+        "preview": preview_record,
     }
 
 
