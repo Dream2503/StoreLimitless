@@ -359,11 +359,9 @@ async def generate_range_video_preview(
                     thumbnail = root / "thumbnail.webp"
                     attached_pictures = [
                         stream for stream in streams
-                        if (
-                            stream.get("codec_type") == "video"
-                            and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
-                            and stream.get("index") is not None
-                        )
+                        if stream.get("codec_type") == "video"
+                        and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
+                        and stream.get("index") is not None
                     ]
                     thumbnail_source = "generated_frame"
                     if attached_pictures:
