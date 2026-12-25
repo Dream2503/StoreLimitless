@@ -186,6 +186,27 @@ def test_video_sample_positions_are_one_second_at_ten_percent_intervals():
     assert _sample_times(0.0) == []
 
 
+def test_short_videos_use_one_full_length_low_resolution_preview():
+    from core.directory_metadata import _preview_plan
+
+    assert _preview_plan(0.5) == ("full_video", [(0.0, 0.5)])
+    assert _preview_plan(5.0) == ("full_video", [(0.0, 5.0)])
+    assert _preview_plan(9.0) == ("full_video", [(0.0, 9.0)])
+
+
+def test_videos_longer_than_nine_seconds_keep_nine_one_second_samples():
+    from core.directory_metadata import _preview_plan
+
+    mode, segments = _preview_plan(9.01)
+
+    assert mode == "sampled_montage"
+    assert len(segments) == 9
+    assert all(duration == 1.0 for _, duration in segments)
+    assert [start for start, _ in segments] == pytest.approx(
+        [0.901, 1.802, 2.703, 3.604, 4.505, 5.406, 6.307, 7.208, 8.01]
+    )
+
+
 def test_backfill_video_is_marked_for_range_sampling_without_full_download():
     from core.directory_metadata import _range_sampling_unavailable_record
 
@@ -328,7 +349,9 @@ def test_regular_video_stream_is_not_mistaken_for_embedded_artwork():
     assert attached == []
 
 
-def _run_video_thumbnail_preview_test(monkeypatch, tmp_path, streams, file_id, expected_source):
+def _run_video_thumbnail_preview_test(
+    monkeypatch, tmp_path, streams, file_id, expected_source, duration=20,
+):
     import asyncio
     from pathlib import Path
     import core.directory_metadata as metadata
@@ -342,7 +365,7 @@ def _run_video_thumbnail_preview_test(monkeypatch, tmp_path, streams, file_id, e
         commands.append(command)
         if command[0] == "ffprobe":
             return type("Result", (), {"stdout": json.dumps({
-                "format": {"duration": "20"},
+                "format": {"duration": str(duration)},
                 "streams": streams,
             }).encode()})()
         if "-dump_attachment:t" in command:
@@ -375,7 +398,7 @@ def _run_video_thumbnail_preview_test(monkeypatch, tmp_path, streams, file_id, e
     assert record["video_metadata"].get("thumbnail_source", expected_source) == expected_source
     thumbnail_commands = [command for command in commands if command[-1].endswith("thumbnail.webp")]
     assert len(thumbnail_commands) == 1
-    return commands, thumbnail_commands[0]
+    return commands, thumbnail_commands[0], record
 
 
 def test_video_thumbnail_prefers_embedded_attached_picture(monkeypatch, tmp_path):
@@ -385,7 +408,7 @@ def test_video_thumbnail_prefers_embedded_attached_picture(monkeypatch, tmp_path
         {"index": 1, "codec_type": "video", "width": 1920, "height": 1080,
          "disposition": {"attached_pic": 0}},
     ]
-    commands, thumbnail_command = _run_video_thumbnail_preview_test(
+    commands, thumbnail_command, _record = _run_video_thumbnail_preview_test(
         monkeypatch, tmp_path, streams, 999, "embedded_attachment",
     )
     assert thumbnail_command[thumbnail_command.index("-map") + 1] == "0:0"
@@ -397,7 +420,7 @@ def test_video_thumbnail_extracts_matroska_image_attachment(monkeypatch, tmp_pat
          "disposition": {"attached_pic": 0}},
         {"index": 1, "codec_type": "attachment", "tags": {"filename": "cover.jpg"}},
     ]
-    commands, thumbnail_command = _run_video_thumbnail_preview_test(
+    commands, thumbnail_command, _record = _run_video_thumbnail_preview_test(
         monkeypatch, tmp_path, streams, 1001, "embedded_attachment",
     )
     assert any("-dump_attachment:t" in command for command in commands)
@@ -409,8 +432,47 @@ def test_video_thumbnail_falls_back_to_generated_frame_when_no_embedded_artwork(
         {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
          "disposition": {"attached_pic": 0}},
     ]
-    commands, thumbnail_command = _run_video_thumbnail_preview_test(
+    commands, thumbnail_command, _record = _run_video_thumbnail_preview_test(
         monkeypatch, tmp_path, streams, 1002, "generated_frame",
     )
     assert "-map" not in thumbnail_command
     assert str(tmp_path / "files" / "1002" / "00.mp4") in thumbnail_command
+
+
+
+def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monkeypatch, tmp_path):
+    streams = [
+        {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+         "disposition": {"attached_pic": 0}},
+    ]
+    commands, _thumbnail_command, record = _run_video_thumbnail_preview_test(
+        monkeypatch, tmp_path, streams, 1003, "generated_frame", duration=5.0,
+    )
+
+    video_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and command[-1].endswith(".mp4")
+    ]
+    assert len(video_commands) == 1
+    assert video_commands[0][video_commands[0].index("-ss") + 1] == "0.000"
+    assert video_commands[0][video_commands[0].index("-t") + 1] == "5.000000"
+    assert "426" in video_commands[0][video_commands[0].index("-vf") + 1]
+    assert record["video_metadata"]["preview_mode"] == "full_video"
+
+
+def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_path):
+    streams = [
+        {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+         "disposition": {"attached_pic": 0}},
+    ]
+    commands, _thumbnail_command, record = _run_video_thumbnail_preview_test(
+        monkeypatch, tmp_path, streams, 1004, "generated_frame", duration=20.0,
+    )
+
+    video_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and command[-1].endswith(".mp4")
+    ]
+    assert len(video_commands) == 1
+    assert video_commands[0][video_commands[0].index("-t") + 1] == "1.000000"
+    assert record["video_metadata"]["preview_mode"] == "sampled_montage"
