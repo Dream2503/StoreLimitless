@@ -50,6 +50,11 @@ BEGIN
               'storelimitless_move_directory_tree',
               'storelimitless_delete_directory_tree'
           )
+        ORDER BY CASE proc.proname
+            WHEN 'storelimitless_move_directory_tree' THEN 1
+            WHEN 'storelimitless_delete_directory_tree' THEN 2
+            ELSE 3
+        END
     LOOP
         EXECUTE format('DROP FUNCTION %s', item.signature);
     END LOOP;
