@@ -586,6 +586,57 @@ class File(StoreLimitlessModel):
         finally:
             await iterator.aclose()
 
+    async def stream_range(
+            self,
+            range_start: int,
+            range_end: int,
+            *,
+            on_bytes_received: Callable[[int, int], None] | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Yield an inclusive file-level range across one or more Discord chunks."""
+        from core.discord_storage import Discord
+
+        size = max(0, int(self.size or 0))
+        start = int(range_start)
+        end = int(range_end)
+        chunk_size = int(Discord.MAX_SIZE)
+        if start < 0 or end < start or end >= size:
+            raise ValueError("Requested file byte range is invalid")
+        await self.ensure_links()
+        expected_parts = (size + chunk_size - 1) // chunk_size
+        if len(self.links) != expected_parts:
+            raise OSError(f"File {self.id} has {len(self.links)} chunks; expected {expected_parts}")
+
+        first_part = start // chunk_size
+        last_part = end // chunk_size
+        sent = 0
+        for part_index in range(first_part, last_part + 1):
+            part_file_start = part_index * chunk_size
+            part_size = min(chunk_size, size - part_file_start)
+            local_start = max(start, part_file_start) - part_file_start
+            local_end = min(end, part_file_start + part_size - 1) - part_file_start
+            iterator = self.stream_part(
+                part_index,
+                part_size,
+                local_start,
+                local_end,
+                on_bytes_received=on_bytes_received,
+            )
+            received = 0
+            try:
+                async for payload in iterator:
+                    received += len(payload)
+                    sent += len(payload)
+                    yield payload
+            finally:
+                await iterator.aclose()
+            expected = local_end - local_start + 1
+            if received != expected:
+                raise OSError(f"File {self.id} range chunk {part_index} returned {received} bytes; expected {expected}")
+        if sent != end - start + 1:
+            raise OSError(f"File {self.id} range returned {sent} bytes; expected {end - start + 1}")
+
+
     async def move_to_trash(self) -> None:
         """Mark the file as deleted by setting deleted_at and modified_at to the current UTC time, then persist the change."""
 
