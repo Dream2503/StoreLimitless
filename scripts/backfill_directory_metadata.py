@@ -18,11 +18,7 @@ from threading import Thread
 from time import monotonic
 import tempfile
 
-from backend.database.connection import POOL
-from backend.database.models import Directory, File, User
-from backend.database.state_store import MemoryManager
 from core.directory_metadata import build_directory_archives, upload_directory_archives
-from core.discord_storage import Discord
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,6 +43,8 @@ def parse_args() -> argparse.Namespace:
 
 async def _start_runtime() -> Thread:
     """Initialize the same local cache and Discord services used by the API."""
+    from backend.database.state_store import MemoryManager
+    from core.discord_storage import Discord
     await MemoryManager.initialize()
     thread = None
     try:
@@ -80,6 +78,8 @@ async def _start_runtime() -> Thread:
 
 async def _load_account(username: str) -> None:
     """Populate one account's process-local Directory/File models from PostgreSQL."""
+    from backend.database.models import User
+    from backend.database.state_store import MemoryManager
     user = await User.get_from_database(username)
     if user is None:
         raise LookupError(f"User {username!r} no longer exists")
@@ -89,12 +89,16 @@ async def _load_account(username: str) -> None:
 
 async def _clear_account(username: str) -> None:
     """Release account snapshots after its directories have been processed."""
+    from backend.database.state_store import MemoryManager
     await MemoryManager.delete(f"user:{username}:directories", "Directory")
     await MemoryManager.delete(f"user:{username}:files", "File")
     await MemoryManager.delete(f"user:{username}", "User")
 
 
 async def _process_directory(row, args: argparse.Namespace) -> str:
+    from backend.database.models import Directory, File
+    from backend.database.state_store import MemoryManager
+    from core.discord_storage import Discord
     directory_id = int(row["id"])
     username = str(row["username"])
     directory = await Directory.get(username, did=directory_id)
@@ -175,6 +179,9 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
 
 async def main() -> int:
     args = parse_args()
+    from backend.database.connection import POOL
+    from backend.database.state_store import MemoryManager
+    from core.discord_storage import Discord
     with POOL.connection() as connection:
         if args.directory_id is not None:
             rows = connection.execute(
