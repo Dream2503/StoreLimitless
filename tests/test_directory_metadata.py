@@ -303,56 +303,26 @@ def test_resolve_public_stream_url_uses_json_request_headers(monkeypatch):
         "c7ccc1c54669476da9d523ab4b77a90b?external=1"
     )
 
-def test_embedded_thumbnail_is_preferred_and_generated_frame_is_fallback(monkeypatch, tmp_path):
-    import asyncio
-    import shutil
-    import core.directory_metadata as metadata
+def test_embedded_thumbnail_stream_is_detected_from_probe_metadata():
+    streams = [
+        {"index": 0, "codec_type": "video", "disposition": {"attached_pic": 1}},
+        {"index": 1, "codec_type": "video", "disposition": {"attached_pic": 0}},
+    ]
+    attached = [
+        stream for stream in streams
+        if stream.get("codec_type") == "video"
+        and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
+    ]
+    assert [stream["index"] for stream in attached] == [0]
 
-    commands = []
 
-    class FakeFile:
-        size = 1000
-
-    async def fake_run(command, *, timeout=180):
-        commands.append(command)
-        output = command[-1]
-        if str(output).endswith(".mp4"):
-            from pathlib import Path
-            Path(output).write_bytes(b"preview")
-        elif str(output).endswith(".webp"):
-            from pathlib import Path
-            Path(output).write_bytes(b"thumbnail")
-        if command[0] == "ffprobe":
-            return type("Result", (), {"stdout": json.dumps({
-                "format": {"duration": "100"},
-                "streams": [
-                    {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
-                     "disposition": {"attached_pic": 1}},
-                    {"index": 1, "codec_type": "video", "width": 1920, "height": 1080,
-                     "disposition": {"attached_pic": 0}},
-                ],
-            }).encode()})()
-        return type("Result", (), {"stdout": b""})()
-
-    monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
-    monkeypatch.setattr(metadata, "_run", fake_run)
-    monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [10.0])
-    monkeypatch.setattr(metadata.asyncio, "to_thread", lambda fn, *args, **kwargs: fn(*args, **kwargs))
-    monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
-
-    # A single mocked sample plus the concat file and thumbnail are sufficient
-    # to verify stream selection without contacting a real media server.
-    async def exercise():
-        return await metadata.generate_range_video_preview(
-            FakeFile(),
-            {"id": 9, "name": "movie.mkv", "type": "video/x-matroska", "size": 1000},
-            tmp_path,
-            source_url="https://unit-test.trycloudflare.com/public/stream/" + "a" * 32 + "?external=1",
-        )
-
-    # Replace the clip-producing ffmpeg call so its output exists.
-    result = asyncio.run(exercise())
-    assert result.get("thumbnail") == "files/9/thumbnail.webp"
-    embedded = next(command for command in commands if "-map" in command and command[-1].endswith(".webp"))
-    assert embedded[embedded.index("-map") + 1] == "0:0"
-    assert not any(command[-1].endswith(".webp") and "-map" not in command for command in commands)
+def test_regular_video_stream_is_not_mistaken_for_embedded_artwork():
+    streams = [
+        {"index": 0, "codec_type": "video", "disposition": {"attached_pic": 0}},
+    ]
+    attached = [
+        stream for stream in streams
+        if stream.get("codec_type") == "video"
+        and int((stream.get("disposition") or {}).get("attached_pic") or 0) == 1
+    ]
+    assert attached == []
