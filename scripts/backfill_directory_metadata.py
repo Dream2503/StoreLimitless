@@ -1,85 +1,226 @@
 #!/usr/bin/env python3
-"""Directory-by-directory backfill for non-recursive preview archives."""
+"""Build and upload non-recursive preview archives one directory at a time.
+
+Run from the repository root after configuring the normal StoreLimitless
+PostgreSQL and Discord environment variables:
+    python -m scripts.backfill_directory_metadata --dry-run
+    python -m scripts.backfill_directory_metadata --limit 5
+    python -m scripts.backfill_directory_metadata --directory-id 123 --force
+"""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
-import tempfile
 from pathlib import Path
+from threading import Thread
+from time import monotonic
+import tempfile
 
 from backend.database.connection import POOL
-from backend.database.models import Directory, File
+from backend.database.models import Directory, File, User
 from backend.database.state_store import MemoryManager
-from core.directory_metadata import build_directory_archives
+from core.directory_metadata import build_directory_archives, upload_directory_archives
 from core.discord_storage import Discord
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory-id", type=int)
-    parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    return parser.parse_args()
+    parser.add_argument("--directory-id", type=int, help="Process only this directory ID")
+    parser.add_argument("--limit", type=int, default=0, help="Maximum number of directories to process")
+    parser.add_argument("--dry-run", action="store_true", help="Generate ZIPs and report results without uploading")
+    parser.add_argument("--force", action="store_true", help="Rebuild directories that already have ready metadata")
+    args = parser.parse_args()
+    if args.directory_id is not None and args.directory_id <= 0:
+        parser.error("--directory-id must be a positive integer")
+    if args.limit < 0:
+        parser.error("--limit cannot be negative")
+    return args
 
 
-async def main():
+async def _start_runtime() -> Thread:
+    """Initialize the same local cache and Discord services used by the API."""
+    await MemoryManager.initialize()
+    await Discord.initialize_download_session()
+    thread = Thread(target=Discord.main, daemon=True, name="storelimitless-backfill-discord")
+    thread.start()
+    deadline = monotonic() + 90
+    while not Discord.ready:
+        if Discord.startup_error is not None:
+            raise RuntimeError("Discord could not initialize") from Discord.startup_error
+        if not thread.is_alive():
+            raise RuntimeError("Discord client stopped before becoming ready")
+        if monotonic() >= deadline:
+            raise TimeoutError("Timed out waiting for the Discord storage client to become ready")
+        await asyncio.sleep(0.25)
+    return thread
+
+
+async def _load_account(username: str) -> None:
+    """Populate one account's process-local Directory/File models from PostgreSQL."""
+    user = await User.get_from_database(username)
+    if user is None:
+        raise LookupError(f"User {username!r} no longer exists")
+    # Setting a User rebuilds that account's metadata snapshot in MemoryManager.
+    await MemoryManager.set(f"user:{username}", user)
+
+
+async def _process_directory(row, args: argparse.Namespace) -> str:
+    directory_id = int(row["id"])
+    username = str(row["username"])
+    directory = await Directory.get(username, did=directory_id)
+    if directory is None:
+        raise LookupError("Directory was not present in the refreshed account snapshot")
+
+    current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    if not args.force and current_metadata.get("status") == "ready" and current_metadata.get("archives"):
+        return "skipped"
+
+    files = await File.get_all(username, directory_id=directory_id)
+    direct_folders = await Directory.get_all(username, directory=directory.path)
+    sources = []
+
+    with tempfile.TemporaryDirectory(prefix=f"sl-dir-{directory_id}-") as temporary:
+        root = Path(temporary)
+        for file in files:
+            if file.id is None:
+                continue
+            destination = root / f"{int(file.id)}.source"
+            await file.ensure_links()
+            expected_total = max(0, int(file.size or 0))
+            written = 0
+            with destination.open("wb") as output:
+                for index in range(len(file.links)):
+                    expected = min(
+                        int(Discord.MAX_SIZE),
+                        max(0, expected_total - index * int(Discord.MAX_SIZE)),
+                    )
+                    if expected <= 0:
+                        break
+                    chunk = await file.download_part(index, expected)
+                    if len(chunk) != expected:
+                        raise OSError(
+                            f"File {file.id} chunk {index + 1} was incomplete: "
+                            f"received {len(chunk)} of {expected} bytes"
+                        )
+                    output.write(chunk)
+                    written += len(chunk)
+            if written != expected_total:
+                raise OSError(
+                    f"File {file.id} was incomplete: downloaded {written} of {expected_total} bytes"
+                )
+            sources.append(({
+                "id": int(file.id),
+                "name": file.name,
+                "type": file.type,
+                "size": expected_total,
+            }, destination))
+
+        archive_paths, manifest = await asyncio.to_thread(
+            build_directory_archives,
+            directory_id,
+            str(directory.path),
+            sources,
+            root / "package",
+        )
+        manifest["statistics"]["total_directories"] = len(direct_folders)
+        summary = {
+            "directory_id": directory_id,
+            "username": username,
+            "path": str(directory.path),
+            "files": int(manifest["statistics"]["total_files"]),
+            "folders": len(direct_folders),
+            "shards": len(archive_paths),
+            "bytes": sum(path.stat().st_size for path in archive_paths),
+            "dry_run": bool(args.dry_run),
+        }
+        if args.dry_run:
+            print(json.dumps(summary, separators=(",", ":")), flush=True)
+            return "dry_run"
+
+        await upload_directory_archives(directory_id, username, archive_paths, manifest)
+        print(json.dumps({**summary, "status": "uploaded"}, separators=(",", ":")), flush=True)
+        return "uploaded"
+
+
+async def main() -> int:
     args = parse_args()
     with POOL.connection() as connection:
-        if args.directory_id:
+        if args.directory_id is not None:
             rows = connection.execute(
-                "SELECT id, path, username FROM public.directories WHERE id=%s AND deleted_at IS NULL",
+                """
+                SELECT id, path, username
+                FROM public.directories
+                WHERE id = %s AND deleted_at IS NULL;
+                """,
                 (args.directory_id,),
             ).fetchall()
         else:
             rows = connection.execute(
-                "SELECT id, path, username FROM public.directories WHERE deleted_at IS NULL ORDER BY id"
+                """
+                SELECT id, path, username
+                FROM public.directories
+                WHERE deleted_at IS NULL
+                ORDER BY id;
+                """
             ).fetchall()
+
     if args.limit:
         rows = rows[:args.limit]
-    for row in rows:
-        directory_id = int(row["id"])
-        username = str(row["username"])
-        directory = await Directory.get(username, did=directory_id)
-        if directory is None:
-            continue
-        files = await File.get_all(username, directory_id=directory_id)
-        sources = []
-        with tempfile.TemporaryDirectory(prefix=f"sl-dir-{directory_id}-") as temporary:
-            root = Path(temporary)
-            for file in files:
-                if file.id is None:
-                    continue
-                destination = root / f"{file.id}.source"
-                await file.ensure_links()
-                with destination.open("wb") as output:
-                    for index in range(len(file.links)):
-                        expected = min(
-                            Discord.MAX_SIZE,
-                            max(0, file.size - index * Discord.MAX_SIZE),
-                        )
-                        chunk = await file.download_part(index, expected)
-                        output.write(chunk)
-                sources.append(({
-                    "id": file.id, "name": file.name, "type": file.type,
-                    "size": file.size,
-                }, destination))
-            archives, manifest = build_directory_archives(
-                directory_id, str(directory.path), sources, root / "package"
-            )
-            print(json.dumps({
-                "directory_id": directory_id,
-                "files": len(manifest["files"]),
-                "shards": len(archives),
-                "dry_run": args.dry_run,
-            }))
-            if args.dry_run:
-                continue
-            from core.directory_metadata import upload_directory_archives
-            manifest["statistics"]["total_directories"] = int(directory.directory_count)
-            await upload_directory_archives(directory_id, username, archives, manifest)
+    if not rows:
+        print("No active directories matched the requested scope.")
+        return 0
+
+    runtime_started = False
+    failures = 0
+    completed = skipped = dry_runs = 0
+    try:
+        await _start_runtime()
+        runtime_started = True
+        usernames = sorted({str(row["username"]) for row in rows})
+        for username in usernames:
+            await _load_account(username)
+
+        for row in rows:
+            try:
+                result = await _process_directory(row, args)
+                if result == "uploaded":
+                    completed += 1
+                elif result == "skipped":
+                    skipped += 1
+                    print(json.dumps({
+                        "directory_id": int(row["id"]),
+                        "status": "skipped",
+                        "reason": "metadata already ready (use --force to rebuild)",
+                    }), flush=True)
+                else:
+                    dry_runs += 1
+            except Exception as error:
+                failures += 1
+                print(json.dumps({
+                    "directory_id": int(row["id"]),
+                    "status": "failed",
+                    "error": type(error).__name__,
+                    "message": str(error)[:300],
+                }), flush=True)
+
+        print(json.dumps({
+            "summary": True,
+            "processed": completed + dry_runs,
+            "uploaded": completed,
+            "dry_run": dry_runs,
+            "skipped": skipped,
+            "failed": failures,
+        }), flush=True)
+        return 1 if failures else 0
+    finally:
+        if runtime_started:
+            try:
+                await Discord.shutdown()
+            finally:
+                await Discord.close_download_session()
+                await MemoryManager.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(asyncio.run(main()))
