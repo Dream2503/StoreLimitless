@@ -116,6 +116,12 @@ export default function useDashboardData(currentFolder, navigate) {
     const folderRecordsRef = useRef(folderRecords);
     const videoPreviewRequestsRef = useRef(new Set());
     const previewObjectUrlsRef = useRef(new Set());
+    // Preview assets are immutable for the lifetime of a browser session. Keep
+    // their object URLs independently of directory React state so navigation
+    // never causes another asset request.
+    const previewAssetCacheRef = useRef(new Map());
+    const previewAssetRequestsRef = useRef(new Map());
+    const completedPreviewDirectoriesRef = useRef(new Set());
     const previewStreamControllerRef = useRef(null);
     const activeToken = getToken();
     currentFolderRef.current = currentFolder;
@@ -126,6 +132,9 @@ export default function useDashboardData(currentFolder, navigate) {
     useEffect(() => () => {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
+        previewAssetCacheRef.current.clear();
+        previewAssetRequestsRef.current.clear();
+        completedPreviewDirectoriesRef.current.clear();
         videoPreviewRequestsRef.current.clear();
         previewStreamControllerRef.current?.abort();
     }, []);
@@ -439,11 +448,20 @@ export default function useDashboardData(currentFolder, navigate) {
             ?? readPersistedDirectoryId(token, path);
         if (targetDirectoryId != null) writePersistedDirectoryCounts(token, targetDirectoryId, refreshedCounts, path);
 
-        // Stop a previous directory stream before starting the current one.
-        previewStreamControllerRef.current?.abort();
+        // Preview metadata is read once per directory per browser session.
+        // It is immutable in normal use, so navigation must not keep asking the
+        // backend whether thumbnails changed. An unfinished stream is retried.
+        const previewDirectoryKey = String(targetDirectoryId ?? path);
+        const shouldLoadPreviewMetadata = !completedPreviewDirectoriesRef.current.has(previewDirectoryKey);
+        if (shouldLoadPreviewMetadata) {
+            // Stop only an unfinished previous stream. Asset downloads themselves
+            // are deliberately independent and survive directory navigation.
+            previewStreamControllerRef.current?.abort();
+        }
         const streamController = new AbortController();
-        previewStreamControllerRef.current = streamController;
-        if (targetDirectoryId != null
+        if (shouldLoadPreviewMetadata) previewStreamControllerRef.current = streamController;
+        if (shouldLoadPreviewMetadata
+            && targetDirectoryId != null
             && Number(result.metadata?.schema_version || 0) >= 2
             && ["ready", "processing", "failed"].includes(String(result.metadata?.status || ""))
             && Array.isArray(result.metadata?.archives)) {
@@ -530,31 +548,47 @@ export default function useDashboardData(currentFolder, navigate) {
                                         : item
                                 ));
                                 if (thumbnailUrl) {
-                                    void fetch(thumbnailUrl, {
-                                        headers: {Authorization: `Bearer ${token}`},
-                                        cache: "force-cache",
-                                        signal: streamController.signal,
-                                    }).then(async (assetResponse) => {
-                                        if (!assetResponse.ok) return null;
-                                        return URL.createObjectURL(await assetResponse.blob());
-                                    }).then((objectUrl) => {
-                                        if (!objectUrl) return;
-                                        previewObjectUrlsRef.current.add(objectUrl);
-                                        if (streamController.signal.aborted || getToken() !== token || requestVersion !== treeVersionRef.current) {
-                                            URL.revokeObjectURL(objectUrl);
-                                            previewObjectUrlsRef.current.delete(objectUrl);
-                                            return;
-                                        }
+                                    const cachedThumbnail = previewAssetCacheRef.current.get(thumbnailUrl);
+                                    if (cachedThumbnail) {
                                         setFiles((current) => current.map((item) =>
                                             String(item.id) === String(event.file_id)
                                                 && item.preview_assets?.thumbnail_url === thumbnailUrl
-                                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: objectUrl}}
+                                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: cachedThumbnail}}
                                                 : item
                                         ));
-                                    }).catch(() => {});
+                                    } else {
+                                        let assetRequest = previewAssetRequestsRef.current.get(thumbnailUrl);
+                                        if (!assetRequest) {
+                                            assetRequest = fetch(thumbnailUrl, {
+                                                headers: {Authorization: `Bearer ${token}`},
+                                                cache: "force-cache",
+                                            }).then(async (assetResponse) => {
+                                                if (!assetResponse.ok) throw new Error(`Thumbnail request failed (${assetResponse.status}).`);
+                                                return URL.createObjectURL(await assetResponse.blob());
+                                            });
+                                            previewAssetRequestsRef.current.set(thumbnailUrl, assetRequest);
+                                        }
+                                        void assetRequest.then((objectUrl) => {
+                                            previewAssetCacheRef.current.set(thumbnailUrl, objectUrl);
+                                            previewObjectUrlsRef.current.add(objectUrl);
+                                            if (getToken() !== token) return;
+                                            setFiles((current) => current.map((item) =>
+                                                String(item.id) === String(event.file_id)
+                                                    && item.preview_assets?.thumbnail_url === thumbnailUrl
+                                                    ? {...item, preview_assets: {...item.preview_assets, thumbnail: objectUrl}}
+                                                    : item
+                                            ));
+                                        }).catch(() => {}).finally(() => {
+                                            previewAssetRequestsRef.current.delete(thumbnailUrl);
+                                        });
+                                    }
                                 }
                             }
                         }
+                    }
+                    if (!streamController.signal.aborted && getToken() === token
+                        && requestVersion === treeVersionRef.current) {
+                        completedPreviewDirectoriesRef.current.add(previewDirectoryKey);
                     }
                     const finalLine = buffer.trim();
                     if (finalLine && !streamController.signal.aborted) {
@@ -724,23 +758,36 @@ export default function useDashboardData(currentFolder, navigate) {
         const fileId = String(file?.id ?? "");
         const url = file?.preview_assets?.video_preview_url;
         if (!fileId || !url || file?.preview_assets?.video_preview
-            || videoPreviewRequestsRef.current.has(fileId)) return;
+            || previewAssetCacheRef.current.has(url) || videoPreviewRequestsRef.current.has(fileId)) {
+            const cachedVideo = url ? previewAssetCacheRef.current.get(url) : null;
+            if (cachedVideo && fileId) {
+                setFiles((current) => current.map((item) =>
+                    String(item.id) === fileId && item.preview_assets?.video_preview_url === url
+                        ? {...item, preview_assets: {...item.preview_assets, video_preview: cachedVideo}}
+                        : item
+                ));
+            }
+            return;
+        }
         const token = getToken();
         if (!token) return;
         videoPreviewRequestsRef.current.add(fileId);
         try {
-            const response = await fetch(url, {
-                headers: {Authorization: `Bearer ${token}`},
-                cache: "force-cache",
-            });
-            if (!response.ok) return;
-            const objectUrl = URL.createObjectURL(await response.blob());
-            previewObjectUrlsRef.current.add(objectUrl);
-            if (getToken() !== token) {
-                URL.revokeObjectURL(objectUrl);
-                previewObjectUrlsRef.current.delete(objectUrl);
-                return;
+            let assetRequest = previewAssetRequestsRef.current.get(url);
+            if (!assetRequest) {
+                assetRequest = fetch(url, {
+                    headers: {Authorization: `Bearer ${token}`},
+                    cache: "force-cache",
+                }).then(async (response) => {
+                    if (!response.ok) throw new Error(`Video preview request failed (${response.status}).`);
+                    return URL.createObjectURL(await response.blob());
+                });
+                previewAssetRequestsRef.current.set(url, assetRequest);
             }
+            const objectUrl = await assetRequest;
+            previewAssetCacheRef.current.set(url, objectUrl);
+            previewObjectUrlsRef.current.add(objectUrl);
+            if (getToken() !== token) return;
             setFiles((current) => current.map((item) =>
                 String(item.id) === fileId && item.preview_assets?.video_preview_url === url
                     ? {...item, preview_assets: {...item.preview_assets, video_preview: objectUrl}}
@@ -749,6 +796,7 @@ export default function useDashboardData(currentFolder, navigate) {
         } catch (error) {
             console.warn("Could not load authenticated video preview:", error);
         } finally {
+            previewAssetRequestsRef.current.delete(url);
             videoPreviewRequestsRef.current.delete(fileId);
         }
     }, []);
