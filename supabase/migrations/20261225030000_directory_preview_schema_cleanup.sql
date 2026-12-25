@@ -137,6 +137,13 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $refresh_user_statistics_trigger$
 BEGIN
+    IF current_setting('storelimitless.skip_user_statistics', TRUE) = 'on' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+
     IF TG_OP = 'DELETE' THEN
         PERFORM public.storelimitless_refresh_user_statistics(OLD.username);
         RETURN OLD;
@@ -297,6 +304,8 @@ BEGIN
         RAISE EXCEPTION 'Destination directory path already exists';
     END IF;
 
+    PERFORM set_config('storelimitless.skip_user_statistics', 'on', TRUE);
+
     UPDATE public.directories AS item
     SET path = p_new_path || substr(item.path, length(old_path) + 1),
         modified_at = now()
@@ -305,6 +314,9 @@ BEGIN
           item.path = old_path
           OR left(item.path, length(old_path) + 1) = old_path || '/'
       );
+
+    PERFORM set_config('storelimitless.skip_user_statistics', 'off', TRUE);
+    PERFORM public.storelimitless_refresh_user_statistics(p_username);
 END;
 $move_directory_tree$;
 
@@ -339,11 +351,16 @@ BEGIN
           OR left(path, length(root_path) + 1) = root_path || '/'
       );
 
+    PERFORM set_config('storelimitless.skip_user_statistics', 'on', TRUE);
+
     DELETE FROM public.files
     WHERE username = p_username AND directory_id = ANY(subtree_ids);
 
     DELETE FROM public.directories
     WHERE username = p_username AND id = ANY(subtree_ids);
+
+    PERFORM set_config('storelimitless.skip_user_statistics', 'off', TRUE);
+    PERFORM public.storelimitless_refresh_user_statistics(p_username);
 END;
 $delete_directory_tree$;
 
