@@ -23,6 +23,7 @@ MAX_FILES_PER_SHARD = 40
 MAX_PREVIEW_ASSET_BYTES = 32 * 1024 * 1024
 MAX_SHARD_BYTES = 48 * 1024 * 1024
 VIDEO_SAMPLE_FRACTIONS = tuple(value / 10 for value in range(1, 10))
+VIDEO_SAMPLE_SECONDS = 1.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 
@@ -75,14 +76,37 @@ def _stream_summary(stream: dict[str, Any]) -> dict[str, Any]:
     return {key: stream.get(key) for key in keys if stream.get(key) is not None}
 
 
+def _sample_times(duration: float) -> list[float]:
+    """Return one-second clip start times at 10%-90% of the video duration."""
+    if duration <= 0:
+        return []
+    return [
+        min(max(0.0, duration * fraction), max(0.0, duration - VIDEO_SAMPLE_SECONDS))
+        for fraction in VIDEO_SAMPLE_FRACTIONS
+    ]
+
+
+def _range_sampling_unavailable_record(file_record: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Create explicit metadata when safe partial video extraction is unavailable."""
+    return {
+        "file_id": int(file_record["id"]),
+        "name": str(file_record.get("name") or ""),
+        "type": str(file_record.get("type") or "application/octet-stream"),
+        "size": max(0, int(file_record.get("size") or 0)),
+        "kind": "video",
+        "video_preview": None,
+        "preview_warnings": {"video_preview": reason},
+        "video_metadata": {"preview_strategy": "range_sampling"},
+    }
+
+
 def _video_montage(source: Path, destination: Path, duration: float) -> bool:
     if shutil.which("ffmpeg") is None or duration <= 0:
         return False
     clip_dir = Path(tempfile.mkdtemp(prefix="sl-video-clips-"))
     clips: list[Path] = []
     try:
-        for index, fraction in enumerate(VIDEO_SAMPLE_FRACTIONS):
-            start = min(max(0, duration * fraction), max(0, duration - 1.05))
+        for index, start in enumerate(_sample_times(duration)):
             output = clip_dir / f"{index:02d}.mp4"
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -248,6 +272,16 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
     name = str(file_record.get("name") or source.name)
     mime = str(file_record.get("type") or "")
     kind = _kind(name, mime)
+    sidecar = source.with_suffix(source.suffix + ".preview.json")
+    if kind == "video" and sidecar.is_file():
+        record = json.loads(sidecar.read_text(encoding="utf-8"))
+        record["name"] = name
+        record["type"] = mime
+        record["size"] = int(file_record.get("size") or 0)
+        metadata_path = root / "metadata.json"
+        metadata_path.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        record["metadata"] = metadata_path.relative_to(output_dir).as_posix()
+        return record
     record: dict[str, Any] = {
         "file_id": int(file_record["id"]),
         "name": name,
