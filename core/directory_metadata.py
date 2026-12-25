@@ -372,13 +372,26 @@ async def generate_range_video_preview(
                     thumbnail_source = "generated_frame"
                     if attached_pictures:
                         try:
-                            await asyncio.to_thread(_run, [
+                            attachment = attached_pictures[0]
+                            attachment_index = int(attachment["index"])
+                            extract_command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                "-i", input_url, "-map", f"0:{int(attached_pictures[0]['index'])}",
-                                "-frames:v", "1", "-an",
-                                "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
-                                "-c:v", "libwebp", "-quality", "72", "-threads", "1", str(thumbnail),
-                            ], timeout=45)
+                                "-i", input_url,
+                            ]
+                            if attachment.get("codec_type") == "attachment":
+                                extract_command.extend([
+                                    "-dump_attachment:t", str(thumbnail),
+                                    "-i", input_url,
+                                ])
+                            else:
+                                extract_command.extend([
+                                    "-map", f"0:{attachment_index}",
+                                    "-frames:v", "1", "-an",
+                                    "-vf", f"scale='min({MAX_THUMBNAIL_EDGE},iw)':'min({MAX_THUMBNAIL_EDGE},ih)':force_original_aspect_ratio=decrease",
+                                    "-c:v", "libwebp", "-quality", "72", "-threads", "1",
+                                    str(thumbnail),
+                                ])
+                            await asyncio.to_thread(_run, extract_command, timeout=45)
                             if not thumbnail.is_file() or not thumbnail.stat().st_size:
                                 raise RuntimeError("Embedded artwork extraction produced an empty image")
                             thumbnail_source = "embedded_attachment"
