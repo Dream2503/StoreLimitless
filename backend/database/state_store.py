@@ -503,6 +503,7 @@ class MemoryManager:
                 "username": str(record.get("username") or username),
                 "public_slug": str(record.get("public_slug") or ""),
                 "total_parts": int(record.get("total_parts", len(links) if isinstance(links, list) else 0)),
+                "description": dict(record.get("description") or {}),
                 "is_deleted": bool(record.get("deleted_at")),
             })
 
@@ -684,7 +685,8 @@ class MemoryManager:
                                    COALESCE(cardinality(fl.links), 0) AS total_parts,
                                    f.deleted_at,
                                    f.username,
-                                   f.public_slug
+                                   f.public_slug,
+                                   f.description
                             FROM public.files AS f
                             LEFT JOIN public.file_links AS fl ON fl.file_id = f.id
                             WHERE f.username = %s;
@@ -794,6 +796,7 @@ class MemoryManager:
                         "total_parts": value.part_count,
                         "username": value.username,
                         "public_slug": value.public_slug,
+                        "description": value.description or {},
                     },
                     default=str,
                 ),
