@@ -121,6 +121,10 @@ export default function useDashboardData(currentFolder, navigate) {
     // never causes another asset request.
     const previewAssetCacheRef = useRef(new Map());
     const previewAssetRequestsRef = useRef(new Map());
+    const videoPreviewQueueRef = useRef([]);
+    const videoPreviewQueuedByUrlRef = useRef(new Map());
+    const videoPreviewActiveCountRef = useRef(0);
+    const pumpVideoPreviewQueueRef = useRef(null);
     const completedPreviewDirectoriesRef = useRef(new Set());
     const previewStreamControllerRef = useRef(null);
     const activeToken = getToken();
@@ -137,6 +141,9 @@ export default function useDashboardData(currentFolder, navigate) {
         previewObjectUrlsRef.current.clear();
         previewAssetCacheRef.current.clear();
         previewAssetRequestsRef.current.clear();
+        videoPreviewQueueRef.current = [];
+        videoPreviewQueuedByUrlRef.current.clear();
+        videoPreviewActiveCountRef.current = 0;
         completedPreviewDirectoriesRef.current.clear();
         videoPreviewRequestsRef.current.clear();
         previewStreamControllerRef.current?.abort();
@@ -180,6 +187,88 @@ export default function useDashboardData(currentFolder, navigate) {
         const {directoryRecords, fileRecords} = directoryResponseParts(data);
         return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
+
+    /** Download a montage in the background, with hover requests taking priority. */
+    const enqueueVideoPreview = useCallback((file, priority = 0) => {
+        const fileId = String(file?.id ?? "");
+        const url = file?.preview_assets?.video_preview_url;
+        if (!fileId || !url) return;
+
+        const cached = previewAssetCacheRef.current.get(url);
+        if (cached) {
+            setFiles((current) => current.map((item) =>
+                String(item.id) === fileId && item.preview_assets?.video_preview_url === url
+                    ? {...item, preview_assets: {...item.preview_assets, video_preview: cached}}
+                    : item
+            ));
+            return;
+        }
+
+        const queued = videoPreviewQueuedByUrlRef.current.get(url);
+        if (queued) {
+            // Hover is priority 1; background prefetch is priority 0.
+            if (priority > queued.priority) {
+                queued.priority = priority;
+                queued.fileId = fileId;
+                videoPreviewQueueRef.current.sort((a, b) =>
+                    b.priority - a.priority || a.sequence - b.sequence
+                );
+            }
+            return;
+        }
+        if (previewAssetRequestsRef.current.has(url)) return;
+
+        videoPreviewQueueRef.current.push({
+            fileId, url, token: getToken(), priority,
+            sequence: Date.now() + Math.random(),
+        });
+        const job = videoPreviewQueueRef.current[videoPreviewQueueRef.current.length - 1];
+        videoPreviewQueuedByUrlRef.current.set(url, job);
+        pumpVideoPreviewQueueRef.current?.();
+    }, [setFiles]);
+
+    // Keep the queue bounded. Hover-promoted jobs always run before queued
+    // background jobs; background work continues as soon as a slot is free.
+    pumpVideoPreviewQueueRef.current = () => {
+        const maxConcurrent = 2;
+        while (videoPreviewActiveCountRef.current < maxConcurrent && videoPreviewQueueRef.current.length) {
+            videoPreviewQueueRef.current.sort((a, b) =>
+                b.priority - a.priority || a.sequence - b.sequence
+            );
+            const job = videoPreviewQueueRef.current.shift();
+            if (!job || videoPreviewQueuedByUrlRef.current.get(job.url) !== job) continue;
+            videoPreviewActiveCountRef.current += 1;
+            const request = fetch(job.url, {
+                headers: {Authorization: `Bearer ${job.token}`},
+                cache: "force-cache",
+            }).then(async (response) => {
+                if (!response.ok) throw new Error(`Video preview request failed (${response.status}).`);
+                return URL.createObjectURL(await response.blob());
+            }).then((objectUrl) => {
+                if (getToken() !== job.token) {
+                    URL.revokeObjectURL(objectUrl);
+                    return;
+                }
+                previewAssetCacheRef.current.set(job.url, objectUrl);
+                previewObjectUrlsRef.current.add(objectUrl);
+                setFiles((current) => current.map((item) =>
+                    item.preview_assets?.video_preview_url === job.url
+                        ? {...item, preview_assets: {...item.preview_assets, video_preview: objectUrl}}
+                        : item
+                ));
+            }).catch((error) => {
+                if (getToken() === job.token) {
+                    console.warn("Could not prefetch video preview:", error);
+                }
+            }).finally(() => {
+                videoPreviewQueuedByUrlRef.current.delete(job.url);
+                previewAssetRequestsRef.current.delete(job.url);
+                videoPreviewActiveCountRef.current = Math.max(0, videoPreviewActiveCountRef.current - 1);
+                pumpVideoPreviewQueueRef.current?.();
+            });
+            previewAssetRequestsRef.current.set(job.url, request);
+        }
+    };
 
     /** Fetch the complete tree and account storage total in one API request. */
     const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
@@ -597,6 +686,12 @@ export default function useDashboardData(currentFolder, navigate) {
                                         });
                                     }
                                 }
+                                if (videoPreviewUrl && !streamController.signal.aborted) {
+                                    enqueueVideoPreview({
+                                        id: event.file_id,
+                                        preview_assets: {video_preview_url: videoPreviewUrl},
+                                    }, 0);
+                                }
                             }
                         }
                     }
@@ -768,52 +863,10 @@ export default function useDashboardData(currentFolder, navigate) {
         };
     }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
-    const loadVideoPreview = useCallback(async (file) => {
-        const fileId = String(file?.id ?? "");
-        const url = file?.preview_assets?.video_preview_url;
-        if (!fileId || !url || file?.preview_assets?.video_preview
-            || previewAssetCacheRef.current.has(url) || videoPreviewRequestsRef.current.has(fileId)) {
-            const cachedVideo = url ? previewAssetCacheRef.current.get(url) : null;
-            if (cachedVideo && fileId) {
-                setFiles((current) => current.map((item) =>
-                    String(item.id) === fileId && item.preview_assets?.video_preview_url === url
-                        ? {...item, preview_assets: {...item.preview_assets, video_preview: cachedVideo}}
-                        : item
-                ));
-            }
-            return;
-        }
-        const token = getToken();
-        if (!token) return;
-        videoPreviewRequestsRef.current.add(fileId);
-        try {
-            let assetRequest = previewAssetRequestsRef.current.get(url);
-            if (!assetRequest) {
-                assetRequest = fetch(url, {
-                    headers: {Authorization: `Bearer ${token}`},
-                    cache: "force-cache",
-                }).then(async (response) => {
-                    if (!response.ok) throw new Error(`Video preview request failed (${response.status}).`);
-                    return URL.createObjectURL(await response.blob());
-                });
-                previewAssetRequestsRef.current.set(url, assetRequest);
-            }
-            const objectUrl = await assetRequest;
-            previewAssetCacheRef.current.set(url, objectUrl);
-            previewObjectUrlsRef.current.add(objectUrl);
-            if (getToken() !== token) return;
-            setFiles((current) => current.map((item) =>
-                String(item.id) === fileId && item.preview_assets?.video_preview_url === url
-                    ? {...item, preview_assets: {...item.preview_assets, video_preview: objectUrl}}
-                    : item
-            ));
-        } catch (error) {
-            console.warn("Could not load authenticated video preview:", error);
-        } finally {
-            previewAssetRequestsRef.current.delete(url);
-            videoPreviewRequestsRef.current.delete(fileId);
-        }
-    }, []);
+    const loadVideoPreview = useCallback((file) => {
+        // Hover request: promote this montage ahead of background-prefetch jobs.
+        enqueueVideoPreview(file, 1);
+    }, [enqueueVideoPreview]);
 
     return {
         files,
