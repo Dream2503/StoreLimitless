@@ -107,7 +107,7 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         videoPreviewRequestsRef.current.clear();
-    }, [currentFolder]);
+    }, []);
 
     const fetchMetadata = useCallback(async () => {
         const token = getToken();
