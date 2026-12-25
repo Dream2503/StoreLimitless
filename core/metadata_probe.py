@@ -386,5 +386,5 @@ async def probe_remote_metadata(reader, name, mime, timeout=90):
 
 async def probe_remote_duration(reader, name, mime, timeout=90):
     """Backward-compatible duration-only wrapper for existing callers."""
-    metadata, reason = await probe_remote_metadata(reader, name, mime, timeout)
-    return (metadata or {}).get("duration_seconds"), reason
+    duration, _width, _height, reason = await probe_remote_metadata(reader, name, mime, timeout)
+    return duration, reason
