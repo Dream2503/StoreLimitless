@@ -785,3 +785,66 @@ def test_backfill_preserves_document_mime_metadata():
     content = source.read_text(encoding="utf-8")
     assert 'sources.append((file_record, destination))' in content
     assert '"type": file.type' in content
+
+
+def test_pdf_thumbnail_is_webp_and_is_in_directory_archive(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+    from core.directory_metadata import build_directory_archives, read_archive_asset
+
+    source = tmp_path / "document.pdf"
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "StoreLimitless PDF preview")
+    document.save(source)
+    document.close()
+
+    archives, manifest = build_directory_archives(
+        207,
+        "/home/Documents",
+        [({"id": 9001, "name": "document.pdf", "type": "application/pdf",
+           "size": source.stat().st_size}, source)],
+        tmp_path / "package",
+    )
+    record = manifest["files"][0]
+    assert record["kind"] == "pdf"
+    assert record.get("thumbnail")
+    payload, content_type = read_archive_asset(archives[0], record["thumbnail"])
+    assert content_type == "image/webp"
+    image_path = tmp_path / "thumbnail.webp"
+    image_path.write_bytes(payload)
+    with Image.open(image_path) as image:
+        assert image.format == "WEBP"
+        assert image.width <= 360 and image.height <= 360
+
+
+def test_powerpoint_thumbnail_uses_libreoffice_and_first_pdf_page(monkeypatch, tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+    from core import directory_metadata
+
+    source = tmp_path / "slides.pptx"
+    source.write_bytes(b"fake-pptx")
+    destination = tmp_path / "first_slide.webp"
+    monkeypatch.setattr(
+        directory_metadata.shutil,
+        "which",
+        lambda name: "/usr/bin/libreoffice" if name in {"libreoffice", "soffice"} else None,
+    )
+
+    def fake_run(command, *, timeout):
+        output_dir = Path(command[command.index("--outdir") + 1])
+        output_dir.mkdir(parents=True, exist_ok=True)
+        generated = fitz.open()
+        page = generated.new_page()
+        page.insert_text((72, 72), "First PowerPoint slide")
+        generated.save(output_dir / (source.stem + ".pdf"))
+        generated.close()
+        return type("Result", (), {"stdout": b"", "stderr": b""})()
+
+    from pathlib import Path
+    monkeypatch.setattr(directory_metadata, "_run", fake_run)
+    assert directory_metadata._powerpoint_preview(source, destination)
+    with Image.open(destination) as image:
+        assert image.format == "WEBP"
+        assert image.width <= 360 and image.height <= 360
