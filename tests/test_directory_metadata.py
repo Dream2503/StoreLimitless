@@ -767,3 +767,13 @@ def test_pdf_preview_and_presentation_preview_helpers_exist():
 
     assert callable(_pdf_preview)
     assert callable(_powerpoint_preview)
+
+
+
+def test_cached_thumbnail_supports_document_thumbnails(tmp_path):
+    from core.directory_metadata import cached_asset_path
+
+    thumbnail = tmp_path / "207" / "3" / "1922" / "thumbnail.webp"
+    thumbnail.parent.mkdir(parents=True)
+    thumbnail.write_bytes(b"webp")
+    assert cached_asset_path(tmp_path, 207, 3, 1922, "thumbnail") == thumbnail
