@@ -1,0 +1,52 @@
+-- Consolidate account-level counters and add per-directory archive pointers.
+-- The legacy directory count columns remain for this rollout because existing
+-- PostgreSQL triggers/functions still own their transactional maintenance.
+BEGIN;
+
+ALTER TABLE public.users
+    ADD COLUMN IF NOT EXISTS statistics JSONB NOT NULL DEFAULT
+    '{"home":{"directory_count":0,"file_count":0},"favorites":{"file_count":0,"directory_count":0}}'::jsonb;
+
+UPDATE public.users AS u
+SET statistics =
+    COALESCE(u.statistics, '{}'::jsonb)
+    || jsonb_build_object(
+        'home',
+        COALESCE(u.statistics->'home', '{}'::jsonb)
+        || jsonb_build_object(
+            'directory_count', COALESCE(u.home_directory_count, 0),
+            'file_count', COALESCE(u.home_file_count, 0)
+        )
+    )
+    || jsonb_build_object(
+        'favorites',
+        COALESCE(u.statistics->'favorites', '{}'::jsonb)
+        || jsonb_build_object(
+            'file_count', COALESCE(u.favorite_file_count, 0),
+            'directory_count', COALESCE(u.favorite_folder_count, 0)
+        )
+    );
+
+ALTER TABLE public.directories
+    ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT
+    '{"schema_version":1,"status":"empty","generation":0,"archives":[]}'::jsonb;
+
+ALTER TABLE public.directories
+    ADD CONSTRAINT ck_directories_metadata_object
+    CHECK (jsonb_typeof(metadata) = 'object') NOT VALID;
+
+ALTER TABLE public.directories
+    VALIDATE CONSTRAINT ck_directories_metadata_object;
+
+ALTER TABLE public.users
+    ADD CONSTRAINT ck_users_statistics_object
+    CHECK (
+        jsonb_typeof(statistics) = 'object'
+        AND jsonb_typeof(statistics->'home') = 'object'
+        AND jsonb_typeof(statistics->'favorites') = 'object'
+    ) NOT VALID;
+
+ALTER TABLE public.users
+    VALIDATE CONSTRAINT ck_users_statistics_object;
+
+COMMIT;
