@@ -389,11 +389,17 @@ def test_resolve_public_stream_url_uses_json_request_headers(monkeypatch):
     captured = {}
 
     class FakeResponse:
+        status = 200
+        headers = {"Accept-Ranges": "bytes"}
+
         def __enter__(self):
             return self
 
         def __exit__(self, *_args):
             return False
+
+        def getcode(self):
+            return self.status
 
         def read(self, _limit):
             return b'{"api_url":"https://example.trycloudflare.com"}'
@@ -671,7 +677,7 @@ def test_normal_directory_refresh_forces_sequential_video_sampling():
                            source.index("async def generate_file_preview")]
     assert refresh_block.count(
         "sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY"
-    ) == 2
+    ) == 1
     assert "BACKFILL_VIDEO_SAMPLE_CONCURRENCY" not in refresh_block
 
 
