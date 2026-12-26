@@ -189,14 +189,14 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     raise ValueError(
                         f"File {file.id} has no valid public share ID; cannot generate a range preview"
                     )
-                # Bypass the browser-facing /s/{id} route and Vercel redirect.
-                # Resolve the current tunnel so FFmpeg sends Range requests straight to FastAPI.
+                # Use the FastAPI public stream route directly so FFmpeg can issue
+                # byte-range requests without the browser-facing share redirect.
                 print(json.dumps({
                     "directory_id": directory_id, "file_id": int(file.id),
                     "status": "resolving_stream_url",
                 }, separators=(",", ":")), flush=True)
                 try:
-                    stream_url = f"http://10.0.1.91:8000/public/{share_id}"
+                    stream_url = f"http://10.0.1.91:8000/public/stream/{share_id}?external=1"
                 except Exception as backend_error:
                     raise ConnectionError(
                         f"Cannot generate range preview for file {file.id}: "
