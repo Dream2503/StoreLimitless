@@ -1167,7 +1167,76 @@ async def upload_directory_archives(
 
 _DIRECTORY_PREVIEW_REFRESH_TASKS: dict[tuple[str, int], asyncio.Task] = {}
 _DIRECTORY_PREVIEW_REFRESH_PENDING: dict[tuple[str, int], list[Any]] = {}
+_DIRECTORY_PREVIEW_REBUILD_TASKS: dict[tuple[str, int], asyncio.Task] = {}
 _DIRECTORY_PREVIEW_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+async def schedule_directory_archive_rebuild(username: str, directory_id: int) -> bool:
+    """Queue an explicit directory rebuild behind the shared low-priority worker lock."""
+    from backend.database.models import Directory
+    from core.storage import Database
+    from core.utils import write_log
+
+    key = (str(username), int(directory_id))
+    active = _DIRECTORY_PREVIEW_REBUILD_TASKS.get(key)
+    if active is not None and not active.done():
+        return False
+
+    await Directory.set_metadata_recompute_state(username, directory_id, "processing")
+
+    async def run_rebuild() -> None:
+        global _DIRECTORY_PREVIEW_WORKER_LOCK
+        try:
+            if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
+                _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
+            # Explicit requests use the same process-wide lock as post-upload
+            # preview generation. This prevents manual requests from competing
+            # with the deliberately sequential, throttled upload worker.
+            async with _DIRECTORY_PREVIEW_WORKER_LOCK:
+                await refresh_directory_archive_by_id(username, directory_id)
+            await Directory.set_metadata_recompute_state(
+                username, directory_id, "complete"
+            )
+            write_log(
+                "INFO", Database, "DIRECTORY PREVIEW", username,
+                f"Explicit metadata recompute completed directory_id={directory_id}",
+            )
+        except asyncio.CancelledError:
+            try:
+                await Directory.set_metadata_recompute_state(
+                    username, directory_id, "cancelled",
+                    message="Metadata recompute was cancelled during shutdown.",
+                )
+            except Exception:
+                pass
+            raise
+        except Exception as error:
+            message = f"{type(error).__name__}: {str(error)[:400]}"
+            try:
+                await Directory.set_metadata_recompute_state(
+                    username, directory_id, "failed", message=message
+                )
+            except Exception as state_error:
+                write_log(
+                    "ERROR", Database, "DIRECTORY PREVIEW", username,
+                    f"Could not persist recompute failure for directory_id={directory_id}: "
+                    f"{type(state_error).__name__}",
+                )
+            write_log(
+                "ERROR", Database, "DIRECTORY PREVIEW", username,
+                f"Explicit metadata recompute failed directory_id={directory_id}: {message}",
+            )
+        finally:
+            if _DIRECTORY_PREVIEW_REBUILD_TASKS.get(key) is asyncio.current_task():
+                _DIRECTORY_PREVIEW_REBUILD_TASKS.pop(key, None)
+
+    task = asyncio.create_task(
+        run_rebuild(), name=f"directory-preview-rebuild-{directory_id}"
+    )
+    _DIRECTORY_PREVIEW_REBUILD_TASKS[key] = task
+    _DIRECTORY_PREVIEW_BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
+    return True
 
 
 async def shutdown_directory_preview_workers() -> None:
