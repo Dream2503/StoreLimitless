@@ -43,6 +43,10 @@ class LoginRequest(BaseModel):
     password: str
 
 
+LoginStatistics = dict[str, dict[str, int]]
+LoginProfile = dict[str, str | int | LoginStatistics]
+
+
 @router.post("/register")
 async def register(user: User) -> JSONResponse:
     """Register a new user after validating and hashing the password."""
@@ -84,7 +88,7 @@ async def register(user: User) -> JSONResponse:
 
 
 @router.post("/login")
-async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], dict[str, str | int]]:
+async def login(credentials: LoginRequest, request: Request) -> tuple[dict[str, str], LoginProfile]:
     """Authenticate a user and return its token plus minimal Home bootstrap metadata."""
 
     username = credentials.username
