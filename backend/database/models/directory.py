@@ -363,6 +363,67 @@ class Directory(StoreLimitlessModel):
 
 
     @classmethod
+    async def set_metadata_recompute_state(
+        cls, username: str, directory_id: int, status: str,
+        *, message: str | None = None,
+    ) -> None:
+        """Persist the state of an explicit directory metadata rebuild."""
+        import json
+
+        allowed = {"processing", "complete", "failed", "cancelled"}
+        if status not in allowed:
+            raise ValueError(f"Unsupported directory metadata recompute status: {status}")
+
+        now = datetime.now(timezone.utc)
+        with POOL.connection() as connection:
+            try:
+                row = connection.execute(
+                    """
+                    SELECT metadata FROM public.directories
+                    WHERE id = %s AND username = %s AND deleted_at IS NULL
+                    FOR UPDATE;
+                    """,
+                    (directory_id, username),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Directory no longer exists for this user")
+
+                metadata = dict(row.get("metadata") or {})
+                previous = dict(metadata.get("recompute") or {})
+                recompute = {
+                    "status": status,
+                    "requested_at": previous.get("requested_at") or now.isoformat(),
+                    "updated_at": now.isoformat(),
+                }
+                if status in {"complete", "failed", "cancelled"}:
+                    recompute["finished_at"] = now.isoformat()
+                if message:
+                    recompute["message"] = str(message)[:500]
+                metadata["recompute"] = recompute
+                if status == "processing":
+                    metadata["status"] = "processing"
+                elif status == "failed":
+                    metadata["status"] = "failed"
+                elif status == "complete":
+                    metadata["status"] = "ready" if metadata.get("archives") else "empty"
+                elif status == "cancelled":
+                    metadata["status"] = "stale" if metadata.get("archives") else "empty"
+
+                connection.execute(
+                    "UPDATE public.directories SET metadata = %s::jsonb WHERE id = %s AND username = %s",
+                    (json.dumps(metadata), directory_id, username),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+        directory = await cls.get(username, did=directory_id)
+        if directory is not None:
+            directory.metadata = metadata
+            await MemoryManager.set(f"user:{username}:directories", directory)
+
+    @classmethod
     async def set_preview_job(
         cls, username: str, directory_id: int, file_id: int, status: str,
         *, message: str | None = None,
