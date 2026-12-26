@@ -295,6 +295,54 @@ async def stream_directory_metadata(did: int, user: User = Depends(get_current_u
     )
 
 
+@router.post("/directory/{did}/metadata/recompute", status_code=202)
+async def request_directory_metadata_recompute(
+    did: int,
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Queue an authenticated rebuild of one directory's metadata archive."""
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.id is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Directory not found")
+
+    from core.directory_metadata import schedule_directory_archive_rebuild
+
+    scheduled = await schedule_directory_archive_rebuild(user.username, did)
+    metadata = await _refresh_directory_preview_pointer(directory)
+    recompute = metadata.get("recompute") or {}
+    return {
+        "directory_id": did,
+        "status": str(recompute.get("status") or metadata.get("status") or "processing"),
+        "scheduled": scheduled,
+        "generation": max(0, int(metadata.get("generation") or 0)),
+        "message": (
+            "Directory metadata recompute queued."
+            if scheduled else "A directory metadata recompute is already running."
+        ),
+    }
+
+
+@router.get("/directory/{did}/metadata/recompute")
+async def get_directory_metadata_recompute_status(
+    did: int,
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    """Return the durable status of an explicit directory metadata rebuild."""
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.id is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Directory not found")
+
+    metadata = await _refresh_directory_preview_pointer(directory)
+    recompute = metadata.get("recompute") or {}
+    return {
+        "directory_id": did,
+        "status": str(recompute.get("status") or "idle"),
+        "message": str(recompute.get("message") or ""),
+        "generation": max(0, int(metadata.get("generation") or 0)),
+        "metadata": metadata,
+    }
+
+
 @router.get("/directory/{did}/metadata/assets/{fid}/{asset_name}")
 async def get_directory_metadata_asset(
     did: int, fid: int, asset_name: str,
