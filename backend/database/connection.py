@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import TypeAlias
 
+from backend.database.migration_paths import resolve_directory_preview_schema_migration_path
 from core.config import IS_ANDROID
 from core.utils.env import DATABASE_URL
 
@@ -293,16 +295,10 @@ def _ensure_preview_metadata_schema(connection) -> None:
     if ready and ready["ready"]:
         return
 
-    migration_path = (
-        Path(__file__).resolve().parents[2]
-        / "supabase" / "migrations"
-        / "20261225030000_directory_preview_schema_cleanup.sql"
+    migration_path = resolve_directory_preview_schema_migration_path(
+        __file__,
+        os.environ.get("STORELIMITLESS_DIRECTORY_PREVIEW_MIGRATION_PATH"),
     )
-    if not migration_path.is_file():
-        raise RuntimeError(
-            "The directory preview schema migration is missing. "
-            "Restore the supabase/migrations directory and restart StoreLimitless."
-        )
     sql = migration_path.read_text(encoding="utf-8")
     sql = sql.replace("BEGIN;", "", 1)
     sql = sql.rsplit("COMMIT;", 1)[0]

@@ -17,6 +17,8 @@ import java.io.FileOutputStream
 internal object EmbeddedPythonRuntime {
     private const val TAG = "StoreLimitlessPython"
     private const val FRONTEND_DIR = "frontend-dist"
+    private const val DIRECTORY_PREVIEW_MIGRATION_ASSET =
+        "runtime/migrations/20261225030000_directory_preview_schema_cleanup.sql"
     @Volatile private var module: PyObject? = null
     @Volatile private var directoryRenderer: AndroidBhadooRenderer? = null
 
@@ -34,6 +36,8 @@ internal object EmbeddedPythonRuntime {
             )
         }
         val buildInfo = readBuildInfo(app)
+        val previewMigration = installDirectoryPreviewMigration(app)
+        config.put("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", previewMigration.absolutePath)
 
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(app))
@@ -212,6 +216,53 @@ internal object EmbeddedPythonRuntime {
         } finally {
             temporary.delete()
         }
+    }
+
+    private fun installDirectoryPreviewMigration(context: Context): File {
+        val directory = File(context.filesDir, "schema-migrations")
+        check(directory.mkdirs() || directory.isDirectory) {
+            "Could not create StoreLimitless private schema-migration directory."
+        }
+
+        val filename = DIRECTORY_PREVIEW_MIGRATION_ASSET.substringAfterLast('/')
+        val destination = File(directory, filename)
+        val temporary = File(directory, "$filename.tmp")
+        val contents = try {
+            context.assets.open(DIRECTORY_PREVIEW_MIGRATION_ASSET).use { it.readBytes() }
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "The APK is missing its directory preview schema migration. Rebuild StoreLimitless with the current Android builder.",
+                error
+            )
+        }
+        check(contents.isNotEmpty()) {
+            "The APK contains an empty directory preview schema migration."
+        }
+
+        if (destination.isFile && destination.readBytes().contentEquals(contents)) {
+            return destination
+        }
+
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(contents)
+                output.fd.sync()
+            }
+            if (destination.exists()) {
+                check(destination.delete()) {
+                    "Could not replace the installed directory preview schema migration."
+                }
+            }
+            check(temporary.renameTo(destination)) {
+                "Could not install the directory preview schema migration."
+            }
+            check(destination.isFile && destination.length() == contents.size.toLong()) {
+                "The installed directory preview schema migration is incomplete."
+            }
+        } finally {
+            temporary.delete()
+        }
+        return destination
     }
 
     private fun readBuildInfo(context: Context): JSONObject {

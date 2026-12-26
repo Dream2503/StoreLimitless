@@ -62,6 +62,9 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     config = json.loads(config_json)
     database_url = str(config.get("DATABASE_URL", "")).strip()
     secret_key = str(config.get("SECRET_KEY", "")).strip()
+    directory_preview_migration = str(
+        config.get("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", "")
+    ).strip()
 
     if not database_url.startswith(("postgresql://", "postgres://")):
         raise ValueError("DATABASE_URL must be a PostgreSQL connection URL.")
@@ -80,6 +83,14 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     frontend = Path(frontend_dir).expanduser().resolve()
     if not (frontend / "index.html").is_file():
         raise FileNotFoundError(f"Bundled frontend was not installed at {frontend}")
+    migration_file = None
+    if directory_preview_migration:
+        migration_file = Path(directory_preview_migration).expanduser().resolve()
+        if not migration_file.is_file():
+            raise FileNotFoundError(
+                "The bundled directory preview schema migration was not installed at "
+                f"{migration_file}"
+            )
 
     # Mirror the desktop layout: transfer owns all temporary/cache data,
     # while logs stay directly under app_data.
@@ -111,6 +122,10 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "XDG_CACHE_HOME": str(cache_dir),
         "TMPDIR": str(temp_dir),
     }
+    if migration_file is not None:
+        values["STORELIMITLESS_DIRECTORY_PREVIEW_MIGRATION_PATH"] = str(migration_file)
+    else:
+        os.environ.pop("STORELIMITLESS_DIRECTORY_PREVIEW_MIGRATION_PATH", None)
     os.environ.update(values)
 
     # Chaquopy does not reliably expose Android's system CA store to OpenSSL.

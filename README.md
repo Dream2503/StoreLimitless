@@ -1608,6 +1608,8 @@ Android-compatible dependencies, and the Android native shell.
 
 At startup it first attempts to discover and verify the hosted API through the CDN registry. When the hosted API is reachable it uses the bundled React assets and communicates directly with the current Quick Tunnel. If the hosted backend is unavailable, it can launch its embedded local runtime.
 
+The LOCAL APK also bundles the directory-preview database migration required by older PostgreSQL schemas. The Android shell installs that SQL asset into app-private storage before the embedded Python backend starts and passes the installed path explicitly to the database layer. This is intentional: the Chaquopy runtime does not contain the repository's `supabase/migrations` directory. The Android builder verifies that the packaged SQL matches the checked-in migration, and includes it in the backend fingerprint so a migration change produces a new APK version. Do not work around a startup failure by skipping the schema migration or by editing the database manually.
+
 ### Local-server architecture
 
 When the APK selects LOCAL fallback, it starts both StoreLimitless servers inside the Android

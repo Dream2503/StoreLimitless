@@ -36,6 +36,14 @@ GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
 CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
 GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
+DIRECTORY_PREVIEW_MIGRATION_SOURCE = (
+    ROOT / "supabase" / "migrations"
+    / "20261225030000_directory_preview_schema_cleanup.sql"
+)
+GENERATED_DIRECTORY_PREVIEW_MIGRATION = (
+    GENERATED_RUNTIME_ASSETS / "migrations"
+    / DIRECTORY_PREVIEW_MIGRATION_SOURCE.name
+)
 GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
 APK_OUTPUT_DIR = ROOT / "build" / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
@@ -198,6 +206,30 @@ def write_text_if_changed(path: Path, content: str, encoding: str = "utf-8") -> 
     path.write_text(content, encoding=encoding)
 
 
+def prepare_directory_preview_migration_asset() -> Path:
+    """Copy the required schema migration byte-for-byte into the APK assets."""
+    source = DIRECTORY_PREVIEW_MIGRATION_SOURCE
+    if not source.is_file():
+        raise SystemExit(f"Required Android database migration is missing: {source}")
+    try:
+        migration_bytes = source.read_bytes()
+    except OSError as error:
+        raise SystemExit(f"Could not read required Android database migration {source}: {error}") from error
+    if not migration_bytes.strip():
+        raise SystemExit(f"Required Android database migration is empty: {source}")
+
+    destination = GENERATED_DIRECTORY_PREVIEW_MIGRATION
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.is_file() or destination.read_bytes() != migration_bytes:
+        temporary = destination.with_name(destination.name + ".tmp")
+        try:
+            temporary.write_bytes(migration_bytes)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return destination
+
+
 def fingerprint_sources(paths: list[Path]) -> str:
     """Hash source files deterministically, including their relative paths."""
     digest = hashlib.sha256()
@@ -232,6 +264,7 @@ def android_source_fingerprint() -> str:
     return fingerprint_sources([
         ROOT / "backend",
         ROOT / "core",
+        DIRECTORY_PREVIEW_MIGRATION_SOURCE,
         ROOT / "android" / "app" / "src" / "main" / "python",
         ROOT / "android" / "app" / "src" / "main" / "java",
         ROOT / "android" / "app" / "src" / "main" / "res",
@@ -261,6 +294,7 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
     backend_fingerprint = fingerprint_sources([
         ROOT / "backend",
         ROOT / "core",
+        DIRECTORY_PREVIEW_MIGRATION_SOURCE,
         ROOT / "android" / "app" / "src" / "main" / "python",
         ROOT / "android" / "app" / "src" / "main" / "java",
         ROOT / "android" / "app" / "src" / "main" / "res",
@@ -405,6 +439,7 @@ def main() -> int:
 
     config = load_environment()
     GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
+    prepare_directory_preview_migration_asset()
     # Keep any legacy generated files untouched. Gradle packages only the
     # runtime asset paths configured explicitly in android/app/build.gradle.kts.
     if not CA_CERT_SOURCE.is_file():
@@ -496,6 +531,18 @@ def main() -> int:
         if archive.read(certificate_asset) != GENERATED_CA_CERT.read_bytes():
             raise SystemExit(
                 "The Supabase root CA in the APK does not match the source certificate."
+            )
+        migration_asset = (
+            "assets/runtime/migrations/"
+            "20261225030000_directory_preview_schema_cleanup.sql"
+        )
+        if migration_asset not in names:
+            raise SystemExit(
+                f"The APK is missing {migration_asset}. Check the generated runtime asset source."
+            )
+        if archive.read(migration_asset) != DIRECTORY_PREVIEW_MIGRATION_SOURCE.read_bytes():
+            raise SystemExit(
+                "The directory preview schema migration in the APK does not match the repository source."
             )
 
     APK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
