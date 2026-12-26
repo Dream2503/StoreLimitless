@@ -308,7 +308,7 @@ class TorrentSelectiveStorageTests(unittest.TestCase):
 
             piece_length = 16 * 1024
             all_payload = payloads["a.bin"] + payloads["b.bin"]
-            creator = _create_test_torrent(payloads, piece_length, flags=lt.create_torrent_flags_t.v1_only)
+            creator = _create_test_torrent(payloads, piece_length, flags=lt.create_torrent.v1_only)
             for piece in range((len(all_payload) + piece_length - 1) // piece_length):
                 start = piece * piece_length
                 creator.set_hash(piece, hashlib.sha1(all_payload[start:start + piece_length]).digest())
