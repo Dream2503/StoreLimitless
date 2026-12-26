@@ -36,7 +36,8 @@ def test_startup_reruns_directory_migration_while_legacy_counter_function_exists
 
     assert "AND NOT EXISTS (" in readiness
     assert f"proc.proname = '{TRIGGER_FUNCTION}'" in readiness
-    assert "migration_path.read_text(encoding=\"utf-8\")" in readiness
+    assert "resolve_directory_preview_schema_migration_path(" in readiness
+    assert "sql = migration_path.read_text(encoding=\"utf-8\")" in connection
 
 
 def test_directory_counter_cleanup_does_not_broadly_drop_json_statistics_triggers():
