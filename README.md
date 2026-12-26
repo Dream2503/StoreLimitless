@@ -2096,7 +2096,7 @@ This project should be treated as a self-hosted application that requires securi
 
 Each directory has its own metadata ZIP archive pointer in `public.directories.metadata`. An archive contains only files directly inside that directory: compressed image thumbnails, the first PDF page, short text previews, video technical metadata from FFprobe, and a muted low-resolution video montage assembled from nine one-second samples at 10% through 90%. Child folders are not traversed; each child directory gets its own archive when opened or backfilled.
 
-The dashboard's normal tree/login response does not download these archives. Opening a directory first renders the ordinary listing, then an authenticated NDJSON stream delivers each file's preview metadata and asset URLs. Grid mode displays thumbnails/text previews and plays video montages on hover; list mode remains unchanged.
+The dashboard's normal tree/login response does not download these archives. Opening a directory first renders the ordinary listing, then an authenticated NDJSON stream delivers each file's preview metadata and asset URLs. Thumbnail images are fetched in authenticated POST batches of at most 16 file IDs; each completed response makes those thumbnails available together. Grid mode keeps static thumbnails visible and overlays video montages only while a mouse pointer hovers a card. Touch scrolling does not auto-start montages; list mode remains unchanged.
 
 Install dependencies with `pip install -r requirements.txt`, ensure `ffmpeg` and `ffprobe` are available on the host, and configure the same local `core/utils/env.py` settings used by the backend. Then run from the repository root:
 

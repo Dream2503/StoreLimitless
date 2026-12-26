@@ -580,6 +580,108 @@ export default function useDashboardData(currentFolder, navigate) {
             void (async () => {
                 let reader = null;
                 try {
+                    const loadThumbnailBatch = async (batch) => {
+                        if (!batch.length || streamController.signal.aborted
+                            || getToken() !== token || requestVersion !== treeVersionRef.current) return;
+                        const batchIds = new Set(batch.map((item) => item.fileId));
+                        const requestsById = new Map(batch.map((item) => [item.fileId, item]));
+                        const batchResponse = await fetch(
+                            `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/batch`,
+                            {
+                                method: "POST",
+                                headers: {
+                                    Authorization: `Bearer ${token}`,
+                                    "Content-Type": "application/json",
+                                },
+                                body: JSON.stringify({
+                                    file_ids: batch.map((item) => Number(item.fileId)),
+                                    generation: Number(result.metadata?.generation || 0),
+                                }),
+                                cache: "no-store",
+                                signal: streamController.signal,
+                            }
+                        );
+                        if (batchResponse.status === 401) {
+                            const error = new Error("Your session has expired. Please sign in again.");
+                            error.status = 401;
+                            throw error;
+                        }
+                        if (!batchResponse.ok) {
+                            throw new Error(`Thumbnail batch request failed (${batchResponse.status}).`);
+                        }
+
+                        const binary = await batchResponse.arrayBuffer();
+                        if (binary.byteLength < 4) throw new Error("Thumbnail batch response is incomplete.");
+                        const headerLength = new DataView(binary).getUint32(0, false);
+                        if (headerLength > binary.byteLength - 4) {
+                            throw new Error("Thumbnail batch response header is invalid.");
+                        }
+                        const header = JSON.parse(
+                            new TextDecoder().decode(new Uint8Array(binary, 4, headerLength))
+                        );
+                        if (Number(header.generation) !== Number(result.metadata?.generation || 0)
+                            || !Array.isArray(header.items)) {
+                            throw new Error("Thumbnail batch response generation or manifest is invalid.");
+                        }
+
+                        let payloadOffset = 4 + headerLength;
+                        const parsedAssets = [];
+                        const seenIds = new Set();
+                        for (const item of header.items) {
+                            const fileId = String(item.file_id ?? "");
+                            const size = Number(item.size);
+                            if (!batchIds.has(fileId) || seenIds.has(fileId)
+                                || !Number.isSafeInteger(size) || size <= 0
+                                || payloadOffset + size > binary.byteLength) {
+                                throw new Error("Thumbnail batch response contains an invalid asset entry.");
+                            }
+                            parsedAssets.push({
+                                request: requestsById.get(fileId),
+                                contentType: item.content_type || "image/webp",
+                                bytes: binary.slice(payloadOffset, payloadOffset + size),
+                            });
+                            seenIds.add(fileId);
+                            payloadOffset += size;
+                        }
+                        if (payloadOffset !== binary.byteLength) {
+                            throw new Error("Thumbnail batch response has trailing data.");
+                        }
+
+                        const loadedThumbnails = new Map();
+                        for (const asset of parsedAssets) {
+                            const objectUrl = URL.createObjectURL(new Blob(
+                                [asset.bytes], {type: asset.contentType}
+                            ));
+                            previewAssetCacheRef.current.set(asset.request.url, objectUrl);
+                            previewObjectUrlsRef.current.add(objectUrl);
+                            loadedThumbnails.set(asset.request.fileId, {
+                                objectUrl, url: asset.request.url,
+                            });
+                        }
+                        if (getToken() !== token || streamController.signal.aborted
+                            || requestVersion !== treeVersionRef.current) {
+                            for (const [fileId, loaded] of loadedThumbnails) {
+                                URL.revokeObjectURL(loaded.objectUrl);
+                                previewObjectUrlsRef.current.delete(loaded.objectUrl);
+                                previewAssetCacheRef.current.delete(requestsById.get(fileId)?.url);
+                            }
+                            return;
+                        }
+                        setFiles((current) => current.map((item) => {
+                            const loaded = loadedThumbnails.get(String(item.id));
+                            return loaded && item.preview_assets?.thumbnail_url === loaded.url
+                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: loaded.objectUrl}}
+                                : item;
+                        }));
+                    };
+
+                    const flushThumbnailBatch = async () => {
+                        const batch = [...thumbnailRequests.values()].slice(0, 16);
+                        if (!batch.length) return;
+                        for (const item of batch) thumbnailRequests.delete(item.fileId);
+                        await loadThumbnailBatch(batch);
+                    };
+
                     const response = await fetch(
                         `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/stream`,
                         {headers: {Authorization: `Bearer ${token}`}, cache: "no-store", signal: streamController.signal}
@@ -672,6 +774,9 @@ export default function useDashboardData(currentFolder, navigate) {
                                         thumbnailRequests.set(String(event.file_id), {
                                             fileId: String(event.file_id), url: thumbnailUrl,
                                         });
+                                        if (thumbnailRequests.size >= 16) {
+                                            await flushThumbnailBatch();
+                                        }
                                     }
                                 }
                                 if (videoPreviewUrl && !streamController.signal.aborted) {
@@ -710,88 +815,12 @@ export default function useDashboardData(currentFolder, navigate) {
                         }
                     }
 
-                    // Fetch thumbnails in groups of 16 rather than one GET per file.
-                    // Process sequentially to bound response memory and support abort.
-                    const pendingThumbnails = [...thumbnailRequests.values()];
-                    for (let offset = 0; offset < pendingThumbnails.length; offset += 16) {
-                        if (streamController.signal.aborted || getToken() !== token
-                            || requestVersion !== treeVersionRef.current) break;
-                        const batch = pendingThumbnails.slice(offset, offset + 16);
-                        const batchIds = new Set(batch.map((item) => item.fileId));
-                        const batchResponse = await fetch(
-                            `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/batch`,
-                            {
-                                method: "POST",
-                                headers: {
-                                    Authorization: `Bearer ${token}`,
-                                    "Content-Type": "application/json",
-                                },
-                                body: JSON.stringify({
-                                    file_ids: batch.map((item) => Number(item.fileId)),
-                                    generation: Number(result.metadata?.generation || 0),
-                                }),
-                                cache: "no-store",
-                                signal: streamController.signal,
-                            }
-                        );
-                        if (batchResponse.status === 401) {
-                            const error = new Error("Your session has expired. Please sign in again.");
-                            error.status = 401;
-                            throw error;
-                        }
-                        if (!batchResponse.ok) {
-                            throw new Error(`Thumbnail batch request failed (${batchResponse.status}).`);
-                        }
-                        const binary = await batchResponse.arrayBuffer();
-                        if (binary.byteLength < 4) throw new Error("Thumbnail batch response is incomplete.");
-                        const headerLength = new DataView(binary).getUint32(0, false);
-                        if (headerLength > binary.byteLength - 4) {
-                            throw new Error("Thumbnail batch response header is invalid.");
-                        }
-                        const header = JSON.parse(
-                            new TextDecoder().decode(new Uint8Array(binary, 4, headerLength))
-                        );
-                        if (Number(header.generation) !== Number(result.metadata?.generation || 0)
-                            || !Array.isArray(header.items)) {
-                            throw new Error("Thumbnail batch response generation or manifest is invalid.");
-                        }
-
-                        let payloadOffset = 4 + headerLength;
-                        const loadedThumbnails = new Map();
-                        for (const item of header.items) {
-                            const fileId = String(item.file_id ?? "");
-                            const size = Number(item.size);
-                            if (!batchIds.has(fileId) || !Number.isSafeInteger(size) || size < 0
-                                || payloadOffset + size > binary.byteLength) {
-                                throw new Error("Thumbnail batch response contains an invalid asset entry.");
-                            }
-                            const bytes = binary.slice(payloadOffset, payloadOffset + size);
-                            payloadOffset += size;
-                            const objectUrl = URL.createObjectURL(new Blob(
-                                [bytes], {type: item.content_type || "image/webp"}
-                            ));
-                            const request = batch.find((entry) => entry.fileId === fileId);
-                            if (!request) {
-                                URL.revokeObjectURL(objectUrl);
-                                continue;
-                            }
-                            previewAssetCacheRef.current.set(request.url, objectUrl);
-                            previewObjectUrlsRef.current.add(objectUrl);
-                            loadedThumbnails.set(fileId, {objectUrl, url: request.url});
-                        }
-                        if (payloadOffset !== binary.byteLength) {
-                            throw new Error("Thumbnail batch response has trailing data.");
-                        }
-                        if (getToken() !== token) {
-                            for (const {objectUrl} of loadedThumbnails.values()) URL.revokeObjectURL(objectUrl);
-                            break;
-                        }
-                        setFiles((current) => current.map((item) => {
-                            const loaded = loadedThumbnails.get(String(item.id));
-                            return loaded && item.preview_assets?.thumbnail_url === loaded.url
-                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: loaded.objectUrl}}
-                                : item;
-                        }));
+                    // Flush the final partial group (1-15 thumbnails) after the stream ends.
+                    while (thumbnailRequests.size > 0
+                        && !streamController.signal.aborted
+                        && getToken() === token
+                        && requestVersion === treeVersionRef.current) {
+                        await flushThumbnailBatch();
                     }
 
                     if (!streamController.signal.aborted && getToken() === token

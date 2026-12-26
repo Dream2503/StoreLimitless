@@ -104,48 +104,6 @@ export default function DashboardWorkspace(props) {
         }
     });
     const [hoveredPreviewId, setHoveredPreviewId] = useState(null);
-    const [mobileVisiblePreviewIds, setMobileVisiblePreviewIds] = useState(() => new Set());
-    const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia("(max-width: 767px)").matches);
-    useEffect(() => {
-        const media = window.matchMedia("(max-width: 767px)");
-        const update = () => setIsMobileViewport(media.matches);
-        update();
-        media.addEventListener?.("change", update);
-        return () => media.removeEventListener?.("change", update);
-    }, []);
-    useEffect(() => {
-        if (!isMobileViewport || fileViewMode !== "grid" || typeof IntersectionObserver === "undefined") {
-            setMobileVisiblePreviewIds(new Set());
-            return undefined;
-        }
-        const cards = document.querySelectorAll("[data-mobile-video-preview='true']");
-        const observer = new IntersectionObserver((entries) => {
-            setMobileVisiblePreviewIds(previous => {
-                const next = new Set(previous);
-                for (const entry of entries) {
-                    const id = String(entry.target.dataset.selectionId || "").replace(/^file:/, "");
-                    if (!id) continue;
-                    if (entry.isIntersecting && entry.intersectionRatio >= 0.15) next.add(id);
-                    else next.delete(id);
-                }
-                if (next.size === previous.size && [...next].every(id => previous.has(id))) return previous;
-                return next;
-            });
-        }, {threshold: [0, 0.15, 0.5]});
-        cards.forEach(card => observer.observe(card));
-        return () => observer.disconnect();
-    }, [isMobileViewport, fileViewMode, props.filteredFiles]);
-
-    useEffect(() => {
-        if (!isMobileViewport || fileViewMode !== "grid" || mobileVisiblePreviewIds.size === 0) return;
-        const files = Array.isArray(props.filteredFiles) ? props.filteredFiles : [];
-        for (const file of files) {
-            if (mobileVisiblePreviewIds.has(String(file.id)) &&
-                file.preview_assets?.video_preview_url && !file.preview_assets?.video_preview) {
-                void props.onLoadVideoPreview?.(file);
-            }
-        }
-    }, [isMobileViewport, fileViewMode, mobileVisiblePreviewIds, props.filteredFiles, props.onLoadVideoPreview]);
 
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
@@ -696,16 +654,12 @@ export default function DashboardWorkspace(props) {
                                 const preview = file.preview || {};
                                 const assets = file.preview_assets || {};
                                 const isHovered = String(hoveredPreviewId) === String(file.id);
-                                const isMobileVisible = mobileVisiblePreviewIds.has(String(file.id));
-                                const isPreviewActive = isMobileViewport
-                                    ? fileViewMode === "grid" && isMobileVisible
-                                    : isHovered;
+                                const isPreviewActive = isHovered;
                                 const thumbnail = assets.thumbnail;
                                 const videoPreview = assets.video_preview;
                                 const textPreview = preview.text_preview_content;
                                 const descriptionLabel = formatFileDescription(file.description);
                                 return <div key={file.id}
-                                    data-mobile-video-preview={preview.kind === "video" ? "true" : undefined}
                                     data-selection-id={itemKey}
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
@@ -717,16 +671,24 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    onMouseEnter={() => {
+                                    onPointerEnter={(event) => {
+                                        if (event.pointerType !== "mouse") return;
                                         setHoveredPreviewId(file.id);
                                         if (assets.video_preview_url && !videoPreview) {
                                             void onLoadVideoPreview?.(file);
                                         }
                                     }}
-                                    onMouseLeave={() => setHoveredPreviewId(null)}
+                                    onPointerLeave={(event) => {
+                                        if (event.pointerType === "mouse") setHoveredPreviewId(null);
+                                    }}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
-                                        {isPreviewActive && videoPreview ? <video key={videoPreview} src={videoPreview}
+                                        {thumbnail ? <img
+                                            src={thumbnail} alt="" loading="lazy" decoding="async"
+                                            className="h-full w-full object-cover"/> : textPreview ? <pre
+                                            className="h-full w-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[10px] leading-relaxed text-[#a9b9ad]">{textPreview}</pre> : <span
+                                            className={"material-symbols-outlined text-[52px] " + color} aria-hidden="true">{icon}</span>}
+                                        {isPreviewActive && videoPreview && <video key={videoPreview} src={videoPreview}
                                             ref={(node) => {
                                                 if (!node) return;
                                                 // Each visible card owns an independent looping preview.
@@ -763,11 +725,7 @@ export default function DashboardWorkspace(props) {
                                                 console.warn("Video preview playback failed:", node.error?.message || "Unknown media error");
                                             }}
                                             muted playsInline preload="auto"
-                                            className="h-full w-full object-cover"/> : thumbnail ? <img
-                                            src={thumbnail} alt="" loading="lazy" decoding="async"
-                                            className="h-full w-full object-cover"/> : textPreview ? <pre
-                                            className="h-full w-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[10px] leading-relaxed text-[#a9b9ad]">{textPreview}</pre> : <span
-                                            className={"material-symbols-outlined text-[52px] " + color} aria-hidden="true">{icon}</span>}
+                                            className="absolute inset-0 z-10 h-full w-full object-cover"/>}
                                         {preview.kind === "video" && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white/85">VIDEO</span>}
                                         {file.preview_processing?.status === "processing" && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREPARING PREVIEW</span>}
                                         {(file.preview_processing?.status === "failed" || file.preview?.preview_error || file.preview?.preview_warnings?.video_preview || (preview.kind === "video" && !assets.thumbnail_url && !assets.video_preview_url && !file.preview_processing)) && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREVIEW UNAVAILABLE</span>}
