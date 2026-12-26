@@ -339,23 +339,21 @@ async def generate_range_video_preview(
         "type": str(file_record.get("type") or ""),
         "size": max(0, int(file_record.get("size") or 0)),
         "kind": "video",
-        "video_metadata": {"preview_strategy": "public_share_http_range" if source_url else "matroska_http_range"},
+        "video_metadata": {"preview_strategy": "matroska_http_range"},
     }
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
     else:
         try:
             async with AsyncExitStack() as stack:
-                range_source = None
-                if source_url:
-                    await _validate_preview_stream_url(source_url)
-                    input_url = source_url
-                else:
-                    report("range_server_starting", source="discord_chunks")
-                    range_source = await stack.enter_async_context(
-                        DiscordRangeVideoSource(file, max_bytes=max_bytes)
-                    )
-                    input_url = range_source.url
+                report("range_server_starting", source="discord_chunks")
+                range_source = await stack.enter_async_context(
+                    DiscordRangeVideoSource(file, max_bytes=max_bytes)
+                )
+                # Prefer the authoritative Discord-backed range source. A public
+                # URL remains accepted for existing callers, but backfills never
+                # need to resolve the file a second time through public_slug.
+                input_url = range_source.url
 
                 report("ffprobe_started", source="discord_range" if range_source else "public_stream")
                 probe = await asyncio.to_thread(_run, [
