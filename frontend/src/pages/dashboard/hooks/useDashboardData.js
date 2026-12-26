@@ -455,7 +455,8 @@ export default function useDashboardData(currentFolder, navigate) {
     /**
      * Refresh one directory from PostgreSQL after navigation or a local write.
      */
-    const refreshDirectory = useCallback(async (requestedPath) => {
+    const refreshDirectory = useCallback(async (requestedPath, options = {}) => {
+        const forcePreviewRefresh = Boolean(options?.forcePreviewRefresh);
         const path = normalizeDirectoryPath(requestedPath);
         const pendingFullFetch = fullFetchPromiseRef.current;
         if (pendingFullFetch) {
@@ -555,7 +556,11 @@ export default function useDashboardData(currentFolder, navigate) {
         // It is immutable in normal use, so navigation must not keep asking the
         // backend whether thumbnails changed. An unfinished stream is retried.
         const previewDirectoryKey = String(targetDirectoryId ?? path);
-        const shouldLoadPreviewMetadata = !completedPreviewDirectoriesRef.current.has(previewDirectoryKey);
+        if (forcePreviewRefresh) {
+            completedPreviewDirectoriesRef.current.delete(previewDirectoryKey);
+        }
+        const shouldLoadPreviewMetadata = forcePreviewRefresh
+            || !completedPreviewDirectoriesRef.current.has(previewDirectoryKey);
         if (shouldLoadPreviewMetadata) {
             // Stop only an unfinished previous stream. Asset downloads themselves
             // are deliberately independent and survive directory navigation.
