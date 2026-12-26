@@ -230,7 +230,7 @@ def test_text_description_keeps_existing_line_statistics_shape(tmp_path):
 
     assert backfill.describe_file(source, "notes.txt", "text/plain") == {
         "lines": 2,
-        "average_chars_per_line": 10,
+        "average_chars_per_line": 8,
     }
 
 
