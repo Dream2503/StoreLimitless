@@ -575,6 +575,9 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
     useEffect(() => {
         const container = containerRef.current;
         if (!container) return undefined;
+        // The page layer is conditionally mounted. Keep the actual node touched
+        // by the gesture so cleanup does not reread a mutable ref on unmount.
+        let cleanupLayer = null;
         const geometry = touches => ({
             distance: Math.max(1, Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)),
             x: (touches[0].clientX + touches[1].clientX) / 2,
@@ -585,6 +588,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             if (event.cancelable) event.preventDefault();
             const pageLayer = pageLayerRef.current;
             if (!pageLayer) return;
+            cleanupLayer = pageLayer;
             const point = geometry(event.touches);
             const pages = Array.from(container.querySelectorAll("[data-pdf-page]"));
             const page = pages.find(node => {
@@ -621,6 +625,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             if (event.cancelable) event.preventDefault();
             const pageLayer = pageLayerRef.current;
             if (!pageLayer) return;
+            cleanupLayer = pageLayer;
             const point = geometry(event.touches);
             // Update the final zoom/anchor synchronously. Only the transform
             // write is deferred, so touchend never commits a stale frame.
@@ -650,6 +655,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             if (!pinch) return;
             const pageLayer = pageLayerRef.current;
             if (!pageLayer) return;
+            cleanupLayer = pageLayer;
             if (Math.abs(pinch.previewZoom - pinch.zoom) > 0.001) {
                 anchorRef.current = {
                     page: pinch.page,
@@ -679,7 +685,7 @@ export function PDFDocumentViewer({streamUrl, description, resumeState, onResume
             zoomFrameRef.current = null;
             pinchRef.current = null;
             anchorRef.current = null;
-            const layer = pageLayerRef.current;
+            const layer = cleanupLayer;
             if (layer) {
                 layer.style.transform = "";
                 layer.style.transformOrigin = "";

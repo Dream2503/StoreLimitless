@@ -314,9 +314,10 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
         }
         if (writer.timer !== null) window.clearTimeout(writer.timer);
         writer.timer = window.setTimeout(flushResumeState, 1200);
-    }, [active, fileId, flushResumeState, publicToken, resumeLookup?.available, resumeLookup?.fileId]);
+    }, [active, fileId, flushResumeState, publicToken, resumeLookup?.available, resumeLookup?.fileId, resumeLookup?.resumeState]);
 
     useEffect(() => {
+        const writer = resumeWriterRef.current;
         const onHidden = () => {
             if (document.visibilityState === "hidden") flushResumeState();
         };
@@ -326,7 +327,6 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             flushResumeState();
             window.removeEventListener("pagehide", flushResumeState);
             document.removeEventListener("visibilitychange", onHidden);
-            const writer = resumeWriterRef.current;
             if (writer.timer !== null) {
                 window.clearTimeout(writer.timer);
                 writer.timer = null;
