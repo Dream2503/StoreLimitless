@@ -342,6 +342,49 @@ def test_discord_range_source_requires_explicit_byte_ranges():
     asyncio.run(run())
 
 
+def test_discord_range_source_downloads_each_storage_part_once(monkeypatch):
+    import asyncio
+    from core.discord_storage import Discord
+    from core.directory_metadata import DiscordRangeVideoSource
+
+    monkeypatch.setattr(Discord, "MAX_SIZE", 10)
+
+    class FakeFile:
+        size = 25
+        links = ["part-0", "part-1", "part-2"]
+
+        def __init__(self):
+            self.download_calls = []
+
+        async def ensure_links(self):
+            return None
+
+        async def download_part(self, part_index, expected_size):
+            self.download_calls.append(part_index)
+            start = part_index * 10
+            return bytes(range(start, start + expected_size))
+
+    async def collect(source, start, end):
+        result = bytearray()
+        async for block in source.stream_range(start, end):
+            result.extend(block)
+        return bytes(result)
+
+    async def run():
+        file = FakeFile()
+        source = DiscordRangeVideoSource(file, max_bytes=25)
+        async with source:
+            # The first range crosses all three storage parts.
+            assert await collect(source, 8, 21) == bytes(range(8, 22))
+            # A second seek into an already downloaded part must be disk-only.
+            assert await collect(source, 9, 10) == bytes(range(9, 11))
+            assert file.download_calls == [0, 1, 2]
+            assert source.budget["used"] == 25
+            assert source.budget["parts_downloaded"] == 3
+
+    asyncio.run(run())
+
+
 def test_file_level_range_composes_ranges_across_discord_chunks(monkeypatch):
     import asyncio
     from backend.database.models.file import File
