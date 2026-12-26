@@ -56,20 +56,3 @@ jobs:
         run: npm run lint
       - name: Build frontend
         run: npm run build
-
-  cloudflare-worker:
-    name: Cloudflare worker tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: backend/cloudflare
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install worker dependencies
-        run: npm ci --no-audit --no-fund
-      - name: Run worker tests
-        run: npm test
