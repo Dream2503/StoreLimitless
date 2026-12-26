@@ -497,6 +497,11 @@ class Directory(StoreLimitlessModel):
                     },
                     "archives": archives,
                 }
+                previous_recompute = previous.get("recompute")
+                if isinstance(previous_recompute, dict):
+                    # Keep the explicit request visible until its worker marks
+                    # the durable job complete or failed.
+                    metadata["recompute"] = previous_recompute
                 connection.execute(
                     "UPDATE public.directories SET metadata = %s::jsonb "
                     "WHERE id = %s AND username = %s",
