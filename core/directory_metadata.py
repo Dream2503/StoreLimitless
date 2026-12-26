@@ -339,7 +339,7 @@ async def generate_range_video_preview(
         "type": str(file_record.get("type") or ""),
         "size": max(0, int(file_record.get("size") or 0)),
         "kind": "video",
-        "video_metadata": {"preview_strategy": "matroska_http_range"},
+        "video_metadata": {"preview_strategy": "discord_chunk_http_range"},
     }
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
@@ -347,12 +347,19 @@ async def generate_range_video_preview(
         try:
             async with AsyncExitStack() as stack:
                 report("range_server_starting", source="discord_chunks")
+                await file.ensure_links()
+                expected_size = max(0, int(file.size or 0))
+                expected_parts = (expected_size + int(__import__("core.discord_storage", fromlist=["Discord"]).Discord.MAX_SIZE) - 1) // int(__import__("core.discord_storage", fromlist=["Discord"]).Discord.MAX_SIZE)
+                if len(file.links) != expected_parts:
+                    raise OSError(
+                        f"File {file_record['id']} has {len(file.links)} stored chunks; "
+                        f"expected {expected_parts} for {expected_size} bytes"
+                    )
                 range_source = await stack.enter_async_context(
                     DiscordRangeVideoSource(file, max_bytes=max_bytes)
                 )
-                # Prefer the authoritative Discord-backed range source. A public
-                # URL remains accepted for existing callers, but backfills never
-                # need to resolve the file a second time through public_slug.
+                # Always source preview bytes from the authoritative Discord chunks.
+                # This avoids public-link lookup, routing and worker-cache dependencies.
                 input_url = range_source.url
 
                 report("ffprobe_started", source="discord_range" if range_source else "public_stream")
