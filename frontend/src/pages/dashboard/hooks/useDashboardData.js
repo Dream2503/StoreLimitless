@@ -570,6 +570,7 @@ export default function useDashboardData(currentFolder, navigate) {
             previewStreamControllerRef.current?.abort();
         }
         const streamController = new AbortController();
+        const thumbnailRequests = new Map();
         if (shouldLoadPreviewMetadata) previewStreamControllerRef.current = streamController;
         if (shouldLoadPreviewMetadata
             && targetDirectoryId != null
@@ -668,29 +669,8 @@ export default function useDashboardData(currentFolder, navigate) {
                                                 : item
                                         ));
                                     } else {
-                                        let assetRequest = previewAssetRequestsRef.current.get(thumbnailUrl);
-                                        if (!assetRequest) {
-                                            assetRequest = fetch(thumbnailUrl, {
-                                                headers: {Authorization: `Bearer ${token}`},
-                                                cache: "force-cache",
-                                            }).then(async (assetResponse) => {
-                                                if (!assetResponse.ok) throw new Error(`Thumbnail request failed (${assetResponse.status}).`);
-                                                return URL.createObjectURL(await assetResponse.blob());
-                                            });
-                                            previewAssetRequestsRef.current.set(thumbnailUrl, assetRequest);
-                                        }
-                                        void assetRequest.then((objectUrl) => {
-                                            previewAssetCacheRef.current.set(thumbnailUrl, objectUrl);
-                                            previewObjectUrlsRef.current.add(objectUrl);
-                                            if (getToken() !== token) return;
-                                            setFiles((current) => current.map((item) =>
-                                                String(item.id) === String(event.file_id)
-                                                    && item.preview_assets?.thumbnail_url === thumbnailUrl
-                                                    ? {...item, preview_assets: {...item.preview_assets, thumbnail: objectUrl}}
-                                                    : item
-                                            ));
-                                        }).catch(() => {}).finally(() => {
-                                            previewAssetRequestsRef.current.delete(thumbnailUrl);
+                                        thumbnailRequests.set(String(event.file_id), {
+                                            fileId: String(event.file_id), url: thumbnailUrl,
                                         });
                                     }
                                 }
@@ -702,10 +682,6 @@ export default function useDashboardData(currentFolder, navigate) {
                                 }
                             }
                         }
-                    }
-                    if (!streamController.signal.aborted && getToken() === token
-                        && requestVersion === treeVersionRef.current) {
-                        completedPreviewDirectoriesRef.current.add(previewDirectoryKey);
                     }
                     const finalLine = buffer.trim();
                     if (finalLine && !streamController.signal.aborted) {
@@ -732,6 +708,95 @@ export default function useDashboardData(currentFolder, navigate) {
                                 throw error;
                             }
                         }
+                    }
+
+                    // Fetch thumbnails in groups of 16 rather than one GET per file.
+                    // Process sequentially to bound response memory and support abort.
+                    const pendingThumbnails = [...thumbnailRequests.values()];
+                    for (let offset = 0; offset < pendingThumbnails.length; offset += 16) {
+                        if (streamController.signal.aborted || getToken() !== token
+                            || requestVersion !== treeVersionRef.current) break;
+                        const batch = pendingThumbnails.slice(offset, offset + 16);
+                        const batchIds = new Set(batch.map((item) => item.fileId));
+                        const batchResponse = await fetch(
+                            `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/batch`,
+                            {
+                                method: "POST",
+                                headers: {
+                                    Authorization: `Bearer ${token}`,
+                                    "Content-Type": "application/json",
+                                },
+                                body: JSON.stringify({
+                                    file_ids: batch.map((item) => Number(item.fileId)),
+                                    generation: Number(result.metadata?.generation || 0),
+                                }),
+                                cache: "no-store",
+                                signal: streamController.signal,
+                            }
+                        );
+                        if (batchResponse.status === 401) {
+                            const error = new Error("Your session has expired. Please sign in again.");
+                            error.status = 401;
+                            throw error;
+                        }
+                        if (!batchResponse.ok) {
+                            throw new Error(`Thumbnail batch request failed (${batchResponse.status}).`);
+                        }
+                        const binary = await batchResponse.arrayBuffer();
+                        if (binary.byteLength < 4) throw new Error("Thumbnail batch response is incomplete.");
+                        const headerLength = new DataView(binary).getUint32(0, false);
+                        if (headerLength > binary.byteLength - 4) {
+                            throw new Error("Thumbnail batch response header is invalid.");
+                        }
+                        const header = JSON.parse(
+                            new TextDecoder().decode(new Uint8Array(binary, 4, headerLength))
+                        );
+                        if (Number(header.generation) !== Number(result.metadata?.generation || 0)
+                            || !Array.isArray(header.items)) {
+                            throw new Error("Thumbnail batch response generation or manifest is invalid.");
+                        }
+
+                        let payloadOffset = 4 + headerLength;
+                        const loadedThumbnails = new Map();
+                        for (const item of header.items) {
+                            const fileId = String(item.file_id ?? "");
+                            const size = Number(item.size);
+                            if (!batchIds.has(fileId) || !Number.isSafeInteger(size) || size < 0
+                                || payloadOffset + size > binary.byteLength) {
+                                throw new Error("Thumbnail batch response contains an invalid asset entry.");
+                            }
+                            const bytes = binary.slice(payloadOffset, payloadOffset + size);
+                            payloadOffset += size;
+                            const objectUrl = URL.createObjectURL(new Blob(
+                                [bytes], {type: item.content_type || "image/webp"}
+                            ));
+                            const request = batch.find((entry) => entry.fileId === fileId);
+                            if (!request) {
+                                URL.revokeObjectURL(objectUrl);
+                                continue;
+                            }
+                            previewAssetCacheRef.current.set(request.url, objectUrl);
+                            previewObjectUrlsRef.current.add(objectUrl);
+                            loadedThumbnails.set(fileId, {objectUrl, url: request.url});
+                        }
+                        if (payloadOffset !== binary.byteLength) {
+                            throw new Error("Thumbnail batch response has trailing data.");
+                        }
+                        if (getToken() !== token) {
+                            for (const {objectUrl} of loadedThumbnails.values()) URL.revokeObjectURL(objectUrl);
+                            break;
+                        }
+                        setFiles((current) => current.map((item) => {
+                            const loaded = loadedThumbnails.get(String(item.id));
+                            return loaded && item.preview_assets?.thumbnail_url === loaded.url
+                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: loaded.objectUrl}}
+                                : item;
+                        }));
+                    }
+
+                    if (!streamController.signal.aborted && getToken() === token
+                        && requestVersion === treeVersionRef.current) {
+                        completedPreviewDirectoriesRef.current.add(previewDirectoryKey);
                     }
                 } catch (error) {
                     if (error?.name !== "AbortError") {

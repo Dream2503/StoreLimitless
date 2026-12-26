@@ -72,6 +72,70 @@ def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metadata(tmp_path):
+    import zipfile
+    from types import SimpleNamespace
+    from scripts.backfill_directory_metadata import _read_retry_archive
+
+    sources = []
+    current_files = {}
+    for file_id in range(1, 11):
+        source = tmp_path / f"{file_id}.txt"
+        source.write_text(f"file {file_id}", encoding="utf-8")
+        file_record = {
+            "id": file_id, "name": source.name,
+            "type": "text/plain", "size": source.stat().st_size,
+        }
+        sources.append((file_record, source))
+        current_files[file_id] = SimpleNamespace(
+            id=file_id, name=file_record["name"], type=file_record["type"],
+            size=file_record["size"],
+        )
+
+    archives, _ = build_directory_archives(501, "/home/retry", sources, tmp_path / "complete")
+    manifest = read_archive_manifest(archives[0])
+    broken = tmp_path / "partial.zip"
+    missing_members = {manifest["files"][8]["metadata"], manifest["files"][9]["metadata"]}
+    with zipfile.ZipFile(archives[0], "r") as source_zip, zipfile.ZipFile(broken, "w") as target_zip:
+        for info in source_zip.infolist():
+            if info.filename not in missing_members:
+                target_zip.writestr(info, source_zip.read(info.filename))
+
+    records, assets = _read_retry_archive(broken, 501, current_files)
+
+    assert set(records) == set(range(1, 9))
+    assert set(current_files) - set(records) == {9, 10}
+    assert all(record["metadata"] in assets for record in records.values())
+
+
+def test_retry_archive_reader_rejects_another_directory(tmp_path):
+    from types import SimpleNamespace
+    from scripts.backfill_directory_metadata import _read_retry_archive
+
+    source = tmp_path / "note.txt"
+    source.write_text("valid", encoding="utf-8")
+    archives, _ = build_directory_archives(
+        502, "/home",
+        [({"id": 8, "name": "note.txt", "type": "text/plain", "size": 5}, source)],
+        tmp_path / "package",
+    )
+    with pytest.raises(ValueError, match="another directory"):
+        _read_retry_archive(
+            archives[0], 999,
+            {8: SimpleNamespace(id=8, name="note.txt", type="text/plain", size=5)},
+        )
+
+
+def test_backfill_retry_flag_accepts_optional_directory_id():
+    from scripts.backfill_directory_metadata import parse_args
+
+    assert parse_args(["--retry"]).retry is True
+    assert parse_args(["--retry"]).directory_id is None
+    assert parse_args(["--retry", "--directory-id", "42"]).directory_id == 42
+    with pytest.raises(SystemExit):
+        parse_args(["--retry", "--force"])
+
+
 def test_directory_archive_contains_only_supplied_direct_file_records(tmp_path):
     source = tmp_path / "notes.txt"
     source.write_text("first line\nsecond line\nthird line\n", encoding="utf-8")

@@ -74,6 +74,12 @@ _ZIP_LIST_LIMIT = (
     if int(pydantic.VERSION.split(".", 1)[0]) >= 2
     else {"max_items": 500}
 )
+_PREVIEW_ASSET_BATCH_LIMIT = (
+    {"max_length": 16}
+    if int(pydantic.VERSION.split(".", 1)[0]) >= 2
+    else {"max_items": 16}
+)
+MAX_PREVIEW_THUMBNAIL_BATCH_BYTES = 32 * 1024 * 1024
 
 
 class DirectoryActivityUpdate(BaseModel):
@@ -85,6 +91,13 @@ class ZipDownloadRequest(BaseModel):
 
     file_ids: list[int] = Field(default_factory=list, **_ZIP_LIST_LIMIT)
     folder_ids: list[int] = Field(default_factory=list, **_ZIP_LIST_LIMIT)
+
+
+class DirectoryPreviewAssetBatchRequest(BaseModel):
+    """Thumbnail file IDs requested together for one directory generation."""
+
+    file_ids: list[int] = Field(default_factory=list, **_PREVIEW_ASSET_BATCH_LIMIT)
+    generation: int = Field(ge=0)
 
 
 @router.post("/files/zip-link")
@@ -341,6 +354,88 @@ async def get_directory_metadata_recompute_status(
         "generation": max(0, int(metadata.get("generation") or 0)),
         "metadata": metadata,
     }
+
+
+@router.post("/directory/{did}/metadata/assets/batch")
+async def get_directory_metadata_assets_batch(
+    did: int,
+    payload: DirectoryPreviewAssetBatchRequest,
+    user: User = Depends(get_current_user),
+):
+    """Return up to 16 thumbnails in one authenticated binary response."""
+    import json
+    import tempfile
+    from fastapi.responses import Response
+    from core.config import TRANSFER_PATH
+    from core.directory_metadata import (
+        download_archive_shard, cache_archive_assets, cached_asset_path,
+    )
+
+    file_ids = [int(value) for value in payload.file_ids]
+    if not file_ids or len(file_ids) > 16:
+        raise HTTPException(status_code=422, detail="Request between 1 and 16 file IDs")
+    if any(value <= 0 for value in file_ids) or len(set(file_ids)) != len(file_ids):
+        raise HTTPException(status_code=422, detail="File IDs must be positive and unique")
+
+    directory = await Directory.get(user.username, did=did)
+    if directory is None or directory.id is None or directory.username != user.username:
+        raise HTTPException(status_code=404, detail="Directory not found")
+    current_files = await File.get_all(user.username, directory_id=did)
+    active_ids = {
+        int(item.id) for item in current_files
+        if item.id is not None and item.deleted_at is None
+    }
+    requested_ids = [file_id for file_id in file_ids if file_id in active_ids]
+    metadata = await _refresh_directory_preview_pointer(directory)
+    if (
+        metadata.get("status") not in {"ready", "processing", "failed"}
+        or int(metadata.get("schema_version") or 0) < 2
+    ):
+        raise HTTPException(status_code=404, detail="Directory preview metadata is unavailable")
+    generation = max(0, int(metadata.get("generation") or 0))
+    if payload.generation != generation:
+        raise HTTPException(status_code=409, detail="Directory preview generation changed; reload metadata")
+
+    cache_root = TRANSFER_PATH / "directory-metadata"
+    missing = {
+        file_id for file_id in requested_ids
+        if cached_asset_path(cache_root, did, generation, file_id, "thumbnail") is None
+    }
+    if missing:
+        for archive in metadata.get("archives") or []:
+            if not missing:
+                break
+            with tempfile.TemporaryDirectory(prefix=f"sl-asset-batch-{did}-") as temporary:
+                zip_path = await download_archive_shard(archive, temporary)
+                await to_thread(cache_archive_assets, zip_path, cache_root, did, generation)
+            missing = {
+                file_id for file_id in missing
+                if cached_asset_path(cache_root, did, generation, file_id, "thumbnail") is None
+            }
+
+    descriptors = []
+    payloads = []
+    total_bytes = 0
+    for file_id in requested_ids:
+        cached = cached_asset_path(cache_root, did, generation, file_id, "thumbnail")
+        if cached is None:
+            continue
+        content = await to_thread(cached.read_bytes)
+        if total_bytes + len(content) > MAX_PREVIEW_THUMBNAIL_BATCH_BYTES:
+            raise HTTPException(status_code=413, detail="The thumbnail batch is too large; request fewer files.")
+        descriptors.append({
+            "file_id": file_id, "content_type": "image/webp", "size": len(content),
+        })
+        payloads.append(content)
+        total_bytes += len(content)
+
+    header = json.dumps({"generation": generation, "items": descriptors}, separators=(",", ":")).encode("utf-8")
+    body = len(header).to_bytes(4, "big") + header + b"".join(payloads)
+    return Response(
+        body,
+        media_type="application/vnd.storelimitless.preview-assets-batch",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/directory/{did}/metadata/assets/{fid}/{asset_name}")

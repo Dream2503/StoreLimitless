@@ -2112,7 +2112,17 @@ python -m scripts.backfill_directory_metadata
 
 # Rebuild one directory even if its archive is already marked ready.
 python -m scripts.backfill_directory_metadata --directory-id 123 --force
+
+# Inspect one existing archive and repair only missing/invalid file metadata.
+python -m scripts.backfill_directory_metadata --retry --directory-id 123
+
+# Inspect every active directory; complete archives are left untouched.
+python -m scripts.backfill_directory_metadata --retry
 ```
+
+`--retry` downloads and validates existing ZIP shards, preserves valid per-file metadata and assets, regenerates only missing or invalid entries, then uploads a complete replacement archive set before publishing the new database pointers. Without `--directory-id`, it reconciles every active directory. Use `--dry-run --retry` to build and report replacements without publishing them; `--retry` cannot be combined with `--force`.
+
+Dashboard thumbnails are fetched in authenticated batches of at most 16 file IDs. The directory NDJSON stream remains one request per opened directory, while video montage downloads keep their separate bounded hover/background queue.
 
 The command initializes its own PostgreSQL metadata cache and Discord client. Do not run it at the same time as another StoreLimitless process using the same Discord bot token. The migration `20261225030000_directory_preview_schema_cleanup.sql` removes the old directory count columns and `files.description`; the four account counts are stored together in `users.statistics` JSONB.
 

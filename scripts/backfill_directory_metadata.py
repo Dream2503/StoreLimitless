@@ -14,6 +14,7 @@ import asyncio
 import json
 import re
 import shutil
+import zipfile
 from pathlib import Path
 from threading import Thread
 from time import monotonic
@@ -21,9 +22,12 @@ import tempfile
 
 from core.directory_metadata import (
     _kind,
+    MAX_PREVIEW_ASSET_BYTES,
     BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
     generate_range_video_preview,
     build_directory_archives,
+    download_archive_shard,
+    read_archive_manifest,
     upload_directory_archives,
 )
 
@@ -70,17 +74,27 @@ def _require_video_tools(files) -> None:
         )
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory-id", type=int, help="Process only this directory ID")
     parser.add_argument("--limit", type=int, default=0, help="Maximum number of directories to process")
     parser.add_argument("--dry-run", action="store_true", help="Generate ZIPs and report results without uploading")
     parser.add_argument("--force", action="store_true", help="Rebuild directories that already have ready metadata")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--retry",
+        action="store_true",
+        help=(
+            "Inspect existing ZIP metadata, preserve valid file entries, and regenerate only "
+            "missing or invalid per-file metadata. Without --directory-id, inspect all directories."
+        ),
+    )
+    args = parser.parse_args(argv)
     if args.directory_id is not None and args.directory_id <= 0:
         parser.error("--directory-id must be a positive integer")
     if args.limit < 0:
         parser.error("--limit cannot be negative")
+    if args.retry and args.force:
+        parser.error("--retry and --force are mutually exclusive")
     return args
 
 
@@ -138,7 +152,282 @@ async def _clear_account(username: str) -> None:
     await MemoryManager.delete(f"user:{username}", "User")
 
 
+def _read_retry_archive(archive_path: str | Path, directory_id: int, current_files: dict[int, object]) -> tuple[dict[int, dict], dict[str, bytes]]:
+    """Read only valid current-file entries and their declared ZIP assets."""
+    from core.directory_archive_manager import _safe_member
+
+    manifest = read_archive_manifest(archive_path)
+    if int(manifest.get("directory_id", -1)) != int(directory_id):
+        raise ValueError("Directory preview archive belongs to another directory")
+    records: dict[int, dict] = {}
+    assets: dict[str, bytes] = {}
+    with zipfile.ZipFile(archive_path, "r") as zipped:
+        for raw_record in manifest.get("files") or []:
+            try:
+                file_id = int(raw_record.get("file_id") or 0)
+                current = current_files.get(file_id)
+                if file_id <= 0 or current is None:
+                    continue
+                expected_name = str(getattr(current, "name", "") or "")
+                expected_type = str(getattr(current, "type", "") or "")
+                expected_size = max(0, int(getattr(current, "size", 0) or 0))
+                record = dict(raw_record)
+                if (
+                    str(record.get("name") or "") != expected_name
+                    or str(record.get("type") or "") != expected_type
+                    or int(record.get("size") or 0) != expected_size
+                ):
+                    continue
+                metadata_member = _safe_member(record.get("metadata") or "")
+                metadata_info = zipped.getinfo(metadata_member)
+                if metadata_info.file_size > MAX_PREVIEW_ASSET_BYTES:
+                    continue
+                metadata_record = json.loads(zipped.read(metadata_info))
+                if (
+                    not isinstance(metadata_record, dict)
+                    or int(metadata_record.get("file_id") or 0) != file_id
+                    or str(metadata_record.get("name") or "") != expected_name
+                    or str(metadata_record.get("type") or "") != expected_type
+                    or int(metadata_record.get("size") or 0) != expected_size
+                    or metadata_record.get("preview_error")
+                ):
+                    continue
+                record_assets: dict[str, bytes] = {}
+                for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                    member = record.get(key)
+                    if not member:
+                        continue
+                    safe = _safe_member(member)
+                    info = zipped.getinfo(safe)
+                    if info.file_size > MAX_PREVIEW_ASSET_BYTES:
+                        raise ValueError(f"Archive asset too large for file_id={file_id}")
+                    record_assets[safe] = zipped.read(info)
+                records[file_id] = record
+                assets.update(record_assets)
+            except Exception:
+                # A missing/corrupt per-file metadata member is exactly what
+                # --retry repairs. Other valid records in the same shard survive.
+                continue
+    return records, assets
+
+
+def _prune_retry_assets(records: dict[int, dict], assets: dict[str, bytes]) -> dict[str, bytes]:
+    """Keep only assets referenced by the records that will be republished."""
+    from core.directory_archive_manager import _safe_member
+    required = {
+        _safe_member(record[key])
+        for record in records.values()
+        for key in ("metadata", "thumbnail", "text_preview", "video_preview")
+        if record.get(key)
+    }
+    return {name: payload for name, payload in assets.items() if name in required}
+
+
+async def _stage_retry_file(file, root: Path, staged_video_assets: Path, directory_id: int):
+    """Download and preview one missing file using the normal backfill pipeline."""
+    from backend.database.state_store import MemoryManager
+    from core.discord_storage import Discord
+
+    file_id = int(file.id)
+    file_record = {
+        "id": file_id, "name": file.name, "type": file.type,
+        "size": max(0, int(file.size or 0)),
+    }
+    destination = root / f"{file_id}.source"
+    if _kind(file.name, file.type or "") == "video":
+        def report_video_progress(stage: str, details: dict) -> None:
+            print(json.dumps({
+                "directory_id": directory_id, "file_id": file_id,
+                "status": stage, **details,
+            }, separators=(",", ":")), flush=True)
+        video_record = await generate_range_video_preview(
+            file, file_record, staged_video_assets,
+            progress_callback=report_video_progress,
+            sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
+        )
+        destination.write_bytes(b"")
+        destination.with_suffix(destination.suffix + ".preview.json").write_text(
+            json.dumps(video_record, ensure_ascii=False), encoding="utf-8"
+        )
+        await MemoryManager.delete_key(MemoryManager._file_links_key(file))
+        file.links = []
+        file.links_loaded = False
+        return file_record, destination
+
+    expected_total = file_record["size"]
+    await file.ensure_links()
+    expected_parts = (expected_total + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+    if len(file.links) != expected_parts:
+        raise OSError(
+            f"File {file_id} has {len(file.links)} loaded chunks; expected {expected_parts} "
+            f"for {expected_total} bytes"
+        )
+    written = 0
+    with destination.open("wb") as output:
+        for index in range(expected_parts):
+            expected = min(int(Discord.MAX_SIZE), max(0, expected_total - index * int(Discord.MAX_SIZE)))
+            if expected <= 0:
+                break
+            chunk = await asyncio.wait_for(
+                file.download_part(index, expected),
+                timeout=Discord.DOWNLOAD_TOTAL_TIMEOUT + 45,
+            )
+            if len(chunk) != expected:
+                raise OSError(
+                    f"File {file_id} chunk {index + 1} was incomplete: "
+                    f"received {len(chunk)} of {expected} bytes"
+                )
+            output.write(chunk)
+            written += len(chunk)
+    if written != expected_total:
+        raise OSError(f"File {file_id} was incomplete: downloaded {written} of {expected_total} bytes")
+    await MemoryManager.delete_key(MemoryManager._file_links_key(file))
+    file.links = []
+    file.links_loaded = False
+    return file_record, destination
+
+
+async def _retry_directory(row, args: argparse.Namespace) -> str:
+    """Reconcile existing archive members and regenerate only missing/invalid files."""
+    from backend.database.models import Directory, File
+    from core.directory_archive_manager import _pack
+
+    directory_id = int(row["id"])
+    username = str(row["username"])
+    directory = await Directory.get(username, did=directory_id)
+    if directory is None or directory.id is None:
+        raise LookupError("Directory was not present in the refreshed account snapshot")
+    files = [
+        item for item in await File.get_all(username, directory_id=directory_id)
+        if item.id is not None and item.name not in {".clipboard.json", ".__folder__"}
+        and item.deleted_at is None
+    ]
+    current_files = {int(item.id): item for item in files}
+    expected_ids = set(current_files)
+    direct_folders = await Directory.get_all(username, directory=directory.path)
+    current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    records: dict[int, dict] = {}
+    assets: dict[str, bytes] = {}
+    archive_errors: list[str] = []
+    duplicate_ids: set[int] = set()
+
+    with tempfile.TemporaryDirectory(prefix=f"sl-dir-retry-{directory_id}-") as temporary:
+        root = Path(temporary)
+        existing_root = root / "existing"
+        existing_root.mkdir(parents=True, exist_ok=True)
+        for archive in current_metadata.get("archives") or []:
+            archive_id = str(archive.get("archive_id") or "unknown")
+            try:
+                zip_path = await download_archive_shard(archive, existing_root)
+                shard_records, shard_assets = await asyncio.to_thread(
+                    _read_retry_archive, zip_path, directory_id, current_files
+                )
+                for file_id, record in shard_records.items():
+                    if file_id in records or file_id in duplicate_ids:
+                        duplicate_ids.add(file_id)
+                        records.pop(file_id, None)
+                        continue
+                    records[file_id] = record
+                assets.update(shard_assets)
+            except Exception as error:
+                archive_errors.append(archive_id)
+                print(json.dumps({
+                    "directory_id": directory_id, "archive_id": archive_id,
+                    "status": "archive_unavailable", "error": type(error).__name__,
+                    "message": str(error)[:240],
+                }, separators=(",", ":")), flush=True)
+
+        for file_id in duplicate_ids:
+            records.pop(file_id, None)
+        assets = _prune_retry_assets(records, assets)
+        missing_files = [item for item in files if int(item.id) not in records]
+        metadata_ready = (
+            current_metadata.get("status") == "ready"
+            and int(current_metadata.get("schema_version") or 0) >= 2
+            and bool(current_metadata.get("archives"))
+        )
+        repair_needed = bool(
+            missing_files or archive_errors or duplicate_ids or not metadata_ready
+        )
+        if not repair_needed:
+            print(json.dumps({
+                "directory_id": directory_id, "status": "retry_complete",
+                "changed": False, "files_checked": len(expected_ids), "files_repaired": 0,
+            }, separators=(",", ":")), flush=True)
+            return "unchanged"
+
+        print(json.dumps({
+            "directory_id": directory_id, "status": "retry_inspected",
+            "files_checked": len(expected_ids), "files_valid": len(records),
+            "files_missing": len(missing_files), "archive_errors": len(archive_errors),
+            "duplicates": len(duplicate_ids),
+        }, separators=(",", ":")), flush=True)
+
+        total_directories = len(direct_folders)
+        if missing_files:
+            _require_video_tools(missing_files)
+            staged_video_assets = root / "staged-video-assets"
+            sources = []
+            for file in missing_files:
+                print(json.dumps({
+                    "directory_id": directory_id, "file_id": int(file.id),
+                    "file": file.name, "status": "retry_generating",
+                    "size": max(0, int(file.size or 0)),
+                }, separators=(",", ":")), flush=True)
+                sources.append(await _stage_retry_file(file, root, staged_video_assets, directory_id))
+            generated_paths, _ = await asyncio.to_thread(
+                build_directory_archives,
+                directory_id, str(directory.path), sources, root / "repair-package",
+                total_directories=total_directories,
+            )
+            for generated_path in generated_paths:
+                generated_records, generated_assets = await asyncio.to_thread(
+                    _read_retry_archive, generated_path, directory_id, current_files
+                )
+                records.update(generated_records)
+                assets.update(generated_assets)
+            unrepaired = sorted(expected_ids - set(records))
+            if unrepaired:
+                raise RuntimeError(
+                    "Retry could not produce valid metadata for file IDs: "
+                    + ", ".join(str(value) for value in unrepaired[:20])
+                )
+
+        assets = _prune_retry_assets(records, assets)
+        package_root = root / "replacement"
+        package_root.mkdir(parents=True, exist_ok=True)
+        archive_paths, manifest = await asyncio.to_thread(
+            _pack, directory_id, str(directory.path), records, assets,
+            package_root, total_directories,
+        )
+        summary = {
+            "directory_id": directory_id, "username": username,
+            "path": str(directory.path), "files": len(records),
+            "files_repaired": len(missing_files), "shards": len(archive_paths),
+            "bytes": sum(path.stat().st_size for path in archive_paths),
+            "dry_run": bool(args.dry_run),
+        }
+        if args.dry_run:
+            print(json.dumps({
+                "directory_id": directory_id, "status": "retry_dry_run_complete", **summary,
+            }, separators=(",", ":")), flush=True)
+            return "dry_run"
+
+        print(json.dumps({
+            "directory_id": directory_id, "status": "retry_uploading_replacement",
+            "shards": len(archive_paths), "files_repaired": len(missing_files),
+        }, separators=(",", ":")), flush=True)
+        await upload_directory_archives(directory_id, username, archive_paths, manifest)
+        print(json.dumps({
+            "directory_id": directory_id, "status": "retry_replaced", **summary,
+        }, separators=(",", ":")), flush=True)
+        return "uploaded"
+
+
 async def _process_directory(row, args: argparse.Namespace) -> str:
+    if getattr(args, "retry", False):
+        return await _retry_directory(row, args)
+
     from backend.database.models import Directory, File
     from backend.database.state_store import MemoryManager
     from core.discord_storage import Discord
@@ -377,7 +666,7 @@ async def main() -> int:
 
     discord_thread = None
     failures = 0
-    completed = skipped = dry_runs = 0
+    completed = skipped = dry_runs = unchanged = 0
     try:
         discord_thread = await _start_runtime()
         rows_by_username: dict[str, list] = {}
@@ -396,6 +685,13 @@ async def main() -> int:
                         result = await _process_directory(row, args)
                         if result == "uploaded":
                             completed += 1
+                        elif result == "unchanged":
+                            unchanged += 1
+                            print(json.dumps({
+                                "directory_id": int(row["id"]),
+                                "status": "unchanged",
+                                "reason": "all existing per-file metadata entries are valid",
+                            }), flush=True)
                         elif result == "skipped":
                             skipped += 1
                             print(json.dumps({
@@ -422,6 +718,7 @@ async def main() -> int:
             "uploaded": completed,
             "dry_run": dry_runs,
             "skipped": skipped,
+            "unchanged": unchanged,
             "failed": failures,
         }), flush=True)
         return 1 if failures else 0
