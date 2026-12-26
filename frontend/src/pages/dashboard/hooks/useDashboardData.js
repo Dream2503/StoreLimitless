@@ -191,8 +191,8 @@ export default function useDashboardData(currentFolder, navigate) {
         return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
 
-    /** Download a montage in the background, with hover requests taking priority. */
-    const enqueueVideoPreview = useCallback((file, priority = 0) => {
+    /** Download a montage only after an explicit mouse-hover request. */
+    const enqueueVideoPreview = useCallback((file, priority = 1) => {
         const fileId = String(file?.id ?? "");
         const url = file?.preview_assets?.video_preview_url;
         if (!fileId || !url) return;
@@ -209,7 +209,7 @@ export default function useDashboardData(currentFolder, navigate) {
 
         const queued = videoPreviewQueuedByUrlRef.current.get(url);
         if (queued) {
-            // Hover is priority 1; background prefetch is priority 0.
+            // A repeated hover can promote an already queued request.
             if (priority > queued.priority) {
                 queued.priority = priority;
                 queued.fileId = fileId;
@@ -230,8 +230,7 @@ export default function useDashboardData(currentFolder, navigate) {
         pumpVideoPreviewQueueRef.current?.();
     }, [setFiles]);
 
-    // Keep the queue bounded. Hover-promoted jobs always run before queued
-    // background jobs; background work continues as soon as a slot is free.
+    // Keep hover-triggered montage downloads bounded to two concurrent requests.
     pumpVideoPreviewQueueRef.current = () => {
         const maxConcurrent = 2;
         while (videoPreviewActiveCountRef.current < maxConcurrent && videoPreviewQueueRef.current.length) {
@@ -779,12 +778,6 @@ export default function useDashboardData(currentFolder, navigate) {
                                         }
                                     }
                                 }
-                                if (videoPreviewUrl && !streamController.signal.aborted) {
-                                    enqueueVideoPreview({
-                                        id: event.file_id,
-                                        preview_assets: {video_preview_url: videoPreviewUrl},
-                                    }, 0);
-                                }
                             }
                         }
                     }
@@ -966,7 +959,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
     const loadVideoPreview = useCallback((file) => {
-        // Hover request: promote this montage ahead of background-prefetch jobs.
+        // Called only by the grid card's mouse-pointer hover handler.
         enqueueVideoPreview(file, 1);
     }, [enqueueVideoPreview]);
 
