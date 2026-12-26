@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_cloud_mode_starts_fastapi_before_cloudflare_tunnel():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    ready = source.index("await wait_for_api_startup()")
+    ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
     tunnel = source.index("start_cloudflare_tunnel, api_url", ready)
     health = source.index("public_api_url}/health", tunnel)
     register = source.index("register_cloudflare_backend_tunnel, public_api_url", health)
