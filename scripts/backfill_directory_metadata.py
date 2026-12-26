@@ -25,7 +25,6 @@ from core.directory_metadata import (
     generate_range_video_preview,
     build_directory_archives,
     upload_directory_archives,
-    resolve_public_stream_url,
 )
 
 
@@ -184,28 +183,14 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
             }
 
             if _kind(file.name, file.type or "") == "video":
-                share_id = str(getattr(file, "public_slug", "") or "").strip()
-                if not re.fullmatch(r"[0-9a-f]{32}", share_id):
-                    raise ValueError(
-                        f"File {file.id} has no valid public share ID; cannot generate a range preview"
-                    )
-                # Use the FastAPI public stream route directly so FFmpeg can issue
-                # byte-range requests without the browser-facing share redirect.
+                # Backfills already have the authoritative File record and its
+                # Discord chunk references. Do not route through the public share
+                # endpoint: that introduces an unrelated public_slug lookup and
+                # makes previews depend on API routing and cache state.
                 print(json.dumps({
-                    "directory_id": directory_id, "file_id": int(file.id),
-                    "status": "resolving_stream_url",
-                }, separators=(",", ":")), flush=True)
-                try:
-                    stream_url = f"http://10.0.1.91:8000/public/stream/{share_id}?external=1"
-                except Exception as backend_error:
-                    raise ConnectionError(
-                        f"Cannot generate range preview for file {file.id}: "
-                        f"no reachable local or cloud backend: {backend_error}"
-                    ) from backend_error
-                print(json.dumps({
-                    "directory_id": directory_id, "file_id": int(file.id),
-                    "status": "using_api_range_source",
-                    "source": stream_url.split("/public/")[0],
+                    "directory_id": directory_id,
+                    "file_id": int(file.id),
+                    "status": "using_discord_range_source",
                 }, separators=(",", ":")), flush=True)
 
                 def report_video_progress(stage: str, details: dict) -> None:
@@ -220,7 +205,6 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     file,
                     file_record,
                     staged_video_assets,
-                    source_url=stream_url,
                     progress_callback=report_video_progress,
                     sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
                 )
