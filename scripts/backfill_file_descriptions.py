@@ -101,9 +101,8 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
         raise ValueError(f"File {file.id} has no valid public share ID for range probing")
 
     try:
-        # Match directory backfill: resolve the live FastAPI public stream URL,
-        # then let FFprobe issue HTTP Range requests directly to that endpoint.
-        source_url = f"http://10.0.1.91:8000/public/{share_id}"
+        # Use the direct FastAPI public stream endpoint; it supports HTTP Range.
+        source_url = f"http://10.0.1.91:8000/public/stream/{share_id}?external=1"
         result = await asyncio.to_thread(
             _run,
             [
