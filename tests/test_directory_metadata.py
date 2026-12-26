@@ -1,7 +1,17 @@
 import json
 import zipfile
+import sys
+from types import ModuleType
 
 import pytest
+
+# core/utils/env.py is intentionally local-only and is not present in GitHub
+# Actions. These archive/range unit tests need no real credentials or Discord
+# configuration, so provide import-time placeholders before loading the client.
+_test_env = ModuleType("core.utils.env")
+_test_env.DISCORD_TOKEN = ""
+_test_env.DISCORD_FILE_DUMP_IDS = ()
+sys.modules.setdefault("core.utils.env", _test_env)
 
 from core.directory_metadata import (
     build_directory_archives,
