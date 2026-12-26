@@ -29,6 +29,7 @@ python -m pytest tests -vv        # verbose test names
 python -m pytest tests -x         # stop at first failure
 python -m pytest tests --lf       # rerun last failures
 python -m pytest tests/test_directory_metadata.py -vv
+python -m pytest tests/test_backfill_file_descriptions.py -vv
 ```
 
 The suite uses safe placeholders only when the ignored, local-only
@@ -68,6 +69,8 @@ node --test backend/cloudflare/worker.spec.mjs
 (cd frontend && npm ci && node --test tests/*.test.js && npm run lint && npm run build)
 node --test backend/cloudflare/worker.spec.mjs
 ```
+
+The description backfill skips unsupported formats before starting Discord, avoids loading complete account snapshots, and downloads required chunks in bounded batches. It keeps the existing JSON description keys and values unchanged.
 
 Do not point tests at production credentials or a production database. Any future
 tests needing external resources must use the `integration` marker and dedicated
