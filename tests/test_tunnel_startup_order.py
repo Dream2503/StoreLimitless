@@ -39,9 +39,15 @@ def test_recovery_skips_the_same_failed_endpoint():
     assert "candidate !== failedOrigin" in recovery
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
-    assert "RECOVERY_WINDOW_MS = 12000" in source
+    assert "while (true)" in recovery
+    assert "RECOVERY_WINDOW_MS" not in source
 
 
-def test_endpoint_discovery_refreshes_while_a_tab_is_open():
-    source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
-    assert "TUNNEL_REFRESH_INTERVAL_MS = 15000" in source
+def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    entry = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    assert "TUNNEL_REFRESH_INTERVAL_MS = 0" in api
+    assert "window.setInterval" not in entry
+    assert "visibilitychange" not in entry
+    assert "pageshow" not in entry
+    assert "await initializeApiUrl();" in entry

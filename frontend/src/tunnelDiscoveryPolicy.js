@@ -1,9 +1,9 @@
 /**
  * Enforce the global minimum interval between Cloudflare registry requests.
  *
- * Forced refreshes bypass the normal periodic refresh interval, but never this
- * minimum. This bounds recovery traffic when many requests fail concurrently
- * or visibility/page-resume events fire together.
+ * A zero refresh interval disables proactive lookups after initial startup.
+ * Forced discovery is reserved for failure recovery and still obeys the minimum
+ * interval, bounding traffic when multiple requests fail together.
  */
 export function shouldStartTunnelDiscovery({
     now,
@@ -16,5 +16,9 @@ export function shouldStartTunnelDiscovery({
 
     const elapsed = now - lastAttemptAt;
     if (elapsed < minIntervalMs) return false;
-    return force === true || elapsed >= refreshIntervalMs;
+    if (force === true) return true;
+
+    // Zero disables periodic discovery entirely. Only failure recovery may
+    // query the registry again after the initial application-startup lookup.
+    return refreshIntervalMs > 0 && elapsed >= refreshIntervalMs;
 }

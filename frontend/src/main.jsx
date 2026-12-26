@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import "./index.css";
 import App from "./App.jsx";
 import {restoreReloadIndicator} from "./pullToRefresh.js";
-import {initializeApiUrl, installApiFetchRecovery, TUNNEL_REFRESH_INTERVAL_MS} from "./api.js";
+import {initializeApiUrl, installApiFetchRecovery} from "./api.js";
 
 const rootElement = document.getElementById("root");
 
@@ -22,29 +22,14 @@ async function startApplication() {
     // Discover the current random Quick Tunnel before React issues API requests.
     await initializeApiUrl();
 
-    // Background tabs may miss a backend restart or have their timer throttled.
-    // Refresh immediately when the user returns to the app or restores its page.
-    const refreshTunnelOnResume = () => {
-        if (document.visibilityState === "visible") {
-            void initializeApiUrl({force: true});
-        }
-    };
-    document.addEventListener("visibilitychange", refreshTunnelOnResume);
-    window.addEventListener("pageshow", refreshTunnelOnResume);
-
+    // Do not poll the tunnel registry while the API is working. A failed API
+    // request activates the fetch recovery layer, which checks the registry
+    // once per second until it finds a reachable backend.
     createRoot(rootElement).render(
         <StrictMode>
             <App/>
         </StrictMode>,
     );
-
-    // A Quick Tunnel URL changes when the backend restarts. Refresh the registry
-    // periodically so already-open tabs switch to the new origin without a reload.
-    if (TUNNEL_REFRESH_INTERVAL_MS > 0) {
-        window.setInterval(() => {
-            void initializeApiUrl({force: true});
-        }, TUNNEL_REFRESH_INTERVAL_MS);
-    }
 }
 
 void startApplication();
