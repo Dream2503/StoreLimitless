@@ -226,6 +226,48 @@ class File(StoreLimitlessModel):
         return None
 
     @classmethod
+    async def get_public_by_slug(cls, public_slug: str) -> "File | None":
+        """Load an active public file and its chunk references directly from PostgreSQL.
+
+        Public links must not depend on the API worker's process-local account cache:
+        anonymous requests can land on any worker, including one that has never loaded
+        the owner's account. Resolve the slug and the file's ordered chunk references
+        in one database snapshot.
+        """
+        import re
+
+        if re.fullmatch(r"[0-9a-f]{32}", str(public_slug or "")) is None:
+            return None
+
+        def query() -> dict[str, Any] | None:
+            with POOL.connection() as connection:
+                row = connection.execute(
+                    """
+                    SELECT files.*, file_links.links AS stored_links
+                    FROM public.files AS files
+                    INNER JOIN public.file_links AS file_links
+                        ON file_links.file_id = files.id
+                    WHERE files.public_slug = %s
+                      AND files.deleted_at IS NULL
+                    LIMIT 1;
+                    """,
+                    (public_slug,),
+                ).fetchone()
+                if row is None:
+                    return None
+                connection.commit()
+                return dict(row)
+
+        row = await to_thread(query)
+        if row is None:
+            return None
+        row["tags"] = list(row.get("tags") or [])
+        row["links"] = list(row.pop("stored_links") or [])
+        row["links_loaded"] = True
+        row["cached_part_count"] = len(row["links"])
+        return cls.model_validate(row)
+
+    @classmethod
     async def get_all(cls, username: str, *, directory_id: int | None = None, file_name: str | None = None, trash: bool = False) -> list["File"]:
         """Return the user’s files, optionally filtered by directory, case-insensitive name substring, and trash state."""
 
