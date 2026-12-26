@@ -438,8 +438,7 @@ async def generate_range_video_preview(
                             command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                 "-ss", f"{timestamp:.3f}", "-seekable", "1",
-                                "-rw_timeout", "15000000", "-http_persistent", "0",
-                                "-multiple_requests", "0", "-i", input_url,
+                                "-rw_timeout", "15000000", "-i", input_url,
                                 "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
                                 "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
