@@ -6,6 +6,8 @@ PostgreSQL and Discord environment variables:
     python -m scripts.backfill_directory_metadata --dry-run
     python -m scripts.backfill_directory_metadata --limit 5
     python -m scripts.backfill_directory_metadata --directory-id 123 --force
+    python -m scripts.backfill_directory_metadata --retry --directory-id 123
+    python -m scripts.backfill_directory_metadata --retry
 """
 from __future__ import annotations
 
@@ -714,7 +716,7 @@ async def main() -> int:
 
         print(json.dumps({
             "summary": True,
-            "processed": completed + dry_runs,
+            "processed": completed + dry_runs + unchanged,
             "uploaded": completed,
             "dry_run": dry_runs,
             "skipped": skipped,
