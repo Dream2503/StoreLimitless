@@ -32,7 +32,7 @@ jobs:
       - name: Collect all Python tests
         run: python -m pytest --collect-only -q tests
       - name: Run complete Python test suite
-        run: ./scripts/run_tests.sh all -vv
+        run: ./scripts/run_tests.sh all -vv -W error
 
   frontend:
     name: Frontend tests, lint, and production build

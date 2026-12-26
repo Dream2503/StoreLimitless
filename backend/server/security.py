@@ -7,25 +7,52 @@ from hmac import compare_digest
 from json import JSONDecodeError, dumps, loads
 from time import time
 
-
-from passlib.context import CryptContext
+import bcrypt
 
 from backend.database.models import Directory, File
 from backend.database.connection import POOL
 from backend.server.jwt_handler import SECRET_KEY
 
-pwd_context: CryptContext = CryptContext(schemes=["bcrypt"], deprecated="auto")
+BCRYPT_ROUNDS = 12
+
+
+def _password_bytes(password: str) -> bytes:
+    """Encode passwords using bcrypt's historical 72-byte input limit."""
+
+    if not isinstance(password, str):
+        raise TypeError("Password must be a string")
+    return password.encode("utf-8")[:72]
+
 
 def hash_password(password: str) -> str:
-    """Hash a plaintext password using the configured password context."""
+    """Hash a plaintext password in the existing bcrypt database format."""
 
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(
+        _password_bytes(password),
+        bcrypt.gensalt(rounds=BCRYPT_ROUNDS),
+    ).decode("ascii")
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
-    """Check a plaintext password against its stored hash."""
+    """Check a plaintext password against its stored bcrypt hash."""
 
-    return pwd_context.verify(password, hashed_password)
+    try:
+        return bcrypt.checkpw(
+            _password_bytes(password),
+            hashed_password.encode("ascii"),
+        )
+    except (AttributeError, TypeError, UnicodeEncodeError, ValueError):
+        return False
+
+
+def _is_sha256_hex(value: object) -> bool:
+    """Return whether a value is a lowercase, 64-character SHA-256 digest."""
+
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
 
 
 def create_public_zip_token(
@@ -67,6 +94,8 @@ def verify_public_zip_token(token: str) -> dict[str, object]:
             raise ValueError("Invalid ZIP token signature")
 
         data = loads(urlsafe_b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4)))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid ZIP token payload")
         file_ids = data.get("file_ids", [])
         folder_ids = data.get("folder_ids", [])
         username = data.get("username")
@@ -87,7 +116,7 @@ def verify_public_zip_token(token: str) -> dict[str, object]:
         if not isinstance(expires_at, int) or isinstance(expires_at, bool) or expires_at <= int(time()):
             raise ValueError("ZIP download token has expired")
         session_hash = data.get("session_hash")
-        if session_hash is not None and (not isinstance(session_hash, str) or len(session_hash) != 64):
+        if session_hash is not None and not _is_sha256_hex(session_hash):
             raise ValueError("Invalid session binding")
         return {
             "file_ids": file_ids,
@@ -178,6 +207,9 @@ def resolve_public_directory_share_id(share_id: str) -> dict[str, str | int] | N
 def create_public_stream_token(file: File, username: str) -> str:
     """Create a signed token binding a public stream to a file and owner."""
 
+    if not isinstance(file.id, int) or isinstance(file.id, bool) or file.id <= 0:
+        raise ValueError("Cannot create a public stream token without a persisted file ID")
+
     encoded_payload: bytes = urlsafe_b64encode(
         dumps({"file_id": file.id, "username": username}, separators=(",", ":"), sort_keys=True).encode()
     ).rstrip(b"=")
@@ -226,7 +258,11 @@ def verify_public_stream_token(token: str) -> dict[str, str | int]:
         data = loads(urlsafe_b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4)))
         if not isinstance(data, dict):
             raise ValueError("Invalid payload")
-        if not isinstance(data.get("file_id"), int) or isinstance(data.get("file_id"), bool):
+        if (
+            not isinstance(data.get("file_id"), int)
+            or isinstance(data.get("file_id"), bool)
+            or data["file_id"] <= 0
+        ):
             raise ValueError("Invalid file ID")
         if not isinstance(data.get("username"), str) or not data["username"]:
             raise ValueError("Invalid username")
@@ -239,7 +275,7 @@ def verify_public_stream_token(token: str) -> dict[str, str | int]:
             session_hash = data.get("session_hash")
             if not isinstance(expires_at, int) or isinstance(expires_at, bool) or expires_at <= int(time()):
                 raise ValueError("Private stream token has expired")
-            if not isinstance(session_hash, str) or len(session_hash) != 64:
+            if not _is_sha256_hex(session_hash):
                 raise ValueError("Invalid session binding")
 
         return data
