@@ -272,7 +272,7 @@ class DiscordRangeVideoSource:
 
 
 async def _validate_preview_stream_url(source_url: str) -> None:
-    """Accept the public stream endpoint on Cloudflare or a local loopback API only."""
+    """Accept direct StoreLimitless public streams from trusted API hosts."""
     import ipaddress
 
     try:
@@ -286,16 +286,21 @@ async def _validate_preview_stream_url(source_url: str) -> None:
             except ValueError:
                 pass
         is_local = parsed.scheme == "http" and is_local_host
+        is_lan_api = (
+            parsed.scheme == "http"
+            and hostname == "10.0.1.91"
+            and port == 8000
+        )
         is_cloud = (
             parsed.scheme == "https"
             and hostname.endswith(".trycloudflare.com")
             and port is None
         )
         if (
-            not (is_local or is_cloud)
+            not (is_local or is_lan_api or is_cloud)
             or not hostname
             or parsed.username or parsed.password
-            or (is_local and port is not None and not 1 <= port <= 65535)
+            or ((is_local or is_lan_api) and port is not None and not 1 <= port <= 65535)
             or not re.fullmatch(r"/public/stream/[0-9a-f]{32}", parsed.path)
             or parsed.query != "external=1"
             or parsed.fragment
@@ -304,7 +309,7 @@ async def _validate_preview_stream_url(source_url: str) -> None:
     except (TypeError, ValueError):
         raise ValueError(
             "Video preview source must be a direct StoreLimitless backend stream URL "
-            "(HTTPS Cloudflare or HTTP loopback)"
+            "(HTTPS Cloudflare, HTTP loopback, or configured LAN API)"
         ) from None
 
 
@@ -343,7 +348,7 @@ async def generate_range_video_preview(
             async with AsyncExitStack() as stack:
                 range_source = None
                 if source_url:
-                    _validate_preview_stream_url(source_url)
+                    await _validate_preview_stream_url(source_url)
                     input_url = source_url
                 else:
                     report("range_server_starting", source="discord_chunks")
