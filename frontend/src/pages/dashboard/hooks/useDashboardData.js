@@ -80,7 +80,10 @@ async function getJSON(url, token) {
         return data;
     } catch (error) {
         if (error?.name === "AbortError") {
-            throw new Error("Loading your files and favorites timed out after 45 seconds. Check that the backend is reachable, then retry.");
+            throw new Error(
+                "Loading your files and favorites timed out after 45 seconds. Check that the backend is reachable, then retry.",
+                {cause: error},
+            );
         }
         throw error;
     } finally {
