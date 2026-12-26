@@ -166,3 +166,94 @@ def test_parallel_part_downloader_rejects_non_positive_chunk_size(tmp_path):
 
     with pytest.raises(ValueError, match="chunk size must be positive"):
         asyncio.run(backfill._download_file(FakeFile(), tmp_path / "bad.bin", 0))
+
+
+def test_image_description_keeps_existing_width_height_and_format_shape(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "image.png"
+    Image.new("RGB", (320, 180)).save(source)
+
+    assert backfill.describe_file(source, "image.png", "image/png") == {
+        "width": 320,
+        "height": 180,
+        "format": "png",
+    }
+
+
+def test_video_metadata_keeps_only_dimensions_and_duration(tmp_path, monkeypatch):
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"not-read-by-mock-ffprobe")
+    payload = {
+        "format": {"duration": "2586.644"},
+        "streams": [{
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "codec_name": "hevc",
+        }],
+    }
+
+    class Result:
+        stdout = __import__("json").dumps(payload)
+
+    monkeypatch.setattr(backfill.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(backfill.subprocess, "run", lambda *_args, **_kwargs: Result())
+
+    assert backfill._probe_media(source) == {
+        "width": 1920,
+        "height": 1080,
+        "duration_seconds": 2586.644,
+    }
+
+
+def test_audio_metadata_keeps_only_duration(tmp_path, monkeypatch):
+    source = tmp_path / "audio.mp3"
+    source.write_bytes(b"not-read-by-mock-ffprobe")
+    payload = {
+        "format": {"duration": "198.15"},
+        "streams": [{"codec_type": "audio", "codec_name": "mp3", "channels": 2}],
+    }
+
+    class Result:
+        stdout = __import__("json").dumps(payload)
+
+    monkeypatch.setattr(backfill.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(backfill.subprocess, "run", lambda *_args, **_kwargs: Result())
+
+    assert backfill._probe_media(source) == {"duration_seconds": 198.15}
+
+
+def test_text_description_keeps_existing_line_statistics_shape(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_text("first line\nsecond\n", encoding="utf-8")
+
+    assert backfill.describe_file(source, "notes.txt", "text/plain") == {
+        "lines": 2,
+        "average_chars_per_line": 10,
+    }
+
+
+def test_presentation_description_counts_only_slide_xml_members(tmp_path):
+    import zipfile
+
+    source = tmp_path / "slides.pptx"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("ppt/slides/slide1.xml", "<slide/>")
+        archive.writestr("ppt/slides/slide2.xml", "<slide/>")
+        archive.writestr("ppt/slides/_rels/slide1.xml.rels", "<rels/>")
+        archive.writestr("ppt/notesSlides/notesSlide1.xml", "<notes/>")
+
+    assert backfill.describe_file(source, "slides.pptx", "") == {"slides": 2}
+
+
+def test_pdf_description_keeps_page_count_shape(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    source = tmp_path / "document.pdf"
+    document = fitz.open()
+    document.new_page()
+    document.new_page()
+    document.save(source)
+    document.close()
+
+    assert backfill.describe_file(source, "document.pdf", "application/pdf") == {"pages": 2}

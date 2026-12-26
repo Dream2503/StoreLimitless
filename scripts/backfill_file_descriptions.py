@@ -7,8 +7,10 @@ Run from the repository root after applying the description-column migration:
     python -m scripts.backfill_file_descriptions --directory-id 207 --apply
     python -m scripts.backfill_file_descriptions --file-id 123 --apply
 
-Files are downloaded one at a time and one storage chunk at a time. Existing
-non-NULL descriptions are never overwritten unless --overwrite is supplied.
+Unsupported file types are skipped before storage access. Video metadata uses
+the backend's byte-range stream; other supported files download in bounded
+batches of Discord chunks. Existing non-NULL descriptions are never overwritten
+unless --overwrite is supplied.
 """
 from __future__ import annotations
 
@@ -325,7 +327,7 @@ async def main() -> int:
     from backend.database.postgres_types import Jsonb
     from backend.database.state_store import MemoryManager
     from core.discord_storage import Discord
-    from scripts.backfill_directory_metadata import _start_runtime, _load_account, _clear_account
+    from scripts.backfill_directory_metadata import _start_runtime
 
     with POOL.connection() as connection:
         if args.file_id is not None:
