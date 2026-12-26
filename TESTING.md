@@ -19,6 +19,10 @@ Run every Python test:
 python -m pytest tests
 ```
 
+Warnings are treated as errors by the shared pytest configuration. The only
+exception is the upstream `audioop` deprecation emitted while Discord.py is imported
+on Python 3.12; it is narrowly ignored so unrelated deprecations still fail tests.
+
 Useful narrower modes:
 
 ```bash
