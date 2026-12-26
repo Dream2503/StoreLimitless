@@ -279,22 +279,22 @@ async def _ensure_private_link_session_active(payload: dict[str, object], reques
 
 
 async def _owned_public_file(token: str, request: Request) -> File:
-    """Resolve either a legacy signed token or a short share ID to its owner's file record."""
+    """Resolve public shares from PostgreSQL without relying on a worker-local cache."""
 
     try:
         payload: dict[str, object] = verify_public_stream_token(token)
-
     except ValueError as error:
-        # New public URLs use a short, random database-backed ID. Retain support for
-        # existing signed tokens so links already shared by users do not break.
-        short_link = resolve_public_share_id(token)
-        if short_link is None:
+        # New public URLs use a random database-backed slug. Fetch the active file
+        # and its chunk references in one PostgreSQL query; File.get() is backed by
+        # a per-process cache and can incorrectly 404 on a cold API worker.
+        file = await File.get_public_by_slug(token)
+        if file is None:
             raise HTTPException(
                 status_code=404,
                 detail="Invalid public download link",
                 headers=_public_cors_headers(request),
             ) from error
-        payload = short_link
+        return file
 
     await _ensure_private_link_session_active(payload, request)
     file = await File.get(cast("str", payload["username"]), fid=int(cast("int", payload["file_id"])))
