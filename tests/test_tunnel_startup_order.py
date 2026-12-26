@@ -31,12 +31,13 @@ def test_frontend_process_is_initialized_before_host_mode_branches():
     assert initialized < local_branch < cleanup
 
 
-def test_recovery_skips_the_same_failed_endpoint():
+def test_recovery_health_checks_the_current_endpoint_until_reachable():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     recovery = source.split("async function recoverTunnel", 1)[1].split(
         "export function installApiFetchRecovery", 1
     )[0]
-    assert "candidate !== failedOrigin" in recovery
+    assert "candidate !== STABLE_API_PROXY_ORIGIN" in recovery
+    assert 'new URL("/health", candidate)' in recovery
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "while (true)" in recovery
