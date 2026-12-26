@@ -203,12 +203,12 @@ async def main() -> None:
     write_log("INFO", Database, "LIFECYCLE", "server", f"Starting StoreLimitless services host={HOST}")
     frozen: bool = bool(getattr(sys, "frozen", False))
     frontend_dir: Path | None = None
+    frontend_process: Popen[bytes] | None = None
 
     if not frozen and HOST != "CLOUD":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
-        frontend_process: Popen[bytes] | None = None
     frontend_log_path: Path = Path(gettempdir()) / "storelimitless-vite.log"
     frontend_server: Server | None = None
     frontend_task: Task[None] | None = None
@@ -344,25 +344,40 @@ async def main() -> None:
                 raise
             cloudflare_processes.append(api_tunnel)
 
-            # A Quick Tunnel may resolve before its edge can reach the local API.
-            for _ in range(120):
-                if server_task.done():
-                    await server_task
-                    raise RuntimeError("API stopped while the public tunnel was starting")
-                if await to_thread(_http_ready, f"{public_api_url}/health"):
-                    break
-                await sleep(0.25)
-            else:
-                raise TimeoutError("The new Cloudflare tunnel did not reach the healthy API within 30 seconds")
-
-            if not await to_thread(register_cloudflare_backend_tunnel, public_api_url):
-                raise RuntimeError("The healthy Cloudflare tunnel could not be registered")
-
+            # A Quick Tunnel URL can appear before its Cloudflare edge can reach
+            # the local API. Do not fail all backend startup for that propagation
+            # delay; retry health and publish only after the public API is healthy.
             api_url = public_api_url
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
-            write_log("INFO", Database, "LIFECYCLE", "server",
-                      "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint")
+
+            async def publish_healthy_tunnel() -> None:
+                while True:
+                    if server_task is None or server_task.done():
+                        if server_task is not None:
+                            await server_task
+                        return
+
+                    if await to_thread(_http_ready, f"{api_url}/health"):
+                        if await to_thread(register_cloudflare_backend_tunnel, api_url):
+                            write_log(
+                                "INFO", Database, "LIFECYCLE", "server",
+                                "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint",
+                            )
+                            return
+                        # Health is ready, but Worker registration can fail independently.
+                        await sleep(5)
+                    else:
+                        await sleep(1)
+
+            registration_task = create_task(
+                publish_healthy_tunnel(),
+                name="storelimitless-healthy-tunnel-registration",
+            )
+            write_log(
+                "INFO", Database, "LIFECYCLE", "server",
+                "Quick Tunnel provisioned; public health and registry publication are retrying in the background",
+            )
 
         if HOST == "LOCAL":
             if frozen:

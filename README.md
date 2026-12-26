@@ -154,19 +154,23 @@ The application provides these user-facing capabilities:
 ```
 
 The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
-At startup, the Python process registers its current tunnel. Browser sessions resolve it via
-GET /api/current-upstream and send API, upload, download, and streaming requests directly to
-the tunnel. The permanent CDN redirects anonymous public media reads to the current tunnel
-and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React application.
-No private API response is cached.
+The Python process first waits for local FastAPI health, then provisions the Quick Tunnel. Public
+health checks and Worker registration retry in the background, so Cloudflare edge propagation
+delays do not abort backend startup and an unhealthy tunnel is never published. Browser sessions
+resolve the registered URL through GET /api/current-upstream and send API, upload, download, and
+streaming requests directly to the tunnel. The permanent CDN redirects anonymous public media
+reads to the current tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts
+the static React application. No private API response is cached.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend keeps a five-minute discovery check as a safety net and forces discovery again
-when a hidden tab becomes visible or a page is restored. If a request to the active tunnel
-fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the browser
-immediately refreshes the registry and retries the original request at most once. Concurrent
-failures share the same in-flight discovery request. Non-idempotent requests are replayed only
+The frontend checks the registry every 15 seconds as a safety net and forces discovery again
+when a hidden tab becomes visible or a page is restored. All discovery paths, including forced
+recovery after network/Cloudflare failures, share an in-flight request and enforce a hard
+one-second minimum between requests to GET /api/current-upstream. This prevents concurrent
+failures and repeated recovery attempts from hammering the Worker. If a request to the active
+tunnel fails at the network layer or returns a recognized Cloudflare tunnel-gateway error, the
+browser refreshes the registry and retries the original request at most once. Non-idempotent requests are replayed only
 when discovery confirms that the tunnel origin changed, avoiding duplicate side effects when
 the original backend may have received the request. Browser chunk uploads use the same forced
 discovery path after an XHR network/gateway failure, then retry the same byte range using the

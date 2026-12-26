@@ -9,15 +9,26 @@ def test_cloud_mode_starts_fastapi_before_cloudflare_tunnel():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
     tunnel = source.index("start_cloudflare_tunnel, api_url", ready)
-    health = source.index("public_api_url}/health", tunnel)
-    register = source.index("register_cloudflare_backend_tunnel, public_api_url", health)
-    assert ready < tunnel < health < register
+    assert ready < tunnel
 
 
-def test_tunnel_registration_is_synchronous_after_public_health():
+def test_public_health_and_registry_registration_retry_in_the_background():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    assert 'name="storelimitless-tunnel-registration"' not in source
-    assert "Healthy Cloudflare tunnel registered" in source
+    task = source.index("async def publish_healthy_tunnel")
+    health = source.index('await to_thread(_http_ready, f"{api_url}/health")', task)
+    register = source.index("register_cloudflare_backend_tunnel, api_url", health)
+    scheduled = source.index("registration_task = create_task(", register)
+    assert task < health < register < scheduled
+    assert 'name="storelimitless-healthy-tunnel-registration"' in source
+    assert "within 30 seconds" not in source
+
+
+def test_frontend_process_is_initialized_before_host_mode_branches():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    initialized = source.index("frontend_process: Popen[bytes] | None = None")
+    local_branch = source.index('if not frozen and HOST != "CLOUD":')
+    cleanup = source.rindex("if frontend_process is not None:")
+    assert initialized < local_branch < cleanup
 
 
 def test_recovery_skips_the_same_failed_endpoint():
@@ -26,7 +37,8 @@ def test_recovery_skips_the_same_failed_endpoint():
         "export function installApiFetchRecovery", 1
     )[0]
     assert "candidate !== failedOrigin" in recovery
-    assert "RECOVERY_INTERVAL_MS = 350" in source
+    assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
+    assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "RECOVERY_WINDOW_MS = 12000" in source
 
 

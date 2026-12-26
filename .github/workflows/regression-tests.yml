@@ -72,6 +72,8 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Test upload polling activation and idle-stop behavior
         run: node --test tests/uploadPolling.test.js
+      - name: Test one-second tunnel discovery throttle
+        run: node --test tests/tunnelDiscoveryPolicy.test.js
       - name: Lint frontend
         run: npm run lint
 

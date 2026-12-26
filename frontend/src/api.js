@@ -1,3 +1,5 @@
+import {shouldStartTunnelDiscovery} from "./tunnelDiscoveryPolicy.js";
+
 /**
  * Resolve the StoreLimitless API URL for packaged, deployed, and standalone Vite builds.
  *
@@ -37,6 +39,7 @@ export function publicMediaUrl(path) {
 }
 
 const TUNNEL_DISCOVERY_TIMEOUT_MS = 5000;
+export const TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000;
 export const TUNNEL_REFRESH_INTERVAL_MS = 15000;
 const TUNNEL_DISCOVERY_URL = `${STABLE_API_PROXY_ORIGIN}/api/current-upstream`;
 
@@ -51,11 +54,11 @@ function getOrigin(value) {
 // Only the stable hosted API origin uses dynamic Quick Tunnel discovery.
 // Local and custom/self-hosted deployments keep their explicitly configured URL.
 const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGIN || (window.location.origin === CLOUD_FRONTEND_ORIGIN && /^https:\/\/[^.]+\.trycloudflare\.com$/i.test(FALLBACK_API_URL));
-let lastDiscoveryAttemptAt = 0;
+let lastDiscoveryAttemptAt = null;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
 let recoveryPromise = null;
-const RECOVERY_INTERVAL_MS = 350;
+const RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS;
 const RECOVERY_WINDOW_MS = 12000;
 
 /**
@@ -108,15 +111,18 @@ export async function initializeApiUrl({force = false} = {}) {
 
     if (discoveryPromise) return discoveryPromise;
 
-    if (
-        !force
-        && lastDiscoveryAttemptAt
-        && Date.now() - lastDiscoveryAttemptAt < TUNNEL_REFRESH_INTERVAL_MS
-    ) {
+    const now = Date.now();
+    if (!shouldStartTunnelDiscovery({
+        now,
+        lastAttemptAt: lastDiscoveryAttemptAt,
+        force,
+        minIntervalMs: TUNNEL_DISCOVERY_MIN_INTERVAL_MS,
+        refreshIntervalMs: TUNNEL_REFRESH_INTERVAL_MS,
+    })) {
         return API_URL;
     }
 
-    lastDiscoveryAttemptAt = Date.now();
+    lastDiscoveryAttemptAt = now;
     discoveryPromise = (async () => {
         const controller = new AbortController();
         const timeoutId = window.setTimeout(
