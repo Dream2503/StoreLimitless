@@ -493,8 +493,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             if (String(currentDirectoryId ?? "") !== String(directoryId)) return current;
             return {
                 ...current,
-                metadata: latest.metadata,
-                object: {...(current.object || {}), metadata: latest.metadata},
+                directoryMetadata: latest.metadata,
             };
         });
         return latest;
