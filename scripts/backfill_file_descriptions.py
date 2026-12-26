@@ -91,7 +91,7 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
     Keep this on the shared implementation so byte-range parsing, Discord streaming,
     content type, and FFprobe invocation do not drift between backfill scripts.
     """
-    from core.directory_metadata import _run, resolve_public_stream_url
+    from core.directory_metadata import _run
 
     if shutil.which("ffprobe") is None or int(file.size or 0) <= 0:
         return None
@@ -103,7 +103,7 @@ async def _probe_video_range(file) -> dict[str, Any] | None:
     try:
         # Match directory backfill: resolve the live FastAPI public stream URL,
         # then let FFprobe issue HTTP Range requests directly to that endpoint.
-        source_url = await asyncio.to_thread(resolve_public_stream_url, share_id)
+        source_url = f"http://10.0.1.91:8000/public/{share_id}"
         result = await asyncio.to_thread(
             _run,
             [
