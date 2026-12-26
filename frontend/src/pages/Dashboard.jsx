@@ -430,6 +430,75 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const cancelConfirmButtonRef = useRef(null);
     const destructiveConfirmButtonRef = useRef(null);
     const selectionSurfaceRef = useRef(null);
+
+    const handleRecomputeDirectoryMetadata = useCallback(async (directoryId, detailItem) => {
+        const token = getToken();
+        if (!token) {
+            navigate("/");
+            throw new Error("Sign in again to recompute directory metadata.");
+        }
+        if (!API_URL) throw new Error("The API URL is not configured.");
+
+        const endpoint = `${API_URL}/auth/directory/${encodeURIComponent(directoryId)}/metadata/recompute`;
+        const headers = {Authorization: `Bearer ${token}`};
+        const startResponse = await fetch(endpoint, {
+            method: "POST",
+            headers,
+            cache: "no-store",
+        });
+        const startData = await startResponse.json().catch(() => ({}));
+        if (startResponse.status === 401) {
+            navigate("/");
+            throw new Error("Your session has expired. Please sign in again.");
+        }
+        if (!startResponse.ok) {
+            throw new Error(startData.detail || startData.message || `Could not start metadata recompute (${startResponse.status}).`);
+        }
+
+        const deadline = Date.now() + 60 * 60 * 1000;
+        let latest = startData;
+        while (Date.now() < deadline) {
+            if (getToken() !== token) throw new Error("Your session changed while metadata was being recomputed.");
+            const statusResponse = await fetch(endpoint, {headers, cache: "no-store"});
+            const statusData = await statusResponse.json().catch(() => ({}));
+            if (statusResponse.status === 401) {
+                navigate("/");
+                throw new Error("Your session has expired. Please sign in again.");
+            }
+            if (!statusResponse.ok) {
+                throw new Error(statusData.detail || statusData.message || `Could not check metadata status (${statusResponse.status}).`);
+            }
+            latest = statusData;
+            if (statusData.status === "complete") break;
+            if (statusData.status === "failed" || statusData.status === "cancelled") {
+                throw new Error(statusData.message || "Directory metadata recomputation failed. The existing archive was kept.");
+            }
+            await new Promise(resolve => window.setTimeout(resolve, 2000));
+        }
+
+        if (latest.status !== "complete") {
+            throw new Error("Metadata recomputation is still running. Close this dialog and check again shortly.");
+        }
+
+        const directoryPath = detailItem?.type === "folder"
+            ? (detailItem.path || detailItem.object?.path || currentFolder || "/home")
+            : (detailItem?.directory || detailItem?.object?.directory || currentFolder || "/home");
+        await refreshDirectory(directoryPath, {forcePreviewRefresh: true});
+
+        setDetailsTarget(current => {
+            if (!current) return current;
+            const currentDirectoryId = current.type === "folder"
+                ? (current.id ?? current.object?.id)
+                : (current.object?.directory_id ?? current.directory_id);
+            if (String(currentDirectoryId ?? "") !== String(directoryId)) return current;
+            return {
+                ...current,
+                metadata: latest.metadata,
+                object: {...(current.object || {}), metadata: latest.metadata},
+            };
+        });
+        return latest;
+    }, [currentFolder, navigate, refreshDirectory]);
     const dragStateRef = useRef(null);
 
     useEffect(() => {
@@ -3265,6 +3334,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
         {detailsTarget && (<ItemDetailsModal
             item={detailsTarget}
             onClose={() => setDetailsTarget(null)}
+            onRecomputeMetadata={(directoryId) => handleRecomputeDirectoryMetadata(directoryId, detailsTarget)}
         />)}
 
         {showFolderModal && (<CreateFolderModal
