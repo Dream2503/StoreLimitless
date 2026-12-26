@@ -243,14 +243,28 @@ class DiscordRangeVideoSource:
                 async for block in iterator:
                     await response.write(block)
                 await response.write_eof()
-            except Exception as error:
-                print(
-                    f"[directory-preview] range response {start}-{end} interrupted: "
-                    f"{type(error).__name__}: {error}",
-                    flush=True,
-                )
+            except (ConnectionError, asyncio.CancelledError):
+                # FFmpeg routinely abandons an older HTTP request when it seeks
+                # to another Matroska cluster. A disconnected reader is not a
+                # Discord storage failure and must not fail the preview job.
                 response.force_close()
-                raise
+                if isinstance(asyncio.current_task(), asyncio.Task) and asyncio.current_task().cancelling():
+                    raise
+            except Exception as error:
+                # aiohttp may surface a disconnect as a transport/runtime error
+                # rather than ConnectionError. Treat only a closing transport as
+                # an expected client abort; propagate genuine source failures.
+                transport = request.transport
+                if transport is None or transport.is_closing():
+                    response.force_close()
+                else:
+                    print(
+                        f"[directory-preview] range response {start}-{end} failed: "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
+                    )
+                    response.force_close()
+                    raise
             finally:
                 await iterator.aclose()
             return response
@@ -367,8 +381,10 @@ async def generate_range_video_preview(
                 report("ffprobe_started", source="discord_range" if range_source else "public_stream")
                 probe = await asyncio.to_thread(_run, [
                     "ffprobe", "-v", "error", "-show_format", "-show_streams",
-                    "-show_chapters", "-of", "json", "-seekable", "1", input_url,
-                ], timeout=90)
+                    "-show_chapters", "-of", "json", "-seekable", "1",
+                    "-rw_timeout", "15000000", "-http_persistent", "0",
+                    "-multiple_requests", "0", input_url,
+                ], timeout=180)
                 info = json.loads(probe.stdout.decode("utf-8", "replace"))
                 streams = info.get("streams") or []
                 fmt = info.get("format") or {}
@@ -421,7 +437,9 @@ async def generate_range_video_preview(
                             clip.unlink(missing_ok=True)
                             command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                "-ss", f"{timestamp:.3f}", "-seekable", "1", "-i", input_url,
+                                "-ss", f"{timestamp:.3f}", "-seekable", "1",
+                                "-rw_timeout", "15000000", "-http_persistent", "0",
+                                "-multiple_requests", "0", "-i", input_url,
                                 "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
                                 "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
@@ -439,6 +457,34 @@ async def generate_range_video_preview(
                                 )
                                 return None
                             if clip.is_file() and clip.stat().st_size:
+                                # A tiny MP4 may contain only headers and no
+                                # decodable frame after an interrupted range read.
+                                # Validate the encoded output before accepting it.
+                                try:
+                                    validation = await asyncio.to_thread(_run, [
+                                        "ffprobe", "-v", "error", "-select_streams", "v:0",
+                                        "-show_entries", "stream=codec_type,width,height:format=duration",
+                                        "-of", "json", str(clip),
+                                    ], timeout=30)
+                                    validation_data = json.loads(
+                                        validation.stdout.decode("utf-8", "replace")
+                                    )
+                                    video_streams = validation_data.get("streams") or []
+                                    if not video_streams or not video_streams[0].get("width") or not video_streams[0].get("height"):
+                                        raise RuntimeError("sample contains no valid video stream")
+                                except Exception as validation_error:
+                                    clip.unlink(missing_ok=True)
+                                    if not retry:
+                                        return (
+                                            index, timestamp, clip_duration,
+                                            f"invalid sample: {validation_error}"[:500],
+                                        )
+                                    report(
+                                        "sample_failed", sample=index + 1,
+                                        samples=len(preview_segments),
+                                        error=f"invalid_sample: {validation_error}"[:500],
+                                    )
+                                    return None
                                 completed_samples += 1
                                 details = {
                                     "sample": index + 1, "samples": len(preview_segments),
@@ -455,10 +501,37 @@ async def generate_range_video_preview(
                     # Launch all requested samples concurrently. A timed-out or failed
                     # sample is retried once after the initial batch, avoiding a single
                     # slow seek aborting the entire directory archive.
-                    sample_results = await asyncio.gather(*(
-                        encode_sample(index, timestamp, clip_duration)
+                    sample_tasks = [
+                        asyncio.create_task(
+                            encode_sample(index, timestamp, clip_duration),
+                            name=f"directory-preview-sample-{file_id}-{index + 1}",
+                        )
                         for index, (timestamp, clip_duration) in enumerate(preview_segments)
-                    ))
+                    ]
+                    try:
+                        # return_exceptions prevents an individual FFmpeg task
+                        # failure from cancelling sibling samples. encode_sample
+                        # already converts ordinary failures into retry records;
+                        # this also protects against unexpected task exceptions.
+                        raw_results = await asyncio.gather(
+                            *sample_tasks, return_exceptions=True
+                        )
+                    except asyncio.CancelledError:
+                        for task in sample_tasks:
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*sample_tasks, return_exceptions=True)
+                        raise
+                    sample_results = []
+                    for index, result in enumerate(raw_results):
+                        if isinstance(result, BaseException):
+                            timestamp, clip_duration = preview_segments[index]
+                            sample_results.append((
+                                index, timestamp, clip_duration,
+                                f"{type(result).__name__}: {result}"[:500],
+                            ))
+                        else:
+                            sample_results.append(result)
                     retry_jobs = [item for item in sample_results if isinstance(item, tuple)]
                     clips = [item for item in sample_results if isinstance(item, Path)]
                     for index, timestamp, clip_duration, first_error in retry_jobs:
@@ -535,6 +608,11 @@ async def generate_range_video_preview(
                     )
                 finally:
                     shutil.rmtree(clips_dir, ignore_errors=True)
+        except asyncio.CancelledError:
+            # Cancellation (normally Ctrl+C/shutdown) must stop FFmpeg work and
+            # propagate to the caller; never rewrite it as a failed preview.
+            report("preview_cancelled", reason="task_cancelled")
+            raise
         except Exception as error:
             report("preview_failed", error=str(error)[:800])
             record["preview_warnings"] = {
