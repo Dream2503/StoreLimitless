@@ -40,7 +40,6 @@ export function parsePreviewAssetBatch(binary, expectedGeneration, requestsById)
         if (
             !request
             || !PREVIEW_ASSET_NAMES.has(assetName)
-            || !url
             || seen.has(key)
             || !Number.isSafeInteger(size)
             || size <= 0
@@ -48,14 +47,17 @@ export function parsePreviewAssetBatch(binary, expectedGeneration, requestsById)
         ) {
             throw new Error("Preview asset batch response contains an invalid entry.");
         }
-        parsed.push({
-            key,
-            fileId,
-            assetName,
-            url,
-            contentType: item.content_type || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
-            bytes: bytes.slice(payloadOffset, payloadOffset + size),
-        });
+        // One unavailable asset URL must not invalidate all sibling previews.
+        if (url) {
+            parsed.push({
+                key,
+                fileId,
+                assetName,
+                url,
+                contentType: item.content_type || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
+                bytes: bytes.slice(payloadOffset, payloadOffset + size),
+            });
+        }
         seen.add(key);
         payloadOffset += size;
     }

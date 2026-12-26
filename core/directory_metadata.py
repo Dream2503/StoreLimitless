@@ -1600,6 +1600,9 @@ def cache_archive_assets(
             suffix = Path(str(relative)).suffix.lower()
             target = root / str(file_id) / f"{key}{suffix}"
             target.parent.mkdir(parents=True, exist_ok=True)
+            for stale in target.parent.glob(f"{key}.*"):
+                if stale != target and stale.is_file():
+                    stale.unlink()
             temporary = target.with_name(target.name + ".tmp")
             temporary.write_bytes(payload)
             os.replace(temporary, target)
@@ -1614,11 +1617,17 @@ def cached_asset_path(
     suffix = extensions.get(asset_name)
     if suffix is None:
         return None
-    candidate = (
-        Path(cache_root) / str(int(directory_id)) / str(int(generation))
-        / str(int(file_id)) / f"{asset_name}{suffix}"
+    asset_directory = (
+        Path(cache_root) / str(int(directory_id)) / str(int(generation)) / str(int(file_id))
     )
-    return candidate if candidate.is_file() else None
+    candidate = asset_directory / f"{asset_name}{suffix}"
+    if candidate.is_file():
+        return candidate
+    alternatives = sorted(
+        path for path in asset_directory.glob(f"{asset_name}.*")
+        if path.is_file() and not path.name.endswith(".tmp")
+    )
+    return alternatives[0] if alternatives else None
 
 
 async def get_directory_file_metadata(directory, file_id: int) -> dict[str, Any] | None:

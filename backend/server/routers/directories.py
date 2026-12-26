@@ -512,7 +512,10 @@ async def get_directory_metadata_asset(
     if cached is None:
         raise HTTPException(status_code=404, detail="Preview asset not found")
 
-    media_type = "video/mp4" if asset_name == "video_preview" else "image/webp"
+    import mimetypes
+    media_type = mimetypes.guess_type(cached.name)[0] or (
+        "video/mp4" if asset_name == "video_preview" else "image/webp"
+    )
     return Response(
         await to_thread(cached.read_bytes),
         media_type=media_type,

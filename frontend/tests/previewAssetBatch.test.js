@@ -76,3 +76,19 @@ test("rejects duplicate entries for the same file and asset type", () => {
     }]]);
     assert.throws(() => parsePreviewAssetBatch(buffer, 4, requests), /invalid entry/);
 });
+
+test("keeps valid sibling assets when one descriptor has no matching URL", () => {
+    const items = [
+        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 2},
+        {file_id: 18, asset_name: "video_preview", content_type: "video/mp4", size: 3},
+    ];
+    const buffer = encodeBatch(items, [Buffer.from([1, 2]), Buffer.from([3, 4, 5])]);
+    const requests = new Map([
+        ["17", {fileId: "17", thumbnailUrl: "https://api.test/thumbnail/17", videoPreviewUrl: null}],
+        ["18", {fileId: "18", thumbnailUrl: null, videoPreviewUrl: null}],
+    ]);
+    const parsed = parsePreviewAssetBatch(buffer, 4, requests);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].key, "17:thumbnail");
+    assert.deepEqual([...parsed[0].bytes], [1, 2]);
+});

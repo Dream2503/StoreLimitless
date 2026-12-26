@@ -483,6 +483,7 @@ export default function useDashboardData(currentFolder, navigate) {
         const streamController = new AbortController();
         const previewAssetRequests = new Map();
         const priorityFileIds = previewPriorityFileIdsRef.current;
+        let previewGeneration = Math.max(0, Number(result.metadata?.generation || 0));
         const batchQueue = {
             requests: previewAssetRequests,
             forceFlushRequested: false,
@@ -516,7 +517,7 @@ export default function useDashboardData(currentFolder, navigate) {
                                 body: JSON.stringify({
                                     file_ids: batch.map((item) => Number(item.fileId)),
                                     asset_names: ["thumbnail", "video_preview"],
-                                    generation: Number(result.metadata?.generation || 0),
+                                    generation: previewGeneration,
                                 }),
                                 cache: "no-store",
                                 signal: streamController.signal,
@@ -539,11 +540,49 @@ export default function useDashboardData(currentFolder, navigate) {
                             throw new Error(`Preview asset batch request failed (${response.status}).`);
                         }
 
-                        const parsedAssets = parsePreviewAssetBatch(
-                            await response.arrayBuffer(),
-                            Number(result.metadata?.generation || 0),
-                            requestsById,
-                        );
+                        let parsedAssets = [];
+                        try {
+                            parsedAssets = parsePreviewAssetBatch(
+                                await response.arrayBuffer(),
+                                previewGeneration,
+                                requestsById,
+                            );
+                        } catch (error) {
+                            console.warn("Preview batch decoding failed; retrying individual assets:", error);
+                        }
+                        const receivedAssetKeys = new Set(parsedAssets.map((asset) => asset.key));
+                        for (const item of batch) {
+                            for (const [assetName, url] of [
+                                ["thumbnail", item.thumbnailUrl],
+                                ["video_preview", item.videoPreviewUrl],
+                            ]) {
+                                const key = `${item.fileId}:${assetName}`;
+                                if (!url || receivedAssetKeys.has(key)) continue;
+                                try {
+                                    const fallbackResponse = await fetch(url, {
+                                        headers: {Authorization: `Bearer ${token}`},
+                                        cache: "no-store",
+                                        signal: streamController.signal,
+                                    });
+                                    if (!fallbackResponse.ok) continue;
+                                    const payload = new Uint8Array(await fallbackResponse.arrayBuffer());
+                                    if (!payload.byteLength) continue;
+                                    parsedAssets.push({
+                                        key,
+                                        fileId: item.fileId,
+                                        assetName,
+                                        url,
+                                        contentType: fallbackResponse.headers.get("content-type")
+                                            || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
+                                        bytes: payload,
+                                    });
+                                    receivedAssetKeys.add(key);
+                                } catch (error) {
+                                    if (error?.name === "AbortError") throw error;
+                                    console.warn(`Could not load ${assetName} for file ${item.fileId}:`, error);
+                                }
+                            }
+                        }
                         const loadedAssets = new Map();
                         for (const asset of parsedAssets) {
                             const objectUrl = URL.createObjectURL(new Blob(
@@ -566,14 +605,19 @@ export default function useDashboardData(currentFolder, navigate) {
                             return;
                         }
 
+                        const batchFileIds = new Set(batch.map((item) => String(item.fileId)));
                         setFiles((current) => current.map((item) => {
+                            if (!batchFileIds.has(String(item.id))) return item;
                             let nextAssets = null;
                             for (const assetName of ["thumbnail", "video_preview"]) {
                                 const loaded = loadedAssets.get(`${String(item.id)}:${assetName}`);
-                                if (loaded && item.preview_assets?.[`${assetName}_url`] === loaded.url) {
-                                    if (!nextAssets) nextAssets = {...(item.preview_assets || {})};
-                                    nextAssets[assetName] = loaded.objectUrl;
-                                }
+                                if (!loaded) continue;
+                                const currentGeneration = Number(item.preview_assets?.generation || 0);
+                                if (currentGeneration && currentGeneration !== previewGeneration) continue;
+                                if (!nextAssets) nextAssets = {...(item.preview_assets || {})};
+                                nextAssets[assetName] = loaded.objectUrl;
+                                nextAssets[`${assetName}_url`] = loaded.url;
+                                nextAssets.generation = previewGeneration;
                             }
                             return nextAssets ? {...item, preview_assets: nextAssets} : item;
                         }));
@@ -659,6 +703,10 @@ export default function useDashboardData(currentFolder, navigate) {
                                         : item
                                 ));
                             } else if (event.type === "directory_metadata") {
+                                const announcedGeneration = Number(event.generation);
+                                if (Number.isSafeInteger(announcedGeneration) && announcedGeneration >= 0) {
+                                    previewGeneration = announcedGeneration;
+                                }
                                 const stats = event.statistics || {};
                                 const counts = {
                                     directory_count: Math.max(0, Number(stats.total_directories) || 0),
@@ -670,32 +718,46 @@ export default function useDashboardData(currentFolder, navigate) {
                                 writePersistedDirectoryCounts(token, targetDirectoryId, counts, path);
                             } else if (event.type === "file_metadata") {
                                 const assets = event.assets || {};
-                                const thumbnailUrl = assets.thumbnail ? `${API_URL}${assets.thumbnail}` : null;
-                                const videoPreviewUrl = assets.video_preview ? `${API_URL}${assets.video_preview}` : null;
+                                const fileId = String(event.file_id);
+                                const announcedGeneration = Number(event.generation);
+                                if (Number.isSafeInteger(announcedGeneration) && announcedGeneration >= 0) {
+                                    previewGeneration = announcedGeneration;
+                                }
+                                const fileGeneration = previewGeneration;
+                                const record = event.metadata || {};
+                                const assetBase = `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/${encodeURIComponent(fileId)}`;
+                                const thumbnailUrl = assets.thumbnail
+                                    ? `${API_URL}${assets.thumbnail}`
+                                    : record.thumbnail ? `${assetBase}/thumbnail?generation=${fileGeneration}` : null;
+                                const videoPreviewUrl = assets.video_preview
+                                    ? `${API_URL}${assets.video_preview}`
+                                    : record.video_preview ? `${assetBase}/video_preview?generation=${fileGeneration}` : null;
                                 setFiles((current) => current.map((item) =>
                                     String(item.id) === String(event.file_id)
                                         ? {
                                             ...item,
                                             preview: {
-                                                ...(event.metadata || {}),
+                                                ...record,
                                                 text_preview_content: event.text_preview_content ?? null,
                                             },
                                             preview_processing: item.preview_processing
-                                                && Number(event.generation || 0) <= Number(item.preview_processing.generation || 0)
+                                                && fileGeneration <= Number(item.preview_processing.generation || 0)
                                                 ? item.preview_processing : null,
                                             preview_assets: {
                                                 ...(item.preview_assets || {}),
                                                 thumbnail: item.preview_assets?.thumbnail_url === thumbnailUrl
+                                                    && Number(item.preview_assets?.generation || fileGeneration) === fileGeneration
                                                     ? item.preview_assets.thumbnail : null,
                                                 thumbnail_url: thumbnailUrl,
                                                 video_preview: item.preview_assets?.video_preview_url === videoPreviewUrl
+                                                    && Number(item.preview_assets?.generation || fileGeneration) === fileGeneration
                                                     ? item.preview_assets.video_preview : null,
                                                 video_preview_url: videoPreviewUrl,
+                                                generation: fileGeneration,
                                             },
                                         }
                                         : item
                                 ));
-                                const fileId = String(event.file_id);
                                 const cachedThumbnail = thumbnailUrl
                                     ? previewAssetCacheRef.current.get(thumbnailUrl) : null;
                                 const cachedVideoPreview = videoPreviewUrl

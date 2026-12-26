@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
+import {formatFileDescription} from "./fileDescription.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
 
 /**
@@ -14,34 +15,7 @@ const FILE_SORT_OPTIONS = [
     ["modified:asc", "Modified · Oldest first"], ["modified:desc", "Modified · Newest first"],
 ];
 
-function formatFileDescription(description) {
-    if (!description || typeof description !== "object" || Array.isArray(description)) return "";
-    const parts = [];
-    const width = Number(description.width);
-    const height = Number(description.height);
-    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
-        parts.push(`${width} × ${height}`);
-    }
-    const duration = Number(description.duration_seconds);
-    if (Number.isFinite(duration) && duration > 0) {
-        const totalSeconds = Math.floor(duration);
-        const hours = Math.floor(totalSeconds / 3600);
-        const minutes = Math.floor((totalSeconds % 3600) / 60);
-        const seconds = totalSeconds % 60;
-        parts.push(hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m` : `${seconds}s`);
-    }
-    const pages = Number(description.pages);
-    if (Number.isFinite(pages) && pages >= 0) parts.push(`${pages} pages`);
-    const slides = Number(description.slides);
-    if (Number.isFinite(slides) && slides > 0) parts.push(`${slides} slides`);
-    const lines = Number(description.lines);
-    if (Number.isFinite(lines) && lines >= 0) parts.push(`${lines.toLocaleString()} lines`);
-    const averageChars = Number(description.average_chars_per_line);
-    if (Number.isFinite(averageChars) && averageChars > 0) parts.push(`${Math.round(averageChars)} chars/line`);
-    const format = String(description.format || "").trim();
-    if (format) parts.push(format.toUpperCase());
-    return parts.join(" · ");
-}
+
 
 function fileProgressLabel(file) {
     const state = file?.resume_state && typeof file.resume_state === "object" ? file.resume_state : null;
@@ -380,9 +354,9 @@ export default function DashboardWorkspace(props) {
                                 </div>
                             ) : (
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
-                                    <div className="min-w-0 sm:min-w-[1100px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                            {["ID", "Name", "", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                    <div className="min-w-0 sm:min-w-[1280px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
                                                 <div key={`file-skeleton-heading-${index}`} aria-hidden="true">
                                                     {label ? <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a8b5ad]">
                                                         {label}
@@ -395,7 +369,7 @@ export default function DashboardWorkspace(props) {
                                         </div>
                                         <div className="divide-y divide-[#2e2e2e]">
                                             {fileSkeletons.map(index => <div key={`file-list-skeleton-${index}`}
-                                                className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                                className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
                                                 <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                                 <div className="flex min-w-0 items-center gap-3">
                                                     <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
@@ -409,6 +383,7 @@ export default function DashboardWorkspace(props) {
                                                     </div>
                                                 </div>
                                                 <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-28 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
@@ -440,9 +415,9 @@ export default function DashboardWorkspace(props) {
                                     Files
                                 </h4>
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
-                                    <div className="min-w-0 sm:min-w-[1100px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                            {["ID", "Name", "", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                    <div className="min-w-0 sm:min-w-[1280px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
                                                 <div key={`favorite-skeleton-heading-${index}`} aria-hidden="true">
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
@@ -458,7 +433,7 @@ export default function DashboardWorkspace(props) {
                                         <div className="divide-y divide-[#2e2e2e]">
                                         {favoriteFileSkeletons.map(index => <div
                                             key={`favorite-file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
                                         >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
@@ -688,7 +663,7 @@ export default function DashboardWorkspace(props) {
                                             className="h-full w-full object-cover"/> : textPreview ? <pre
                                             className="h-full w-full overflow-hidden whitespace-pre-wrap break-words p-3 text-left text-[10px] leading-relaxed text-[#a9b9ad]">{textPreview}</pre> : <span
                                             className={"material-symbols-outlined text-[52px] " + color} aria-hidden="true">{icon}</span>}
-                                        {isPreviewActive && videoPreview && <video key={videoPreview} src={videoPreview}
+                                        {videoPreview && (!thumbnail || isPreviewActive) && <video key={videoPreview} src={videoPreview}
                                             ref={(node) => {
                                                 if (!node) return;
                                                 // Each visible card owns an independent looping preview.
@@ -697,6 +672,10 @@ export default function DashboardWorkspace(props) {
                                                 node.muted = true;
                                                 node.playsInline = true;
                                                 node.preload = "auto";
+                                                if (!isPreviewActive) {
+                                                    node.pause();
+                                                    return;
+                                                }
                                                 let startRequested = false;
                                                 const startPreview = () => {
                                                     if (startRequested || !node.isConnected) return;
@@ -725,7 +704,7 @@ export default function DashboardWorkspace(props) {
                                                 console.warn("Video preview playback failed:", node.error?.message || "Unknown media error");
                                             }}
                                             muted playsInline preload="auto"
-                                            className="absolute inset-0 z-10 h-full w-full object-cover"/>}
+                                            className={"absolute inset-0 " + (isPreviewActive ? "z-10" : "z-0") + " h-full w-full object-cover"}/>}
                                         {preview.kind === "video" && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white/85">VIDEO</span>}
                                         {file.preview_processing?.status === "processing" && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREPARING PREVIEW</span>}
                                         {(file.preview_processing?.status === "failed" || file.preview?.preview_error || file.preview?.preview_warnings?.video_preview || (preview.kind === "video" && !assets.thumbnail_url && !assets.video_preview_url && !file.preview_processing)) && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREVIEW UNAVAILABLE</span>}
@@ -735,8 +714,10 @@ export default function DashboardWorkspace(props) {
                                         <span className={"material-symbols-outlined shrink-0 text-[18px] " + color} aria-hidden="true">{icon}</span>
                                         <div className="min-w-0 flex-1">
                                             <p className="truncate text-xs font-medium text-[#edf2ee]" title={file.name}>{file.name}</p>
-                                            <p className="mt-1 truncate text-[10px] text-[#818d84]">{formatFileSize(file.size)}</p>
-                                            {descriptionLabel && <p className="mt-1 truncate text-[10px] text-[#a0b0a5]" title={descriptionLabel}>{descriptionLabel}</p>}
+                                            <div className="mt-1 flex min-w-0 items-center justify-between gap-3">
+                                                <p className="shrink-0 truncate text-[10px] text-[#818d84]">{formatFileSize(file.size)}</p>
+                                                {descriptionLabel && <p className="min-w-0 flex-1 truncate text-right text-[10px] text-[#a0b0a5]" title={descriptionLabel}>{descriptionLabel}</p>}
+                                            </div>
                                         </div>
                                         {!isTrash && <button type="button" data-selection-ignore
                                             onClick={(event) => {event.stopPropagation(); void onToggleFileFavorite?.(file);}}
@@ -787,18 +768,22 @@ export default function DashboardWorkspace(props) {
                                 }
                             }}
                         >
-                            <div className="min-w-0 sm:min-w-[1100px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                            <div className="min-w-0 sm:min-w-[1280px]">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     {[
                                         ["id", "ID"],
                                         ["name", "Name"],
                                         ["progress", ""],
+                                        ["description", "Description"],
                                         ["size", "Size"],
                                     ].map(([key, label]) => {
                                         const direction = fileSort?.key === key
                                             ? fileSort.direction
                                             : !fileSort && key === "name" ? "asc" : null;
                                         if (key === "progress") return <div key="progress" aria-hidden="true"/>;
+                                        if (key === "description") return <div key="description" role="columnheader">
+                                            <span className="text-xs font-medium text-[#a8b5ad]">Description</span>
+                                        </div>;
                                         return <div key={key} role="columnheader"
                                             aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
                                             <button type="button" onClick={() => onSortFiles?.(key)}
@@ -878,7 +863,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -902,7 +887,7 @@ export default function DashboardWorkspace(props) {
                                             >
                                                 {file.name}
                                             </button>)}
-                                            {descriptionLabel && <p className="mt-1 truncate text-[10px] text-[#a0b0a5]" title={descriptionLabel}>{descriptionLabel}</p>}
+                                            {descriptionLabel && <p className="mt-1 truncate text-[10px] text-[#a0b0a5] sm:hidden" title={descriptionLabel}>{descriptionLabel}</p>}
                                             <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[#858585] sm:hidden">
                                                 <span>ID {file.id ?? "—"}</span>
                                                 <span>{formatFileSize(file.size)}</span>
@@ -927,7 +912,11 @@ export default function DashboardWorkspace(props) {
                                         </>}
                                     </div>
 
-                                    {/* Content description */}
+                                    {/* Description column, immediately before Size. */}
+                                    <div className="hidden min-w-0 truncate text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>
+                                        {descriptionLabel}
+                                    </div>
+
                                     {/* File size */}
                                     <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">
                                         {formatFileSize(file.size)}
@@ -1024,9 +1013,9 @@ export default function DashboardWorkspace(props) {
                                     Files
                                 </h4>
                                 <div ref={resetFavoriteFileListScroll} className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]" style={{overflowAnchor: "none"}}>
-                                    <div className="min-w-0 sm:min-w-[1100px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
-                                            {["ID", "Name", "", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
+                                    <div className="min-w-0 sm:min-w-[1280px]">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                            {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
                                                 <div key={`favorite-file-heading-${index}`} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
@@ -1043,9 +1032,10 @@ export default function DashboardWorkspace(props) {
                                             const item = {key: "file:" + file.id, type: "file", id: file.id, name: file.name,
                                                 directory: file.directory || "", is_deleted: Boolean(file.is_deleted), object: file};
                                             const icon = getFileIcon(file.name);
+                                            const descriptionLabel = formatFileDescription(file.description);
                                             const isLast = index === favoriteFiles.length - 1;
                                             return <div key={"favorite-file:" + file.id}
-                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1100px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
+                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.id ?? "—"}</div>
                                                 <button type="button" onClick={() => openSelectedItem(item)}
                                                     className="flex min-w-0 items-center gap-3 text-left">
@@ -1053,6 +1043,7 @@ export default function DashboardWorkspace(props) {
                                                     <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
                                                 </button>
                                                 <div className="hidden sm:block"/>
+                                                <div className="hidden min-w-0 truncate text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>{descriptionLabel}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
