@@ -173,67 +173,88 @@ def _range_sampling_unavailable_record(file_record: dict[str, Any], reason: str)
     }
 
 
+class _PreviewByteBudgetExceeded(RuntimeError):
+    """The video preview has reached its bounded Discord-download budget."""
+
+
 class DiscordRangeVideoSource:
-    """Private loopback HTTP range server backed by ordered Discord file chunks."""
+    """Private range server backed by a temporary, disk-cached set of Discord parts.
+
+    FFmpeg opens many independent HTTP range requests while seeking through MKV
+    clusters. Fetching the Discord message/attachment for every request is both
+    wasteful and fragile. Fetch each required Discord storage part once, persist
+    it only for this preview job, and serve subsequent seeks from local disk.
+    """
 
     def __init__(self, file, *, max_bytes: int = 256 * 1024 * 1024):
         self.file = file
-        self.max_bytes = int(max_bytes)
+        self.max_bytes = max(0, int(max_bytes))
         self.runner = None
         self.url = None
-        self.budget = {"used": 0}
+        self.budget = {"used": 0, "parts_downloaded": 0}
         self._budget_lock = None
+        self._part_locks = {}
+        self._temporary_directory = None
+        self._cache_root = None
+        self._size = max(0, int(file.size or 0))
+        self._chunk_size = 0
 
     async def __aenter__(self):
         from aiohttp import web
         from asyncio import Lock
+        from core.discord_storage import Discord
 
-        size = max(0, int(self.file.size or 0))
         self._budget_lock = Lock()
+        self._chunk_size = int(Discord.MAX_SIZE)
+        if self._chunk_size <= 0:
+            raise ValueError("Discord storage chunk size must be positive")
+        if self._size <= 0:
+            raise ValueError("Cannot create a range source for an empty file")
+        self._temporary_directory = tempfile.TemporaryDirectory(prefix="sl-range-parts-")
+        self._cache_root = Path(self._temporary_directory.name)
 
         async def handle(request):
             if request.method == "HEAD":
                 return web.Response(headers={
                     "Accept-Ranges": "bytes",
-                    "Content-Length": str(size),
+                    "Content-Length": str(self._size),
                     "Content-Type": "video/x-matroska",
                 })
             if request.method != "GET":
                 return web.Response(status=405)
             match = BYTE_RANGE_PATTERN.fullmatch(request.headers.get("Range", ""))
             if match is None:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{self._size}"})
             start = int(match.group(1))
-            end = int(match.group(2)) if match.group(2) else size - 1
-            if start >= size or end < start:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
-            end = min(end, size - 1)
+            end = int(match.group(2)) if match.group(2) else self._size - 1
+            if start >= self._size or end < start:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{self._size}"})
+            end = min(end, self._size - 1)
             length = end - start + 1
-            async with self._budget_lock:
-                if self.budget["used"] + length > self.max_bytes:
-                    return web.Response(status=509, text="Video preview byte budget exceeded")
-                self.budget["used"] += length
-            iterator = self.file.stream_range(start, end)
+            iterator = self.stream_range(start, end)
             try:
                 first_block = await anext(iterator)
             except StopAsyncIteration:
                 await iterator.aclose()
                 return web.Response(status=502, text="Discord range source returned no data")
+            except _PreviewByteBudgetExceeded as error:
+                await iterator.aclose()
+                return web.Response(status=509, text=str(error))
             except Exception as error:
                 await iterator.aclose()
                 print(
-                    f"[directory-preview] range request {start}-{end} failed before response: "
+                    f"[directory-preview] cached range request {start}-{end} failed: "
                     f"{type(error).__name__}: {error}",
                     flush=True,
                 )
                 return web.Response(
-                    status=502,
-                    text=f"Discord range source failed: {type(error).__name__}: {error}",
+                    status=503,
+                    text=f"Discord chunk source temporarily unavailable: {type(error).__name__}",
                 )
 
             response = web.StreamResponse(status=206, headers={
                 "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Range": f"bytes {start}-{end}/{self._size}",
                 "Content-Length": str(length),
                 "Content-Type": "video/x-matroska",
             })
@@ -244,22 +265,20 @@ class DiscordRangeVideoSource:
                     await response.write(block)
                 await response.write_eof()
             except (ConnectionError, asyncio.CancelledError):
-                # FFmpeg routinely abandons an older HTTP request when it seeks
-                # to another Matroska cluster. A disconnected reader is not a
-                # Discord storage failure and must not fail the preview job.
+                # FFmpeg abandons older HTTP requests while seeking to another
+                # cluster. Do not treat a closed client connection as a source
+                # failure. Actual task cancellation still propagates.
                 response.force_close()
-                if isinstance(asyncio.current_task(), asyncio.Task) and asyncio.current_task().cancelling():
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
                     raise
             except Exception as error:
-                # aiohttp may surface a disconnect as a transport/runtime error
-                # rather than ConnectionError. Treat only a closing transport as
-                # an expected client abort; propagate genuine source failures.
                 transport = request.transport
                 if transport is None or transport.is_closing():
                     response.force_close()
                 else:
                     print(
-                        f"[directory-preview] range response {start}-{end} failed: "
+                        f"[directory-preview] cached range response {start}-{end} failed: "
                         f"{type(error).__name__}: {error}",
                         flush=True,
                     )
@@ -281,10 +300,92 @@ class DiscordRangeVideoSource:
         self.url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/source.mkv"
         return self
 
+    def _part_path(self, part_index: int) -> Path:
+        if self._cache_root is None:
+            raise RuntimeError("Discord range source is not active")
+        return self._cache_root / f"part-{part_index:06d}.bin"
+
+    async def _load_part(self, part_index: int) -> Path:
+        from core.discord_storage import Discord
+
+        if part_index < 0:
+            raise ValueError("Discord part index cannot be negative")
+        expected_parts = (self._size + self._chunk_size - 1) // self._chunk_size
+        if part_index >= expected_parts:
+            raise IndexError("Requested Discord part is outside the source file")
+
+        lock = self._part_locks.setdefault(part_index, asyncio.Lock())
+        async with lock:
+            target = self._part_path(part_index)
+            part_start = part_index * self._chunk_size
+            expected_size = min(self._chunk_size, self._size - part_start)
+            if target.is_file() and target.stat().st_size == expected_size:
+                return target
+            target.unlink(missing_ok=True)
+
+            async with self._budget_lock:
+                if self.budget["used"] + expected_size > self.max_bytes:
+                    raise _PreviewByteBudgetExceeded(
+                        f"Video preview requires another {expected_size} bytes, "
+                        f"but its {self.max_bytes}-byte Discord read budget is exhausted"
+                    )
+                self.budget["used"] += expected_size
+
+            temporary = target.with_suffix(".tmp")
+            try:
+                # One complete Discord storage part is fetched at most once per
+                # preview. It is bounded by Discord.MAX_SIZE and written to disk
+                # immediately, so repeated FFmpeg seeks do not repeat API/CDN work.
+                payload = await self.file.download_part(part_index, expected_size)
+                if len(payload) != expected_size:
+                    raise OSError(
+                        f"Discord part {part_index + 1} returned {len(payload)} bytes; "
+                        f"expected {expected_size}"
+                    )
+                await asyncio.to_thread(temporary.write_bytes, payload)
+                await asyncio.to_thread(os.replace, temporary, target)
+                self.budget["parts_downloaded"] += 1
+                return target
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                async with self._budget_lock:
+                    self.budget["used"] = max(0, self.budget["used"] - expected_size)
+                raise
+
+    async def stream_range(self, start: int, end: int):
+        """Yield an inclusive file range from cached local Discord parts."""
+        if start < 0 or end < start or end >= self._size:
+            raise ValueError("Requested file byte range is invalid")
+        first_part = start // self._chunk_size
+        last_part = end // self._chunk_size
+
+        for part_index in range(first_part, last_part + 1):
+            part_start = part_index * self._chunk_size
+            part_size = min(self._chunk_size, self._size - part_start)
+            local_start = max(start, part_start) - part_start
+            local_end = min(end, part_start + part_size - 1) - part_start
+            expected = local_end - local_start + 1
+            path = await self._load_part(part_index)
+            with path.open("rb") as source:
+                await asyncio.to_thread(source.seek, local_start)
+                remaining = expected
+                while remaining:
+                    block = await asyncio.to_thread(source.read, min(256 * 1024, remaining))
+                    if not block:
+                        raise OSError(
+                            f"Cached Discord part {part_index + 1} ended before the requested range"
+                        )
+                    remaining -= len(block)
+                    yield block
+
     async def __aexit__(self, exc_type, exc, tb):
         if self.runner is not None:
             await self.runner.cleanup()
         self.runner = None
+        if self._temporary_directory is not None:
+            self._temporary_directory.cleanup()
+        self._temporary_directory = None
+        self._cache_root = None
 
 
 async def _validate_preview_stream_url(source_url: str) -> None:
