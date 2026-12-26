@@ -218,9 +218,9 @@ def test_backfill_requires_ffmpeg_only_for_video_directories(monkeypatch):
     monkeypatch.setattr("scripts.backfill_directory_metadata.shutil.which", lambda _name: None)
     _require_video_tools([{"name": "notes.txt"}, {"name": "cover.png"}])
 
-    with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
+    with pytest.raises(RuntimeError, match="Document/video preview generation requires ffmpeg, ffprobe"):
         _require_video_tools([{"name": "clip.mp4"}])
-    with pytest.raises(RuntimeError, match="Video preview generation requires ffmpeg, ffprobe"):
+    with pytest.raises(RuntimeError, match="Document/video preview generation requires ffmpeg, ffprobe"):
         _require_video_tools([{"name": "opaque.bin", "type": "video/x-matroska"}])
 
 def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_metadata_default():
@@ -232,7 +232,9 @@ def test_directory_preview_cleanup_migration_is_single_transaction_and_upgrades_
     assert migration.count("CREATE FUNCTION public.storelimitless_move_directory_tree") == 1
     assert migration.count("CREATE FUNCTION public.storelimitless_delete_directory_tree") == 1
     assert "ALTER COLUMN metadata SET DEFAULT" in migration
-    assert "DROP COLUMN IF EXISTS description" in migration
+    # Per-file preview metadata remains in files.description (JSONB).
+    assert "DROP COLUMN IF EXISTS description" not in migration
+    assert "-- Keep public.files.description: it stores derived per-file preview metadata." in migration
     assert "DROP COLUMN IF EXISTS directory_count" in migration
     assert "DROP COLUMN IF EXISTS home_directory_count" in migration
     assert "CREATE TRIGGER trg_storelimitless_invalidate_directory_preview_metadata" not in migration
@@ -499,14 +501,14 @@ def test_discord_stream_download_can_require_http_206():
 
     assert "require_partial" in inspect.signature(Discord.stream_download).parameters
 
-def test_resolve_public_stream_url_uses_json_request_headers(monkeypatch):
+def test_resolve_public_stream_url_probes_the_configured_lan_range_endpoint(monkeypatch):
     from urllib.request import Request
     from core import directory_metadata
 
     captured = {}
 
     class FakeResponse:
-        status = 200
+        status = 206
         headers = {"Accept-Ranges": "bytes"}
 
         def __enter__(self):
@@ -518,26 +520,25 @@ def test_resolve_public_stream_url_uses_json_request_headers(monkeypatch):
         def getcode(self):
             return self.status
 
-        def read(self, _limit):
-            return b'{"api_url":"https://example.trycloudflare.com"}'
-
     def fake_urlopen(request, timeout):
         captured["request"] = request
         captured["timeout"] = timeout
         return FakeResponse()
 
     monkeypatch.setattr(directory_metadata, "urlopen", fake_urlopen)
-    result = directory_metadata.resolve_public_stream_url("c7ccc1c54669476da9d523ab4b77a90b")
+    share_id = "c7ccc1c54669476da9d523ab4b77a90b"
+    result = directory_metadata.resolve_public_stream_url(share_id)
 
     request = captured["request"]
     assert isinstance(request, Request)
-    assert request.get_header("Accept") == "application/json"
-    assert request.get_header("User-agent") == "curl/8.0 StoreLimitless-Directory-Preview"
-    assert captured["timeout"] == 10
-    assert result == (
-        "https://example.trycloudflare.com/public/stream/"
-        "c7ccc1c54669476da9d523ab4b77a90b?external=1"
+    assert request.get_method() == "HEAD"
+    assert request.get_header("Accept") == "*/*"
+    assert request.full_url == (
+        "http://10.0.1.91:8000/public/stream/"
+        f"{share_id}?external=1"
     )
+    assert captured["timeout"] == 4.0
+    assert result == request.full_url
 
 def test_embedded_thumbnail_stream_is_detected_from_probe_metadata():
     streams = [
@@ -568,6 +569,7 @@ def _run_video_thumbnail_preview_test(
     monkeypatch, tmp_path, streams, file_id, expected_source, duration=20,
 ):
     import asyncio
+    from contextlib import asynccontextmanager
     from pathlib import Path
     import core.directory_metadata as metadata
 
@@ -575,6 +577,18 @@ def _run_video_thumbnail_preview_test(
 
     class FakeFile:
         size = 1000
+        links = ["channel/message"]
+
+        async def ensure_links(self):
+            return None
+
+    class FakeRangeSource:
+        url = "http://127.0.0.1:45678/source.mkv"
+        budget = {"used": 1234, "parts_downloaded": 1}
+
+    @asynccontextmanager
+    async def fake_range_source(_file, *, max_bytes):
+        yield FakeRangeSource()
 
     def fake_run(command, *, timeout=180):
         commands.append(command)
@@ -592,6 +606,7 @@ def _run_video_thumbnail_preview_test(
         return type("Result", (), {"stdout": b""})()
 
     monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
     monkeypatch.setattr(metadata, "_run", fake_run)
     monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0])
     async def fake_to_thread(function, *args, **kwargs):
@@ -761,13 +776,26 @@ def test_backfill_explicitly_uses_nine_sample_concurrency():
     assert "sample_concurrency=BACKFILL_VIDEO_SAMPLE_CONCURRENCY" in source
 
 
-def test_public_stream_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
+def test_discord_range_preview_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
     import asyncio
+    from contextlib import asynccontextmanager
     import core.directory_metadata as metadata
 
     events = []
     class FakeFile:
         size = 1000
+        links = ["channel/message"]
+
+        async def ensure_links(self):
+            return None
+
+    class FakeRangeSource:
+        url = "http://127.0.0.1:45678/source.mkv"
+        budget = {"used": 1234, "parts_downloaded": 1}
+
+    @asynccontextmanager
+    async def fake_range_source(_file, *, max_bytes):
+        yield FakeRangeSource()
 
     def fake_run(command, *, timeout=180):
         if command[0] == "ffprobe":
@@ -783,6 +811,7 @@ def test_public_stream_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
 
     from pathlib import Path
     monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
     monkeypatch.setattr(metadata, "_run", fake_run)
     async def fake_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
@@ -802,13 +831,14 @@ def test_public_stream_emits_ffprobe_started_only_once(monkeypatch, tmp_path):
 
 
 
-def test_preview_stream_url_accepts_local_loopback_api():
+@pytest.mark.asyncio
+async def test_preview_stream_url_accepts_local_loopback_api():
     from core.directory_metadata import _validate_preview_stream_url
 
-    _validate_preview_stream_url(
+    await _validate_preview_stream_url(
         "http://127.0.0.1:8000/public/stream/" + "a" * 32 + "?external=1"
     )
-    _validate_preview_stream_url(
+    await _validate_preview_stream_url(
         "http://localhost:8000/public/stream/" + "b" * 32 + "?external=1"
     )
 
@@ -818,11 +848,12 @@ def test_preview_stream_url_accepts_local_loopback_api():
     "http://192.168.1.10:8000/public/stream/" + "a" * 32 + "?external=1",
     "https://example.com/public/stream/" + "a" * 32 + "?external=1",
 ])
-def test_preview_stream_url_rejects_non_backend_hosts(url):
+@pytest.mark.asyncio
+async def test_preview_stream_url_rejects_non_backend_hosts(url):
     from core.directory_metadata import _validate_preview_stream_url
 
     with pytest.raises(ValueError, match="direct StoreLimitless backend stream URL"):
-        _validate_preview_stream_url(url)
+        await _validate_preview_stream_url(url)
 
 
 
@@ -940,7 +971,7 @@ def test_range_video_preview_uses_discord_chunks_even_when_public_url_is_supplie
 
     class FakeRangeSource:
         url = "http://127.0.0.1:45678/source.mkv"
-        budget = {"used": 1234}
+        budget = {"used": 1234, "parts_downloaded": 1}
 
     @asynccontextmanager
     async def fake_range_source(_file, *, max_bytes):
