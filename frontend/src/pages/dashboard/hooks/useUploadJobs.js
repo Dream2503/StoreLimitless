@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
+import {hasRunningLocalUploadTransfers, isUploadBatchPollingActive} from "./uploadPolling.js";
 
 const ACTIVE_POLL_INTERVAL_MS = 500;
 const MAX_FAILURE_POLL_INTERVAL_MS = 30000;
@@ -342,6 +343,11 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             }
         };
 
+        const handleUploadBatchStateChanged = () => {
+            hasActiveUploads.current = true;
+            requestImmediateRefresh();
+        };
+
         const refreshUploadBatches = async () => {
             if (cancelled) return;
             if (polling) {
@@ -522,14 +528,13 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
                 // the next check happens on reload or when this browser creates a batch.
                 // Work started on another device is intentionally discovered on reload,
                 // not by background idle polling.
-                const allVisibleBatches = payload.full
-                    ? visibleBatches
-                    : [...uploadJobs.filter((job) => !job.localFailure).map((job) => {
-                        const changed = visibleBatches.find((batch) => batch.jobId === job.jobId);
-                        return changed || job;
-                    }), ...visibleBatches.filter((job) => !uploadJobs.some((existing) => existing.jobId === job.jobId))];
-                const activeBatches = allVisibleBatches.filter((batch) => ["queued", "uploading", "paused"].includes(batch.status));
-                hasActiveUploads.current = activeBatches.length > 0;
+                // nextSnapshot already contains the complete server state after applying
+                // this delta. React state captured by this effect can be stale and must
+                // not decide whether background polling remains active.
+                const allVisibleBatches = completeBatches;
+                const activeBatches = allVisibleBatches.filter(isUploadBatchPollingActive);
+                hasActiveUploads.current = activeBatches.length > 0
+                    || hasRunningLocalUploadTransfers(window.__storeLimitlessUploadTransfers);
                 const bridge = window.AndroidTransfers;
                 if (bridge && hasActiveUploads.current) {
                     const activeBatch = activeBatches[0];
@@ -652,6 +657,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         window.addEventListener("offline", handleOffline);
         window.addEventListener("storelimitless:upload-network-state", handleNetworkState);
         window.addEventListener("storelimitless:upload-batch-created", handleOptimisticBatch);
+        window.addEventListener("storelimitless:upload-batch-state-changed", handleUploadBatchStateChanged);
         window.addEventListener("storelimitless:upload-file-completed", handleUploadFileCompleted);
         window.addEventListener("focus", requestImmediateRefresh);
         window.addEventListener("online", requestImmediateRefresh);
@@ -665,6 +671,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             window.removeEventListener("offline", handleOffline);
             window.removeEventListener("storelimitless:upload-network-state", handleNetworkState);
             window.removeEventListener("storelimitless:upload-batch-created", handleOptimisticBatch);
+            window.removeEventListener("storelimitless:upload-batch-state-changed", handleUploadBatchStateChanged);
             window.removeEventListener("storelimitless:upload-file-completed", handleUploadFileCompleted);
             window.removeEventListener("focus", requestImmediateRefresh);
             window.removeEventListener("online", requestImmediateRefresh);
@@ -735,6 +742,9 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
         }).then(async (response) => {
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || `Could not ${paused ? "pause" : "resume"} upload (${response.status})`);
+            window.dispatchEvent(new CustomEvent("storelimitless:upload-batch-state-changed", {
+                detail: {jobId: String(jobId), paused: Boolean(paused)},
+            }));
             return data;
         }).catch((error) => {
             console.error("Could not change upload pause state:", error);

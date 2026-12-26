@@ -70,6 +70,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
+      - name: Test upload polling activation and idle-stop behavior
+        run: node --test tests/uploadPolling.test.js
       - name: Lint frontend
         run: npm run lint
 

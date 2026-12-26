@@ -349,7 +349,7 @@ This section is the current implementation reference. Sections 1–12 above pres
 - Each account may hold at most three active staging leases. This is a concurrency/fairness limit, not a fixed global worker count.
 - Queue ranks are recomputed from the live waiting registry. Waiting tasks receive one-based positions; admitted tasks have position zero; terminal tasks are excluded. Positions are ranks, not ETAs.
 - `GET /auth/upload-batches` preserves the existing `batches` response and adds an account-scoped `queue_snapshot` with canonical tasks and parent jobs. The frontend maps manager child states, progress, and positions into the existing tray rows.
-- The upload hook polls every 500 ms while active and every 5 seconds while idle. Failed status requests preserve the last snapshot and use bounded exponential retry backoff.
+- The upload hook requests one full snapshot on page load/refresh, then polls deltas every 500 ms only while queued/uploading work is active. It stops polling for idle, paused, awaiting-selection, and terminal batches. Local batch creation and pause/resume actions wake the poller; failed status requests preserve the last snapshot and use bounded exponential retry backoff.
 
 ### Cancellation, restart, and persistence
 
