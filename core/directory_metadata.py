@@ -336,7 +336,28 @@ class DiscordRangeVideoSource:
                 # One complete Discord storage part is fetched at most once per
                 # preview. It is bounded by Discord.MAX_SIZE and written to disk
                 # immediately, so repeated FFmpeg seeks do not repeat API/CDN work.
-                payload = await self.file.download_part(part_index, expected_size)
+                payload = None
+                last_error = None
+                for attempt in range(2):
+                    try:
+                        payload = await self.file.download_part(part_index, expected_size)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        last_error = error
+                        if attempt == 0:
+                            # Discord's attachment CDN occasionally returns
+                            # transient 5xx responses. The storage downloader
+                            # already performs its own bounded retries; this
+                            # single outer retry refreshes the attachment URL
+                            # once more after a short recovery window.
+                            await asyncio.sleep(2)
+                if payload is None:
+                    raise OSError(
+                        f"Could not fetch Discord preview part {part_index + 1} after a retry: "
+                        f"{type(last_error).__name__}: {last_error}"
+                    ) from last_error
                 if len(payload) != expected_size:
                     raise OSError(
                         f"Discord part {part_index + 1} returned {len(payload)} bytes; "
