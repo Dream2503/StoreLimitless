@@ -196,7 +196,7 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                     "status": "resolving_stream_url",
                 }, separators=(",", ":")), flush=True)
                 try:
-                    stream_url = resolve_public_stream_url(share_id)
+                    stream_url = f"http://10.0.1.91:8000/public/{share_id}"
                 except Exception as backend_error:
                     raise ConnectionError(
                         f"Cannot generate range preview for file {file.id}: "
