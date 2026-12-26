@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
+
+from core.discord_storage import Discord
 from urllib.request import Request, urlopen
 
 MAX_THUMBNAIL_EDGE = 360
@@ -349,7 +351,7 @@ async def generate_range_video_preview(
                 report("range_server_starting", source="discord_chunks")
                 await file.ensure_links()
                 expected_size = max(0, int(file.size or 0))
-                expected_parts = (expected_size + int(__import__("core.discord_storage", fromlist=["Discord"]).Discord.MAX_SIZE) - 1) // int(__import__("core.discord_storage", fromlist=["Discord"]).Discord.MAX_SIZE)
+                expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
                 if len(file.links) != expected_parts:
                     raise OSError(
                         f"File {file_record['id']} has {len(file.links)} stored chunks; "
