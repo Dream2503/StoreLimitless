@@ -79,7 +79,7 @@ _PREVIEW_ASSET_BATCH_LIMIT = (
     if int(pydantic.VERSION.split(".", 1)[0]) >= 2
     else {"max_items": 16}
 )
-MAX_PREVIEW_THUMBNAIL_BATCH_BYTES = 32 * 1024 * 1024
+MAX_PREVIEW_ASSET_BATCH_BYTES = 64 * 1024 * 1024
 
 
 class DirectoryActivityUpdate(BaseModel):
@@ -94,9 +94,10 @@ class ZipDownloadRequest(BaseModel):
 
 
 class DirectoryPreviewAssetBatchRequest(BaseModel):
-    """Thumbnail file IDs requested together for one directory generation."""
+    """Preview file IDs and asset types requested together for one generation."""
 
     file_ids: list[int] = Field(default_factory=list, **_PREVIEW_ASSET_BATCH_LIMIT)
+    asset_names: list[str] = Field(default_factory=lambda: ["thumbnail", "video_preview"])
     generation: int = Field(ge=0)
 
 
@@ -362,8 +363,9 @@ async def get_directory_metadata_assets_batch(
     payload: DirectoryPreviewAssetBatchRequest,
     user: User = Depends(get_current_user),
 ):
-    """Return up to 16 thumbnails in one authenticated binary response."""
+    """Return thumbnails and video montages for up to 16 files in one response."""
     import json
+    import mimetypes
     import tempfile
     from fastapi.responses import Response
     from core.config import TRANSFER_PATH
@@ -376,6 +378,15 @@ async def get_directory_metadata_assets_batch(
         raise HTTPException(status_code=422, detail="Request between 1 and 16 file IDs")
     if any(value <= 0 for value in file_ids) or len(set(file_ids)) != len(file_ids):
         raise HTTPException(status_code=422, detail="File IDs must be positive and unique")
+
+    allowed_asset_names = {"thumbnail", "video_preview"}
+    asset_names = [str(value) for value in payload.asset_names]
+    if (
+        not asset_names
+        or len(set(asset_names)) != len(asset_names)
+        or any(name not in allowed_asset_names for name in asset_names)
+    ):
+        raise HTTPException(status_code=422, detail="Unsupported or duplicate preview asset name")
 
     directory = await Directory.get(user.username, did=did)
     if directory is None or directory.id is None or directory.username != user.username:
@@ -398,8 +409,10 @@ async def get_directory_metadata_assets_batch(
 
     cache_root = TRANSFER_PATH / "directory-metadata"
     missing = {
-        file_id for file_id in requested_ids
-        if cached_asset_path(cache_root, did, generation, file_id, "thumbnail") is None
+        (file_id, asset_name)
+        for file_id in requested_ids
+        for asset_name in asset_names
+        if cached_asset_path(cache_root, did, generation, file_id, asset_name) is None
     }
     if missing:
         for archive in metadata.get("archives") or []:
@@ -409,25 +422,35 @@ async def get_directory_metadata_assets_batch(
                 zip_path = await download_archive_shard(archive, temporary)
                 await to_thread(cache_archive_assets, zip_path, cache_root, did, generation)
             missing = {
-                file_id for file_id in missing
-                if cached_asset_path(cache_root, did, generation, file_id, "thumbnail") is None
+                (file_id, asset_name)
+                for file_id in requested_ids
+                for asset_name in asset_names
+                if cached_asset_path(cache_root, did, generation, file_id, asset_name) is None
             }
 
     descriptors = []
     payloads = []
     total_bytes = 0
     for file_id in requested_ids:
-        cached = cached_asset_path(cache_root, did, generation, file_id, "thumbnail")
-        if cached is None:
-            continue
-        content = await to_thread(cached.read_bytes)
-        if total_bytes + len(content) > MAX_PREVIEW_THUMBNAIL_BATCH_BYTES:
-            raise HTTPException(status_code=413, detail="The thumbnail batch is too large; request fewer files.")
-        descriptors.append({
-            "file_id": file_id, "content_type": "image/webp", "size": len(content),
-        })
-        payloads.append(content)
-        total_bytes += len(content)
+        for asset_name in asset_names:
+            cached = cached_asset_path(cache_root, did, generation, file_id, asset_name)
+            if cached is None:
+                continue
+            content = await to_thread(cached.read_bytes)
+            if total_bytes + len(content) > MAX_PREVIEW_ASSET_BATCH_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="The preview asset batch is too large; request fewer files.",
+                )
+            content_type = mimetypes.guess_type(cached.name)[0] or "application/octet-stream"
+            descriptors.append({
+                "file_id": file_id,
+                "asset_name": asset_name,
+                "content_type": content_type,
+                "size": len(content),
+            })
+            payloads.append(content)
+            total_bytes += len(content)
 
     header = json.dumps({"generation": generation, "items": descriptors}, separators=(",", ":")).encode("utf-8")
     body = len(header).to_bytes(4, "big") + header + b"".join(payloads)

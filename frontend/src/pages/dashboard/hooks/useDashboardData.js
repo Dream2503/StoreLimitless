@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
+import {parsePreviewAssetBatch, selectPreviewAssetBatch} from "./previewAssetBatch.js";
 import {
     readPersistedDirectoryCounts,
     readPersistedDirectoryId,
@@ -117,17 +118,12 @@ export default function useDashboardData(currentFolder, navigate) {
     const loadedDirectoryPathsRef = useRef(new Set());
     const directoryMetadataRef = useRef(directoryMetadata);
     const folderRecordsRef = useRef(folderRecords);
-    const videoPreviewRequestsRef = useRef(new Set());
     const previewObjectUrlsRef = useRef(new Set());
-    // Preview assets are immutable for the lifetime of a browser session. Keep
-    // their object URLs independently of directory React state so navigation
-    // never causes another asset request.
+    // Object URLs are cached for the browser session. Metadata streams feed one
+    // sequential, 16-file batch queue for both thumbnails and video montages.
     const previewAssetCacheRef = useRef(new Map());
-    const previewAssetRequestsRef = useRef(new Map());
-    const videoPreviewQueueRef = useRef([]);
-    const videoPreviewQueuedByUrlRef = useRef(new Map());
-    const videoPreviewActiveCountRef = useRef(0);
-    const pumpVideoPreviewQueueRef = useRef(null);
+    const previewBatchQueueRef = useRef(null);
+    const previewPriorityFileIdsRef = useRef(new Set());
     const completedPreviewDirectoriesRef = useRef(new Set());
     const previewStreamControllerRef = useRef(null);
     const activeToken = getToken();
@@ -143,12 +139,9 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         previewAssetCacheRef.current.clear();
-        previewAssetRequestsRef.current.clear();
-        videoPreviewQueueRef.current = [];
-        videoPreviewQueuedByUrlRef.current.clear();
-        videoPreviewActiveCountRef.current = 0;
+        previewBatchQueueRef.current = null;
+        previewPriorityFileIdsRef.current.clear();
         completedPreviewDirectoriesRef.current.clear();
-        videoPreviewRequestsRef.current.clear();
         previewStreamControllerRef.current?.abort();
         previewStreamControllerRef.current = null;
     }, [activeToken]);
@@ -157,9 +150,9 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         previewAssetCacheRef.current.clear();
-        previewAssetRequestsRef.current.clear();
+        previewBatchQueueRef.current = null;
+        previewPriorityFileIdsRef.current.clear();
         completedPreviewDirectoriesRef.current.clear();
-        videoPreviewRequestsRef.current.clear();
         previewStreamControllerRef.current?.abort();
     }, []);
 
@@ -191,86 +184,23 @@ export default function useDashboardData(currentFolder, navigate) {
         return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
 
-    /** Download a montage only after an explicit mouse-hover request. */
-    const enqueueVideoPreview = useCallback((file, priority = 1) => {
+    /** Promote a hovered file into the next 16-file preview batch. */
+    const prioritizeVideoPreview = useCallback((file) => {
         const fileId = String(file?.id ?? "");
-        const url = file?.preview_assets?.video_preview_url;
-        if (!fileId || !url) return;
+        const videoUrl = file?.preview_assets?.video_preview_url;
+        if (!fileId || !videoUrl || file?.preview_assets?.video_preview) return;
 
-        const cached = previewAssetCacheRef.current.get(url);
-        if (cached) {
-            setFiles((current) => current.map((item) =>
-                String(item.id) === fileId && item.preview_assets?.video_preview_url === url
-                    ? {...item, preview_assets: {...item.preview_assets, video_preview: cached}}
-                    : item
-            ));
-            return;
-        }
-
-        const queued = videoPreviewQueuedByUrlRef.current.get(url);
-        if (queued) {
-            // A repeated hover can promote an already queued request.
-            if (priority > queued.priority) {
-                queued.priority = priority;
-                queued.fileId = fileId;
-                videoPreviewQueueRef.current.sort((a, b) =>
-                    b.priority - a.priority || a.sequence - b.sequence
-                );
-            }
-            return;
-        }
-        if (previewAssetRequestsRef.current.has(url)) return;
-
-        videoPreviewQueueRef.current.push({
-            fileId, url, token: getToken(), priority,
-            sequence: Date.now() + Math.random(),
-        });
-        const job = videoPreviewQueueRef.current[videoPreviewQueueRef.current.length - 1];
-        videoPreviewQueuedByUrlRef.current.set(url, job);
-        pumpVideoPreviewQueueRef.current?.();
-    }, [setFiles]);
-
-    // Keep hover-triggered montage downloads bounded to two concurrent requests.
-    pumpVideoPreviewQueueRef.current = () => {
-        const maxConcurrent = 2;
-        while (videoPreviewActiveCountRef.current < maxConcurrent && videoPreviewQueueRef.current.length) {
-            videoPreviewQueueRef.current.sort((a, b) =>
-                b.priority - a.priority || a.sequence - b.sequence
-            );
-            const job = videoPreviewQueueRef.current.shift();
-            if (!job || videoPreviewQueuedByUrlRef.current.get(job.url) !== job) continue;
-            videoPreviewActiveCountRef.current += 1;
-            const request = fetch(job.url, {
-                headers: {Authorization: `Bearer ${job.token}`},
-                cache: "force-cache",
-            }).then(async (response) => {
-                if (!response.ok) throw new Error(`Video preview request failed (${response.status}).`);
-                return URL.createObjectURL(await response.blob());
-            }).then((objectUrl) => {
-                if (getToken() !== job.token) {
-                    URL.revokeObjectURL(objectUrl);
-                    return;
+        const queue = previewBatchQueueRef.current;
+        previewPriorityFileIdsRef.current.add(fileId);
+        if (queue?.requests.has(fileId)) {
+            queue.requests.get(fileId).priority = true;
+            void queue.flush(true).catch((error) => {
+                if (error?.name !== "AbortError") {
+                    console.warn("Could not prioritize the hovered video preview:", error);
                 }
-                previewAssetCacheRef.current.set(job.url, objectUrl);
-                previewObjectUrlsRef.current.add(objectUrl);
-                setFiles((current) => current.map((item) =>
-                    item.preview_assets?.video_preview_url === job.url
-                        ? {...item, preview_assets: {...item.preview_assets, video_preview: objectUrl}}
-                        : item
-                ));
-            }).catch((error) => {
-                if (getToken() === job.token) {
-                    console.warn("Could not prefetch video preview:", error);
-                }
-            }).finally(() => {
-                videoPreviewQueuedByUrlRef.current.delete(job.url);
-                previewAssetRequestsRef.current.delete(job.url);
-                videoPreviewActiveCountRef.current = Math.max(0, videoPreviewActiveCountRef.current - 1);
-                pumpVideoPreviewQueueRef.current?.();
             });
-            previewAssetRequestsRef.current.set(job.url, request);
         }
-    };
+    }, []);
 
     /** Fetch the complete tree and account storage total in one API request. */
     const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
@@ -569,7 +499,16 @@ export default function useDashboardData(currentFolder, navigate) {
             previewStreamControllerRef.current?.abort();
         }
         const streamController = new AbortController();
-        const thumbnailRequests = new Map();
+        const previewAssetRequests = new Map();
+        const priorityFileIds = previewPriorityFileIdsRef.current;
+        const batchQueue = {
+            requests: previewAssetRequests,
+            forceFlushRequested: false,
+            inFlight: null,
+            activeFileIds: new Set(),
+            flush: null,
+        };
+        previewBatchQueueRef.current = batchQueue;
         if (shouldLoadPreviewMetadata) previewStreamControllerRef.current = streamController;
         if (shouldLoadPreviewMetadata
             && targetDirectoryId != null
@@ -579,12 +518,12 @@ export default function useDashboardData(currentFolder, navigate) {
             void (async () => {
                 let reader = null;
                 try {
-                    const loadThumbnailBatch = async (batch) => {
+                    const loadPreviewAssetBatch = async (batch) => {
                         if (!batch.length || streamController.signal.aborted
                             || getToken() !== token || requestVersion !== treeVersionRef.current) return;
-                        const batchIds = new Set(batch.map((item) => item.fileId));
+
                         const requestsById = new Map(batch.map((item) => [item.fileId, item]));
-                        const batchResponse = await fetch(
+                        const response = await fetch(
                             `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/batch`,
                             {
                                 method: "POST",
@@ -594,91 +533,105 @@ export default function useDashboardData(currentFolder, navigate) {
                                 },
                                 body: JSON.stringify({
                                     file_ids: batch.map((item) => Number(item.fileId)),
+                                    asset_names: ["thumbnail", "video_preview"],
                                     generation: Number(result.metadata?.generation || 0),
                                 }),
                                 cache: "no-store",
                                 signal: streamController.signal,
                             }
                         );
-                        if (batchResponse.status === 401) {
+                        if (response.status === 401) {
                             const error = new Error("Your session has expired. Please sign in again.");
                             error.status = 401;
                             throw error;
                         }
-                        if (!batchResponse.ok) {
-                            throw new Error(`Thumbnail batch request failed (${batchResponse.status}).`);
+                        if (response.status === 413 && batch.length > 1) {
+                            // A rare large montage batch is split without failing the
+                            // directory stream. Normal batches remain one request/16 files.
+                            const midpoint = Math.ceil(batch.length / 2);
+                            await loadPreviewAssetBatch(batch.slice(0, midpoint));
+                            await loadPreviewAssetBatch(batch.slice(midpoint));
+                            return;
+                        }
+                        if (!response.ok) {
+                            throw new Error(`Preview asset batch request failed (${response.status}).`);
                         }
 
-                        const binary = await batchResponse.arrayBuffer();
-                        if (binary.byteLength < 4) throw new Error("Thumbnail batch response is incomplete.");
-                        const headerLength = new DataView(binary).getUint32(0, false);
-                        if (headerLength > binary.byteLength - 4) {
-                            throw new Error("Thumbnail batch response header is invalid.");
-                        }
-                        const header = JSON.parse(
-                            new TextDecoder().decode(new Uint8Array(binary, 4, headerLength))
+                        const parsedAssets = parsePreviewAssetBatch(
+                            await response.arrayBuffer(),
+                            Number(result.metadata?.generation || 0),
+                            requestsById,
                         );
-                        if (Number(header.generation) !== Number(result.metadata?.generation || 0)
-                            || !Array.isArray(header.items)) {
-                            throw new Error("Thumbnail batch response generation or manifest is invalid.");
-                        }
-
-                        let payloadOffset = 4 + headerLength;
-                        const parsedAssets = [];
-                        const seenIds = new Set();
-                        for (const item of header.items) {
-                            const fileId = String(item.file_id ?? "");
-                            const size = Number(item.size);
-                            if (!batchIds.has(fileId) || seenIds.has(fileId)
-                                || !Number.isSafeInteger(size) || size <= 0
-                                || payloadOffset + size > binary.byteLength) {
-                                throw new Error("Thumbnail batch response contains an invalid asset entry.");
-                            }
-                            parsedAssets.push({
-                                request: requestsById.get(fileId),
-                                contentType: item.content_type || "image/webp",
-                                bytes: binary.slice(payloadOffset, payloadOffset + size),
-                            });
-                            seenIds.add(fileId);
-                            payloadOffset += size;
-                        }
-                        if (payloadOffset !== binary.byteLength) {
-                            throw new Error("Thumbnail batch response has trailing data.");
-                        }
-
-                        const loadedThumbnails = new Map();
+                        const loadedAssets = new Map();
                         for (const asset of parsedAssets) {
                             const objectUrl = URL.createObjectURL(new Blob(
                                 [asset.bytes], {type: asset.contentType}
                             ));
-                            previewAssetCacheRef.current.set(asset.request.url, objectUrl);
+                            previewAssetCacheRef.current.set(asset.url, objectUrl);
                             previewObjectUrlsRef.current.add(objectUrl);
-                            loadedThumbnails.set(asset.request.fileId, {
-                                objectUrl, url: asset.request.url,
+                            loadedAssets.set(asset.key, {
+                                objectUrl, url: asset.url, assetName: asset.assetName,
                             });
                         }
+
                         if (getToken() !== token || streamController.signal.aborted
                             || requestVersion !== treeVersionRef.current) {
-                            for (const [fileId, loaded] of loadedThumbnails) {
+                            for (const [key, loaded] of loadedAssets) {
                                 URL.revokeObjectURL(loaded.objectUrl);
                                 previewObjectUrlsRef.current.delete(loaded.objectUrl);
-                                previewAssetCacheRef.current.delete(requestsById.get(fileId)?.url);
+                                previewAssetCacheRef.current.delete(loaded.url);
                             }
                             return;
                         }
+
                         setFiles((current) => current.map((item) => {
-                            const loaded = loadedThumbnails.get(String(item.id));
-                            return loaded && item.preview_assets?.thumbnail_url === loaded.url
-                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: loaded.objectUrl}}
-                                : item;
+                            let nextAssets = null;
+                            for (const assetName of ["thumbnail", "video_preview"]) {
+                                const loaded = loadedAssets.get(`${String(item.id)}:${assetName}`);
+                                if (loaded && item.preview_assets?.[`${assetName}_url`] === loaded.url) {
+                                    if (!nextAssets) nextAssets = {...(item.preview_assets || {})};
+                                    nextAssets[assetName] = loaded.objectUrl;
+                                }
+                            }
+                            return nextAssets ? {...item, preview_assets: nextAssets} : item;
                         }));
                     };
 
-                    const flushThumbnailBatch = async () => {
-                        const batch = [...thumbnailRequests.values()].slice(0, 16);
-                        if (!batch.length) return;
-                        for (const item of batch) thumbnailRequests.delete(item.fileId);
-                        await loadThumbnailBatch(batch);
+                    batchQueue.flush = async (force = false) => {
+                        if (force) batchQueue.forceFlushRequested = true;
+                        if (batchQueue.inFlight) return batchQueue.inFlight;
+
+                        batchQueue.inFlight = (async () => {
+                            while (
+                                batchQueue.requests.size > 0
+                                && (batchQueue.forceFlushRequested || batchQueue.requests.size >= 16)
+                                && !streamController.signal.aborted
+                                && getToken() === token
+                                && requestVersion === treeVersionRef.current
+                            ) {
+                                batchQueue.forceFlushRequested = false;
+                                const batch = selectPreviewAssetBatch(
+                                    batchQueue.requests, priorityFileIds, 16
+                                );
+                                if (!batch.length) break;
+                                for (const item of batch) {
+                                    batchQueue.requests.delete(item.fileId);
+                                    priorityFileIds.delete(item.fileId);
+                                    batchQueue.activeFileIds.add(item.fileId);
+                                }
+                                try {
+                                    await loadPreviewAssetBatch(batch);
+                                } finally {
+                                    for (const item of batch) batchQueue.activeFileIds.delete(item.fileId);
+                                }
+                            }
+                        })();
+
+                        try {
+                            await batchQueue.inFlight;
+                        } finally {
+                            batchQueue.inFlight = null;
+                        }
                     };
 
                     const response = await fetch(
@@ -760,22 +713,37 @@ export default function useDashboardData(currentFolder, navigate) {
                                         }
                                         : item
                                 ));
-                                if (thumbnailUrl) {
-                                    const cachedThumbnail = previewAssetCacheRef.current.get(thumbnailUrl);
-                                    if (cachedThumbnail) {
-                                        setFiles((current) => current.map((item) =>
-                                            String(item.id) === String(event.file_id)
-                                                && item.preview_assets?.thumbnail_url === thumbnailUrl
-                                                ? {...item, preview_assets: {...item.preview_assets, thumbnail: cachedThumbnail}}
-                                                : item
-                                        ));
-                                    } else {
-                                        thumbnailRequests.set(String(event.file_id), {
-                                            fileId: String(event.file_id), url: thumbnailUrl,
-                                        });
-                                        if (thumbnailRequests.size >= 16) {
-                                            await flushThumbnailBatch();
-                                        }
+                                const fileId = String(event.file_id);
+                                const cachedThumbnail = thumbnailUrl
+                                    ? previewAssetCacheRef.current.get(thumbnailUrl) : null;
+                                const cachedVideoPreview = videoPreviewUrl
+                                    ? previewAssetCacheRef.current.get(videoPreviewUrl) : null;
+                                if (cachedThumbnail || cachedVideoPreview) {
+                                    setFiles((current) => current.map((item) => String(item.id) === fileId
+                                        ? {...item, preview_assets: {
+                                            ...(item.preview_assets || {}),
+                                            ...(cachedThumbnail ? {thumbnail: cachedThumbnail} : {}),
+                                            ...(cachedVideoPreview ? {video_preview: cachedVideoPreview} : {}),
+                                        }}
+                                        : item
+                                    ));
+                                }
+
+                                const needsThumbnail = thumbnailUrl && !cachedThumbnail;
+                                const needsVideoPreview = videoPreviewUrl && !cachedVideoPreview;
+                                if (needsThumbnail || needsVideoPreview) {
+                                    const isPriority = priorityFileIds.has(fileId);
+                                    batchQueue.requests.set(fileId, {
+                                        fileId,
+                                        thumbnailUrl,
+                                        videoPreviewUrl,
+                                        priority: isPriority,
+                                    });
+                                    if (isPriority) {
+                                        priorityFileIds.delete(fileId);
+                                        await batchQueue.flush(true);
+                                    } else if (batchQueue.requests.size >= 16) {
+                                        await batchQueue.flush(false);
                                     }
                                 }
                             }
@@ -808,12 +776,12 @@ export default function useDashboardData(currentFolder, navigate) {
                         }
                     }
 
-                    // Flush the final partial group (1-15 thumbnails) after the stream ends.
-                    while (thumbnailRequests.size > 0
+                    // Flush the last partial group (1-15 files) after the stream ends.
+                    while (batchQueue.requests.size > 0
                         && !streamController.signal.aborted
                         && getToken() === token
                         && requestVersion === treeVersionRef.current) {
-                        await flushThumbnailBatch();
+                        await batchQueue.flush(true);
                     }
 
                     if (!streamController.signal.aborted && getToken() === token
@@ -833,6 +801,10 @@ export default function useDashboardData(currentFolder, navigate) {
                     reader?.releaseLock?.();
                     if (previewStreamControllerRef.current === streamController) {
                         previewStreamControllerRef.current = null;
+                    }
+                    if (previewBatchQueueRef.current === batchQueue) {
+                        previewPriorityFileIdsRef.current.clear();
+                        previewBatchQueueRef.current = null;
                     }
                 }
             })();
@@ -959,9 +931,29 @@ export default function useDashboardData(currentFolder, navigate) {
     }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
     const loadVideoPreview = useCallback((file) => {
-        // Called only by the grid card's mouse-pointer hover handler.
-        enqueueVideoPreview(file, 1);
-    }, [enqueueVideoPreview]);
+        // Hover promotes this file into the next background batch. The montage
+        // bytes are fetched before hover; the grid video element still plays only
+        // while the pointer is over the card.
+        const fileId = String(file?.id ?? "");
+        if (!fileId || !file?.preview_assets?.video_preview_url
+            || file?.preview_assets?.video_preview) return;
+
+        const queue = previewBatchQueueRef.current;
+        if (queue?.activeFileIds.has(fileId)) {
+            // This file is already downloading in the current batch.
+            previewPriorityFileIdsRef.current.delete(fileId);
+            return;
+        }
+        previewPriorityFileIdsRef.current.add(fileId);
+        if (queue?.requests.has(fileId)) {
+            queue.requests.get(fileId).priority = true;
+            void queue.flush(true).catch((error) => {
+                if (error?.name !== "AbortError") {
+                    console.warn("Could not prioritize the hovered video preview:", error);
+                }
+            });
+        }
+    }, []);
 
     return {
         files,

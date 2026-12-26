@@ -167,13 +167,14 @@ the static React application. No private API response is cached.
 The frontend queries GET /api/current-upstream once when the app starts, then makes no
 periodic, visibility-change, or page-resume discovery requests while the API is healthy. If an
 API request fails at the network layer or returns a recognized Cloudflare tunnel-gateway error,
-the recovery layer polls the registry at most once per second and probes the candidate backend's
-/health endpoint until a reachable tunnel is found. Concurrent failures share the same recovery
-task; normal API requests continue directly to the selected tunnel without registry traffic. Non-idempotent requests are replayed only
-when discovery confirms that the tunnel origin changed, avoiding duplicate side effects when
-the original backend may have received the request. Browser chunk uploads use the same forced
-discovery path after an XHR network/gateway failure, then retry the same byte range using the
-existing bounded upload retry policy.
+the recovery layer probes the selected backend's /health first and leaves the registry untouched
+when that health check succeeds. Only an unhealthy backend activates registry polling, at most
+once per second, until the same or a replacement tunnel is healthy. Forced upload rediscovery
+uses this same health-first rule. Concurrent failures share recovery work; normal API traffic
+continues directly to the selected tunnel. Non-idempotent requests are replayed only when
+discovery confirms that the tunnel origin changed, avoiding duplicate side effects when the
+original backend may have received the request. Browser chunk uploads use the same bounded
+recovery policy after an XHR network/gateway failure.
 
 ### Responsibility boundaries
 
@@ -2125,7 +2126,7 @@ python -m scripts.backfill_directory_metadata --retry
 
 `--retry` downloads and validates existing ZIP shards, preserves valid per-file metadata and assets, regenerates only missing or invalid entries, then uploads a complete replacement archive set before publishing the new database pointers. Without `--directory-id`, it reconciles every active directory. Use `--dry-run --retry` to build and report replacements without publishing them; `--retry` cannot be combined with `--force`.
 
-Dashboard thumbnails are fetched in authenticated batches of at most 16 file IDs. The directory NDJSON stream remains one request per opened directory, while video montage downloads keep their separate bounded hover/background queue.
+Dashboard thumbnails and video montages are fetched together in authenticated POST batches of up to 16 file IDs as the directory metadata stream arrives. Batches run sequentially, and the final partial batch is flushed when metadata finishes. A hovered file is promoted into the next batch; its montage is already loaded in the background and only starts playing while the pointer is over the card. The directory NDJSON stream remains one request per opened directory.
 
 The command initializes its own PostgreSQL metadata cache and Discord client. Do not run it at the same time as another StoreLimitless process using the same Discord bot token. The migration `20261225030000_directory_preview_schema_cleanup.sql` removes the old directory count columns and `files.description`; the four account counts are stored together in `users.statistics` JSONB.
 

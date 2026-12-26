@@ -52,3 +52,13 @@ def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
     assert "visibilitychange" not in entry
     assert "pageshow" not in entry
     assert "await initializeApiUrl();" in entry
+
+
+def test_upload_retry_probes_existing_backend_before_forced_registry_discovery():
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    direct_upload = api.split("export async function getDirectUploadApiUrl", 1)[1].split(
+        "/** Cloudflare gateway responses", 1
+    )[0]
+    assert "options.force === true && activeTunnelOrigin" in direct_upload
+    assert "probeTunnelHealth(currentOrigin" in direct_upload
+    assert direct_upload.index("probeTunnelHealth(currentOrigin") < direct_upload.index("initializeApiUrl(options)")

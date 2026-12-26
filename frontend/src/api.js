@@ -170,6 +170,16 @@ export async function initializeApiUrl({force = false} = {}) {
  * @returns {Promise<string>}
  */
 export async function getDirectUploadApiUrl(options = {}) {
+    // Transfer retry code may request forced rediscovery. Verify the selected
+    // backend first, so an isolated upload-status failure does not hit the registry
+    // while the rest of the API remains healthy.
+    if (options.force === true && activeTunnelOrigin) {
+        const currentOrigin = activeTunnelOrigin;
+        if (await probeTunnelHealth(currentOrigin, window.fetch.bind(window))) {
+            return activeTunnelOrigin;
+        }
+    }
+
     const resolvedUrl = await initializeApiUrl(options);
     if (usesDynamicTunnel && !activeTunnelOrigin) {
         throw new Error("The Cloudflare backend tunnel is unavailable. Cannot start a direct upload.");
@@ -201,35 +211,51 @@ function isTunnelUnavailableResponse(response) {
  * @param {string} failedOrigin
  * @returns {Promise<string>}
  */
+async function probeTunnelHealth(origin, nativeFetch) {
+    if (!origin || origin === STABLE_API_PROXY_ORIGIN) return false;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
+    try {
+        const response = await nativeFetch(new URL("/health", origin).href, {
+            headers: {Accept: "application/json"},
+            credentials: "omit", cache: "no-store", redirect: "error",
+            signal: controller.signal,
+        });
+        const health = response.ok ? await response.json() : null;
+        return health?.service === "StoreLimitless" && health?.status === "ok";
+    } catch {
+        return false;
+    } finally {
+        window.clearTimeout(timeout);
+    }
+}
+
 async function recoverTunnel(failedOrigin, nativeFetch) {
     if (!usesDynamicTunnel) return "";
     if (recoveryPromise) return recoveryPromise;
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
     recoveryPromise = (async () => {
-        while (true) {
-            // Registry discovery is absent while normal API requests succeed.
-            // After a real network/gateway failure, retry no faster than once
-            // per second until a registered backend passes its health check.
-            const candidate = await initializeApiUrl({force: true});
-            if (candidate !== STABLE_API_PROXY_ORIGIN) {
-                const controller = new AbortController();
-                const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
-                try {
-                    const response = await nativeFetch(new URL("/health", candidate).href, {
-                        headers: {Accept: "application/json"},
-                        credentials: "omit", cache: "no-store", redirect: "error",
-                        signal: controller.signal,
-                    });
-                    const health = response.ok ? await response.json() : null;
-                    if (health?.service === "StoreLimitless" && health?.status === "ok") {
-                        API_URL = candidate;
-                        activeTunnelOrigin = candidate;
-                        return candidate;
-                    }
-                } catch { /* Keep waiting for the same or a replacement tunnel. */ }
-                finally { window.clearTimeout(timeout); }
-            }
+        // A failed file/stream route does not prove the backend itself is down.
+        // Probe the current tunnel first, and leave the registry untouched if
+        // its health endpoint is still serving requests.
+        const existingOrigin = activeTunnelOrigin || failedOrigin;
+        if (await probeTunnelHealth(existingOrigin, nativeFetch)) {
+            API_URL = existingOrigin;
+            activeTunnelOrigin = existingOrigin;
+            return existingOrigin;
+        }
 
+        // Only an unhealthy backend activates upstream discovery. Retry no
+        // faster than once per second until the same or a replacement tunnel
+        // passes /health. All concurrent failures share this recovery promise.
+        while (true) {
+            const candidate = await initializeApiUrl({force: true});
+            if (candidate !== STABLE_API_PROXY_ORIGIN
+                && await probeTunnelHealth(candidate, nativeFetch)) {
+                API_URL = candidate;
+                activeTunnelOrigin = candidate;
+                return candidate;
+            }
             await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
         }
     })();
