@@ -864,3 +864,63 @@ def test_powerpoint_thumbnail_uses_libreoffice_and_first_pdf_page(monkeypatch, t
     with Image.open(destination) as image:
         assert image.format == "WEBP"
         assert image.width <= 360 and image.height <= 360
+
+
+def test_range_video_preview_uses_discord_chunks_even_when_public_url_is_supplied(monkeypatch, tmp_path):
+    import asyncio
+    from contextlib import asynccontextmanager
+    import core.directory_metadata as metadata
+
+    events = []
+    commands = []
+
+    class FakeFile:
+        size = 1000
+
+    class FakeRangeSource:
+        url = "http://127.0.0.1:45678/source.mkv"
+        budget = {"used": 1234}
+
+    @asynccontextmanager
+    async def fake_range_source(_file, *, max_bytes):
+        yield FakeRangeSource()
+
+    def fake_run(command, *, timeout=180):
+        commands.append(command)
+        if command[0] == "ffprobe":
+            return type("Result", (), {"stdout": json.dumps({
+                "format": {"duration": "5"},
+                "streams": [{"index": 0, "codec_type": "video", "width": 640, "height": 360,
+                             "disposition": {"attached_pic": 0}}],
+            }).encode()})()
+        output = Path(command[-1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"asset")
+        return type("Result", (), {"stdout": b""})()
+
+    monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    monkeypatch.setattr(metadata, "_enforce_preview_asset_size", lambda *_args: None)
+
+    async def fake_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(metadata.asyncio, "to_thread", fake_to_thread)
+
+    async def run():
+        record = await metadata.generate_range_video_preview(
+            FakeFile(),
+            {"id": 2001, "name": "test.mp4", "type": "video/mp4", "size": 1000},
+            tmp_path,
+            source_url="http://10.0.1.91:8000/public/stream/" + "a" * 32 + "?external=1",
+            progress_callback=lambda stage, details: events.append((stage, details)),
+        )
+        return record
+
+    record = asyncio.run(run())
+    probe = next(command for command in commands if command[0] == "ffprobe")
+    assert probe[-1] == FakeRangeSource.url
+    assert record["video_metadata"]["range_bytes_read"] == 1234
+    assert any(stage == "range_server_starting" for stage, _ in events)
+    assert all("10.0.1.91" not in str(command) for command in commands)
