@@ -50,7 +50,7 @@ test("parses thumbnail and video montage assets from one file batch response", (
     assert.equal(parsed[1].url, "https://api.test/video/17");
 });
 
-test("rejects video assets that were not declared by the directory metadata stream", () => {
+test("skips an undeclared optional video URL without failing the batch", () => {
     const items = [
         {file_id: 17, asset_name: "video_preview", content_type: "video/mp4", size: 1},
     ];
@@ -60,7 +60,7 @@ test("rejects video assets that were not declared by the directory metadata stre
         thumbnailUrl: "https://api.test/thumbnail/17",
         videoPreviewUrl: null,
     }]]);
-    assert.throws(() => parsePreviewAssetBatch(buffer, 4, requests), /invalid entry/);
+    assert.deepEqual(parsePreviewAssetBatch(buffer, 4, requests), []);
 });
 
 test("rejects duplicate entries for the same file and asset type", () => {
