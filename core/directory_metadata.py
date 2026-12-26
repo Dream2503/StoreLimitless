@@ -65,59 +65,14 @@ def _probe_range_api(base_url: str, share_id: str, *, timeout: float = 4.0) -> s
 
 
 def resolve_public_stream_url(share_id: str) -> str:
-    """Select a reachable local API first, then cloud; never silently use Discord."""
+    """Resolve a public stream through the fixed LAN StoreLimitless API."""
     if not re.fullmatch(r"[0-9a-f]{32}", str(share_id)):
         raise ValueError("Invalid StoreLimitless public share ID")
 
-    failures: list[str] = []
-    seen: set[str] = set()
-    local_candidates = []
-    configured_local = os.environ.get("STORELIMITLESS_LOCAL_API_URL", "").strip().rstrip("/")
-    if configured_local:
-        local_candidates.append(configured_local)
-    local_candidates.extend(["http://127.0.0.1:8000", "http://localhost:8000"])
-    for candidate in local_candidates:
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
-        try:
-            return _probe_range_api(candidate, share_id)
-        except Exception as error:
-            failures.append(f"local {candidate}: {type(error).__name__}: {error}")
-
-    cloud_candidates = []
-    configured_cloud = os.environ.get("STORELIMITLESS_API_URL", "").strip().rstrip("/")
-    if configured_cloud:
-        cloud_candidates.append(configured_cloud)
-    try:
-        registry_request = Request(
-            "https://cdn.storelimitless.workers.dev/api/current-upstream",
-            headers={"Accept": "application/json", "User-Agent": "curl/8.0 StoreLimitless-Directory-Preview"},
-        )
-        with urlopen(registry_request, timeout=8) as response:
-            payload = json.loads(response.read(64 * 1024).decode("utf-8"))
-        registry_url = str(payload.get("api_url") or "").rstrip("/")
-        if registry_url:
-            cloud_candidates.append(registry_url)
-        else:
-            failures.append("cloud registry: response did not contain api_url")
-    except Exception as error:
-        failures.append(f"cloud registry: {type(error).__name__}: {error}")
-
-    for candidate in cloud_candidates:
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
-        try:
-            return _probe_range_api(candidate, share_id)
-        except Exception as error:
-            failures.append(f"cloud {candidate}: {type(error).__name__}: {error}")
-
-    detail = "; ".join(failures) or "No local or cloud API candidates were configured"
-    raise ConnectionError(
-        "No reachable StoreLimitless backend is available for video backfill. "
-        "Tried the local API first, then the configured/cloud API. " + detail
-    )
+    # Backfill scripts run on the same LAN as the API host. Keep this fixed
+    # rather than routing through a public address or dynamic registry.
+    base = "http://10.0.1.91:8000"
+    return _probe_range_api(base, share_id)
 
 
 def _run(command: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess:
