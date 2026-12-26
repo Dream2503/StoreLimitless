@@ -31,9 +31,8 @@ def test_startup_reruns_directory_migration_while_legacy_counter_function_exists
     ).read_text(encoding="utf-8")
 
     readiness = connection.split("def _ensure_preview_metadata_schema", 1)[1].split(
-        "\\n\\ntry:", 1
+        "\n\ntry:", 1
     )[0]
-
     assert "AND NOT EXISTS (" in readiness
     assert f"proc.proname = '{TRIGGER_FUNCTION}'" in readiness
     assert "resolve_directory_preview_schema_migration_path(" in readiness
