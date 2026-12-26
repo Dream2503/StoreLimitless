@@ -4,12 +4,11 @@ Run these commands from the repository root.
 
 ## Python
 
-Install the Python test/runtime dependencies (the repository currently keeps
-these in the root requirements file):
+Install the Python runtime dependencies and pytest plugins:
 
 ```bash
 python -m pip install -r requirements.txt
-python -m pip install pytest
+python -m pip install pytest pytest-asyncio
 ```
 
 Run every Python test:
@@ -32,9 +31,11 @@ python -m pytest tests --lf       # rerun last failures
 python -m pytest tests/test_directory_metadata.py -vv
 ```
 
-The suite is designed to avoid production accounts and external services.
-Native libtorrent tests use a local in-process torrent. They are skipped when
-`python-libtorrent` is not installed. Install it separately when you want to
+The suite uses safe placeholders only when the ignored, local-only
+`core/utils/env.py` is absent. A real local environment module is loaded when
+present. Unit tests do not connect to production services or use production
+credentials. Native libtorrent tests use a local in-process torrent and are
+skipped when `python-libtorrent` is not installed. Install it separately to
 exercise the native engine:
 
 ```bash
@@ -54,11 +55,10 @@ npm run build
 
 ## Cloudflare Worker
 
-From the repository root, if the worker test dependencies are installed:
+The Worker has a Node built-in test file and does not require a package script:
 
 ```bash
-cd backend/cloudflare
-npm test
+node --test backend/cloudflare/worker.spec.mjs
 ```
 
 ## Full local regression pass
@@ -66,6 +66,7 @@ npm test
 ```bash
 ./scripts/run_tests.sh all
 (cd frontend && npm ci && node --test tests/*.test.js && npm run lint && npm run build)
+node --test backend/cloudflare/worker.spec.mjs
 ```
 
 Do not point tests at production credentials or a production database. Any future
