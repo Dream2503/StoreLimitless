@@ -37,7 +37,10 @@ def test_recovery_health_checks_the_current_endpoint_until_reachable():
         "export function installApiFetchRecovery", 1
     )[0]
     assert "candidate !== STABLE_API_PROXY_ORIGIN" in recovery
-    assert 'new URL("/health", candidate)' in recovery
+    assert 'new URL("/health", origin)' in source
+    assert 'probeTunnelHealth(existingOrigin, nativeFetch)' in recovery
+    assert 'probeTunnelHealth(candidate, nativeFetch)' in recovery
+    assert recovery.index('probeTunnelHealth(existingOrigin, nativeFetch)') < recovery.index('initializeApiUrl({force: true})')
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "while (true)" in recovery

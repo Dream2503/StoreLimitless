@@ -184,24 +184,6 @@ export default function useDashboardData(currentFolder, navigate) {
         return {path, directoryRecords, fileRecords, metadata: data?.metadata ?? null};
     }, []);
 
-    /** Promote a hovered file into the next 16-file preview batch. */
-    const prioritizeVideoPreview = useCallback((file) => {
-        const fileId = String(file?.id ?? "");
-        const videoUrl = file?.preview_assets?.video_preview_url;
-        if (!fileId || !videoUrl || file?.preview_assets?.video_preview) return;
-
-        const queue = previewBatchQueueRef.current;
-        previewPriorityFileIdsRef.current.add(fileId);
-        if (queue?.requests.has(fileId)) {
-            queue.requests.get(fileId).priority = true;
-            void queue.flush(true).catch((error) => {
-                if (error?.name !== "AbortError") {
-                    console.warn("Could not prioritize the hovered video preview:", error);
-                }
-            });
-        }
-    }, []);
-
     /** Fetch the complete tree and account storage total in one API request. */
     const fetchFiles = useCallback((refreshFromPostgres = false, {background = false} = {}) => {
         // Show the previous persistent-count skeleton immediately, even when
@@ -576,7 +558,7 @@ export default function useDashboardData(currentFolder, navigate) {
 
                         if (getToken() !== token || streamController.signal.aborted
                             || requestVersion !== treeVersionRef.current) {
-                            for (const [key, loaded] of loadedAssets) {
+                            for (const loaded of loadedAssets.values()) {
                                 URL.revokeObjectURL(loaded.objectUrl);
                                 previewObjectUrlsRef.current.delete(loaded.objectUrl);
                                 previewAssetCacheRef.current.delete(loaded.url);
