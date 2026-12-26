@@ -924,3 +924,96 @@ def test_range_video_preview_uses_discord_chunks_even_when_public_url_is_supplie
     assert record["video_metadata"]["range_bytes_read"] == 1234
     assert any(stage == "range_server_starting" for stage, _ in events)
     assert all("10.0.1.91" not in str(command) for command in commands)
+
+
+def test_public_share_file_lookup_loads_file_and_chunks_from_database(monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    from backend.database.models.file import File
+
+    captured = {}
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def execute(self, query, params):
+            captured["query"] = query
+            captured["params"] = params
+            return self
+        def fetchone(self):
+            return {
+                "id": 1418,
+                "directory_id": 130,
+                "name": "sample.mp4",
+                "type": "video/mp4",
+                "size": 1024,
+                "favorite": False,
+                "tags": None,
+                "description": None,
+                "resume_state": {},
+                "modified_at": datetime.now(timezone.utc),
+                "deleted_at": None,
+                "username": "owner",
+                "public_slug": "a" * 32,
+                "stored_links": ["channel/message"],
+            }
+        def commit(self):
+            captured["committed"] = True
+
+    monkeypatch.setattr("backend.database.models.file.POOL.connection", lambda: FakeConnection())
+
+    async def run():
+        return await File.get_public_by_slug("a" * 32)
+
+    file = asyncio.run(run())
+    assert file is not None
+    assert file.id == 1418
+    assert file.username == "owner"
+    assert file.public_slug == "a" * 32
+    assert file.links == ["channel/message"]
+    assert file.links_loaded is True
+    assert captured["params"] == ("a" * 32,)
+    assert "files.deleted_at IS NULL" in captured["query"]
+    assert "INNER JOIN public.file_links" in captured["query"]
+    assert captured["committed"] is True
+
+
+def test_public_share_file_lookup_rejects_invalid_slug_without_database(monkeypatch):
+    from backend.database.models.file import File
+
+    def unexpected_connection():
+        raise AssertionError("Database must not be queried for an invalid public slug")
+
+    monkeypatch.setattr("backend.database.models.file.POOL.connection", unexpected_connection)
+    assert asyncio.run(File.get_public_by_slug("../invalid")) is None
+
+
+def test_public_share_endpoint_uses_database_backed_slug_lookup(monkeypatch):
+    import asyncio
+    from fastapi import Request
+    import backend.server.routers.public_routes as public_routes
+
+    expected = object()
+    calls = []
+
+    async def fake_lookup(slug):
+        calls.append(slug)
+        return expected
+
+    monkeypatch.setattr(public_routes.File, "get_public_by_slug", fake_lookup)
+    monkeypatch.setattr(
+        public_routes,
+        "verify_public_stream_token",
+        lambda _token: (_ for _ in ()).throw(ValueError("not a legacy signed token")),
+    )
+
+    request = Request({"type": "http", "method": "GET", "path": "/public/stream/" + "a" * 32,
+                       "headers": [], "query_string": b""})
+
+    async def run():
+        return await public_routes._owned_public_file("a" * 32, request)
+
+    assert asyncio.run(run()) is expected
+    assert calls == ["a" * 32]
