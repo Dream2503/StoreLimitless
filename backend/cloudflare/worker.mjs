@@ -2,6 +2,7 @@
 const FRONTEND = "https://storelimitless.vercel.app";
 const KEY = "current-tunnel";
 const noStore = {"Cache-Control":"private, no-store, max-age=0","CDN-Cache-Control":"no-store","Referrer-Policy":"no-referrer"};
+const MAX_TUNNEL_RECORD_AGE_MS = 2 * 60 * 1000;
 export function tunnelOrigin(value) {
   if (typeof value !== "string") return null;
   try {
@@ -112,8 +113,16 @@ export default {
       const record=await stored.json();
       const origin=tunnelOrigin(record?.api_url);
       if (!origin) return json({error:"No backend tunnel is registered"},503,request);
-      if (url.pathname==="/api/current-upstream" && request.method==="GET")
-        return json({api_url:origin,updated_at:record.updated_at||null},200,request);
+      if (url.pathname==="/api/current-upstream" && request.method==="GET") {
+        const updatedAt = Date.parse(record.updated_at || "");
+        const ageMs = Number.isFinite(updatedAt) ? Math.max(0, Date.now() - updatedAt) : null;
+        return json({
+          api_url: origin,
+          updated_at: record.updated_at || null,
+          age_ms: ageMs,
+          stale: ageMs === null || ageMs > MAX_TUNNEL_RECORD_AGE_MS,
+        },200,request);
+      }
       if (sharePath && isMediaRequest) {
         const target=new URL(origin);
         target.pathname=`/public/stream/${sharePath[1]}`;

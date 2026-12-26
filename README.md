@@ -1027,7 +1027,7 @@ PostgreSQL pool. A genuine conflicting database lock still requires investigatio
 
 At app startup Android discovers the current direct HTTPS Cloudflare tunnel through
 `https://cdn.storelimitless.workers.dev/api/current-upstream` and probes the actual
-backend (GET /health, or the OpenAPI routes on older servers). If available, the APK
+backend (GET /health, or the OpenAPI routes on older servers). Cloud-mode startup waits for local FastAPI health before creating the public tunnel, verifies the public endpoint, then synchronously registers it before clients can discover the new URL. The registry response includes the registration timestamp, age and stale status. If available, the APK
 serves its own React assets inside WebView without launching embedded Python and
 routes API requests, native downloads/ZIPs and Media3 to the selected tunnel. The
 bundled UI uses the production frontend origin for existing CORS compatibility;

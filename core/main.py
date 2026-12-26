@@ -215,6 +215,8 @@ async def main() -> None:
     server: Server | None = None
     server_task: Task[None] | None = None
     registration_task: Task[None] | None = None
+    tunnel_task: Task[tuple[Popen[str], str]] | None = None
+    tunnel_stop: Event | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
@@ -244,21 +246,9 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            tunnel_stop = Event()
-            tunnel_task = create_task(to_thread(
-                start_cloudflare_tunnel, "http://127.0.0.1:8000", "API", stop_event=tunnel_stop,
-            ))
-            try:
-                api_tunnel, api_url = await shield(tunnel_task)
-            except CancelledError:
-                # Cancelling to_thread alone does not stop its worker. Signal
-                # the retry loop and reap even a tunnel returned during shutdown.
-                tunnel_stop.set()
-                result = await gather(tunnel_task, return_exceptions=True)
-                if result and isinstance(result[0], tuple):
-                    stop_process(result[0][0], timeout=2)
-                raise
-            cloudflare_processes.append(api_tunnel)
+            # Bind Uvicorn before starting cloudflared; never publish a URL whose
+            # local upstream is still waiting for port 8000 to start.
+            api_url = "http://127.0.0.1:8000"
             website_url = "https://storelimitless.vercel.app"
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
@@ -340,10 +330,39 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            async def publish_tunnel() -> None:
-                while not await to_thread(register_cloudflare_backend_tunnel, api_url):
-                    await sleep(5)
-            registration_task = create_task(publish_tunnel(), name="storelimitless-tunnel-registration")
+            tunnel_stop = Event()
+            tunnel_task = create_task(to_thread(
+                start_cloudflare_tunnel, api_url, "API", stop_event=tunnel_stop,
+            ))
+            try:
+                api_tunnel, public_api_url = await shield(tunnel_task)
+            except CancelledError:
+                tunnel_stop.set()
+                result = await gather(tunnel_task, return_exceptions=True)
+                if result and isinstance(result[0], tuple):
+                    stop_process(result[0][0], timeout=2)
+                raise
+            cloudflare_processes.append(api_tunnel)
+
+            # A Quick Tunnel may resolve before its edge can reach the local API.
+            for _ in range(120):
+                if server_task.done():
+                    await server_task
+                    raise RuntimeError("API stopped while the public tunnel was starting")
+                if await to_thread(_http_ready, f"{public_api_url}/health"):
+                    break
+                await sleep(0.25)
+            else:
+                raise TimeoutError("The new Cloudflare tunnel did not reach the healthy API within 30 seconds")
+
+            if not await to_thread(register_cloudflare_backend_tunnel, public_api_url):
+                raise RuntimeError("The healthy Cloudflare tunnel could not be registered")
+
+            api_url = public_api_url
+            environ["STORELIMITLESS_API_URL"] = api_url
+            environ["VITE_API_URL"] = api_url
+            write_log("INFO", Database, "LIFECYCLE", "server",
+                      "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint")
 
         if HOST == "LOCAL":
             if frozen:
@@ -485,6 +504,13 @@ async def main() -> None:
         if registration_task is not None:
             registration_task.cancel()
             await gather(registration_task, return_exceptions=True)
+
+        if tunnel_task is not None and not tunnel_task.done():
+            if tunnel_stop is not None:
+                tunnel_stop.set()
+            result = await gather(tunnel_task, return_exceptions=True)
+            if result and isinstance(result[0], tuple):
+                stop_process(result[0][0], timeout=2)
 
         background_tasks: list[Task[None]] = [task for task in (server_task, frontend_task) if task is not None]
 

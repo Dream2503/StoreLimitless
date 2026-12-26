@@ -37,7 +37,7 @@ export function publicMediaUrl(path) {
 }
 
 const TUNNEL_DISCOVERY_TIMEOUT_MS = 5000;
-export const TUNNEL_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+export const TUNNEL_REFRESH_INTERVAL_MS = 15000;
 const TUNNEL_DISCOVERY_URL = `${STABLE_API_PROXY_ORIGIN}/api/current-upstream`;
 
 function getOrigin(value) {
@@ -55,8 +55,8 @@ let lastDiscoveryAttemptAt = 0;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
 let recoveryPromise = null;
-const RECOVERY_INTERVAL_MS = 2000;
-const RECOVERY_WINDOW_MS = 90000;
+const RECOVERY_INTERVAL_MS = 350;
+const RECOVERY_WINDOW_MS = 12000;
 
 /**
  * Validate a registered Quick Tunnel URL before using it as the API origin.
@@ -204,7 +204,7 @@ async function recoverTunnel(failedOrigin, nativeFetch) {
         const deadline = Date.now() + RECOVERY_WINDOW_MS;
         do {
             const candidate = await initializeApiUrl({force: true});
-            if (candidate !== STABLE_API_PROXY_ORIGIN) {
+            if (candidate !== STABLE_API_PROXY_ORIGIN && candidate !== failedOrigin) {
                 const controller = new AbortController();
                 const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
                 try {
@@ -214,7 +214,11 @@ async function recoverTunnel(failedOrigin, nativeFetch) {
                         signal: controller.signal,
                     });
                     const health = response.ok ? await response.json() : null;
-                    if (health?.service === "StoreLimitless" && health?.status === "ok") return candidate;
+                    if (health?.service === "StoreLimitless" && health?.status === "ok") {
+                        API_URL = candidate;
+                        activeTunnelOrigin = candidate;
+                        return candidate;
+                    }
                 } catch { /* The new backend may still be starting. */ }
                 finally { window.clearTimeout(timeout); }
             }

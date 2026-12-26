@@ -79,3 +79,19 @@ test("a ranged browser media request bypasses the HTML share page", async () => 
   assert.equal(response.status, 307);
   assert.equal(response.headers.get("Location"), `${API_ORIGIN}/public/stream/0123456789abcdef?external=1`);
 });
+test("current-upstream identifies expired registry timestamps", async () => {
+  const env = environment();
+  env.TUNNEL_REGISTRY.get = () => ({
+    fetch: async () => new Response(JSON.stringify({
+      api_url: API_ORIGIN,
+      updated_at: "2000-01-01T00:00:00.000Z",
+    }), {headers: {"Content-Type": "application/json"}}),
+  });
+  const response = await worker.fetch(new Request(
+    "https://cdn.storelimitless.workers.dev/api/current-upstream"
+  ), env);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.stale, true);
+  assert.equal(payload.api_url, API_ORIGIN);
+});
