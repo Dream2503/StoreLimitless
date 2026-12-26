@@ -26,6 +26,7 @@ BEGIN
               OR proc.prosrc ILIKE '%favorite_file_count%'
               OR proc.prosrc ILIKE '%favorite_folder_count%'
               OR proc.prosrc ILIKE '%storelimitless_reconcile_directory_counts%'
+              OR proc.proname = 'storelimitless_maintain_directory_file_count'
           )
     LOOP
         EXECUTE format(
@@ -47,6 +48,7 @@ BEGIN
         WHERE ns.nspname = 'public'
           AND proc.proname IN (
               'storelimitless_reconcile_directory_counts',
+              'storelimitless_maintain_directory_file_count',
               'storelimitless_move_directory_tree',
               'storelimitless_delete_directory_tree'
           )

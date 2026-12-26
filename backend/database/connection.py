@@ -249,6 +249,14 @@ def _ensure_preview_metadata_schema(connection) -> None:
                 WHERE ns.nspname = 'public'
                   AND proc.proname = 'storelimitless_reconcile_directory_counts'
             )
+            -- This legacy trigger can survive the counter-column cleanup because
+            -- PL/pgSQL references are not tracked as column dependencies.
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS proc
+                JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
+                WHERE ns.nspname = 'public'
+                  AND proc.proname = 'storelimitless_maintain_directory_file_count'
+            )
             AND EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_attrdef AS definition
