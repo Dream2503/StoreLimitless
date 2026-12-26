@@ -600,73 +600,12 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
     assert "setpts=N/(24*TB)" in montage_commands[0][montage_commands[0].index("-vf") + 1]
 
 
-def test_backfill_backend_selection_prefers_reachable_local_api(monkeypatch):
-    import core.directory_metadata as metadata
-
-    candidates = []
-    def probe(base, share_id, *, timeout=4.0):
-        candidates.append(base)
-        if base == "http://127.0.0.1:8000":
-            return f"{base}/public/stream/{share_id}?external=1"
-        raise ConnectionError("unreachable")
-
-    monkeypatch.delenv("STORELIMITLESS_LOCAL_API_URL", raising=False)
-    monkeypatch.delenv("STORELIMITLESS_API_URL", raising=False)
-    monkeypatch.setattr(metadata, "_probe_range_api", probe)
-    monkeypatch.setattr(metadata, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("cloud registry offline")))
-
-    result = metadata.resolve_public_stream_url("a" * 32)
-    assert result == "http://127.0.0.1:8000/public/stream/" + "a" * 32 + "?external=1"
-    assert candidates[0] == "http://127.0.0.1:8000"
-
-
-def test_backfill_backend_selection_falls_back_to_cloud(monkeypatch):
-    import io
-    import core.directory_metadata as metadata
-
-    candidates = []
-    def probe(base, share_id, *, timeout=4.0):
-        candidates.append(base)
-        if base == "https://cloud.example":
-            return f"{base}/public/stream/{share_id}?external=1"
-        raise ConnectionError("local API offline")
-
-    monkeypatch.delenv("STORELIMITLESS_LOCAL_API_URL", raising=False)
-    monkeypatch.setenv("STORELIMITLESS_API_URL", "https://cloud.example")
-    monkeypatch.setattr(metadata, "_probe_range_api", probe)
-    class Response(io.BytesIO):
-        def __enter__(self): return self
-        def __exit__(self, *_args): self.close()
-    monkeypatch.setattr(
-        metadata, "urlopen",
-        lambda request, timeout=8: Response(b'{"api_url":""}'),
-    )
-
-    result = metadata.resolve_public_stream_url("b" * 32)
-    assert result == "https://cloud.example/public/stream/" + "b" * 32 + "?external=1"
-    assert candidates[0] == "http://127.0.0.1:8000"
-
-
-def test_backfill_fails_when_no_local_or_cloud_backend_is_reachable(monkeypatch):
-    import io
-    import core.directory_metadata as metadata
-
-    def probe(base, share_id, *, timeout=4.0):
-        raise ConnectionError("unreachable")
-
-    monkeypatch.delenv("STORELIMITESS_LOCAL_API_URL", raising=False)
-    monkeypatch.delenv("STORELIMITLESS_API_URL", raising=False)
-    monkeypatch.setattr(metadata, "_probe_range_api", probe)
-    class Response(io.BytesIO):
-        def __enter__(self): return self
-        def __exit__(self, *_args): self.close()
-    monkeypatch.setattr(
-        metadata, "urlopen",
-        lambda request, timeout=8: Response(b'{"api_url":""}'),
-    )
-
-    with pytest.raises(ConnectionError, match="No reachable StoreLimitless backend"):
-        metadata.resolve_public_stream_url("c" * 32)
+def test_backfill_does_not_resolve_public_share_urls():
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[1] / "scripts" / "backfill_directory_metadata.py"
+    content = source.read_text(encoding="utf-8")
+    assert "resolve_public_stream_url" not in content
+    assert "using_discord_range_source" in content
 
 
 def test_backfill_and_upload_video_sampling_policies_are_separate():
