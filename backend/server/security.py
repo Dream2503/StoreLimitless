@@ -1,6 +1,7 @@
 """Password hashing and signed public stream token helpers."""
 
 import hmac
+import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 from hmac import compare_digest
@@ -14,6 +15,7 @@ from backend.database.connection import POOL
 from backend.server.jwt_handler import SECRET_KEY
 
 BCRYPT_ROUNDS = 12
+_BCRYPT_HASH_PATTERN = re.compile(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}\Z")
 
 
 def _password_bytes(password: str) -> bytes:
@@ -36,6 +38,8 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed_password: str) -> bool:
     """Check a plaintext password against its stored bcrypt hash."""
 
+    if not isinstance(hashed_password, str) or _BCRYPT_HASH_PATTERN.fullmatch(hashed_password) is None:
+        return False
     try:
         return bcrypt.checkpw(
             _password_bytes(password),

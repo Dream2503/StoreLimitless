@@ -118,7 +118,17 @@ def test_password_verification_accepts_existing_bcrypt_hashes(security):
     assert security.verify_password("existing-password", legacy)
 
 
-@pytest.mark.parametrize("stored_hash", ["", "not-bcrypt", "$2b$12$invalid", "💥"])
+@pytest.mark.parametrize(
+    "stored_hash",
+    [
+        "",
+        "not-bcrypt",
+        "$2b$12$invalid",
+        "$2b$12$" + "!" * 53,
+        "$2b$99$" + "a" * 53,
+        "💥",
+    ],
+)
 def test_password_verification_rejects_malformed_hash_without_raising(security, stored_hash):
     assert security.verify_password("password", stored_hash) is False
 
