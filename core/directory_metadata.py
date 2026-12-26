@@ -461,6 +461,7 @@ async def generate_range_video_preview(
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         record["preview_warnings"] = {"video_preview": "ffmpeg_unavailable"}
     else:
+        range_source = None
         try:
             async with AsyncExitStack() as stack:
                 report("range_server_starting", source="discord_chunks")
@@ -483,8 +484,7 @@ async def generate_range_video_preview(
                 probe = await asyncio.to_thread(_run, [
                     "ffprobe", "-v", "error", "-show_format", "-show_streams",
                     "-show_chapters", "-of", "json", "-seekable", "1",
-                    "-rw_timeout", "15000000", "-http_persistent", "0",
-                    "-multiple_requests", "0", input_url,
+                    "-rw_timeout", "15000000", input_url,
                 ], timeout=180)
                 info = json.loads(probe.stdout.decode("utf-8", "replace"))
                 streams = info.get("streams") or []
@@ -714,6 +714,9 @@ async def generate_range_video_preview(
             report("preview_cancelled", reason="task_cancelled")
             raise
         except Exception as error:
+            if range_source is not None:
+                record["video_metadata"]["range_bytes_read"] = range_source.budget["used"]
+                record["video_metadata"]["range_parts_downloaded"] = range_source.budget["parts_downloaded"]
             report("preview_failed", error=str(error)[:800])
             record["preview_warnings"] = {
                 "video_preview": "range_sampling_failed",
