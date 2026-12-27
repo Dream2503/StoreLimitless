@@ -342,14 +342,6 @@ async def upload_link(
             username=user.username,
         )
         await copied_file.save()
-        try:
-            from core.directory_metadata import schedule_directory_archive_refresh
-            await schedule_directory_archive_refresh(copied_file)
-        except Exception as metadata_error:
-            write_log(
-                "WARNING", Database, "DIRECTORY PREVIEW", user.username,
-                f"Copied-file preview generation deferred for file_id={copied_file.id}: {type(metadata_error).__name__}",
-            )
         progress = Progress(copied_file.name, f"StoreLimitless copy complete (file id={copied_file.id})", copied_file.size)
         progress.transfer = copied_file.size
         await MemoryManager.set(job_id, progress)
