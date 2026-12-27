@@ -55,4 +55,6 @@ def test_authenticated_clipboard_get_is_the_explicit_discord_read_path():
     reader_source = ast.get_source_segment(source, reader)
 
     assert getter_source is not None and "_read_clipboard_document(file)" in getter_source
+    assert 'if file is None:' in getter_source
+    assert 'return {"items": []}' in getter_source
     assert reader_source is not None and "file.download_part(" in reader_source
