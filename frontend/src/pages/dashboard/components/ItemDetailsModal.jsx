@@ -58,6 +58,7 @@ export default function ItemDetailsModal({item, onClose, onRecomputeMetadata}) {
     const [recomputeBusy, setRecomputeBusy] = useState(false);
     const [recomputeResult, setRecomputeResult] = useState("");
     const [recomputeError, setRecomputeError] = useState("");
+    const [recomputeProgress, setRecomputeProgress] = useState({total: 0, processed: 0, skipped: 0, stage: "starting"});
 
     const rows = [
         {label: "Type", value: type},
@@ -96,6 +97,7 @@ export default function ItemDetailsModal({item, onClose, onRecomputeMetadata}) {
         setRecomputeBusy(false);
         setRecomputeResult("");
         setRecomputeError("");
+        setRecomputeProgress({total: 0, processed: 0, skipped: 0, stage: "starting"});
     }, [item?.key, item?.id, item?.type, rawDirectoryId]);
 
     const handleRecompute = async () => {
@@ -104,7 +106,7 @@ export default function ItemDetailsModal({item, onClose, onRecomputeMetadata}) {
         setRecomputeResult("");
         setRecomputeError("");
         try {
-            await onRecomputeMetadata(directoryId);
+            await onRecomputeMetadata(directoryId, setRecomputeProgress);
             setRecomputeResult("Directory metadata and previews were rebuilt. This dialog has been refreshed.");
         } catch (error) {
             setRecomputeError(error instanceof Error ? error.message : "Could not recompute directory metadata.");
@@ -173,6 +175,26 @@ export default function ItemDetailsModal({item, onClose, onRecomputeMetadata}) {
                             </p>
                         </div>
                     </div>
+
+                    {recomputeBusy && (
+                        <div className="mt-4 rounded-lg border border-[#2b4033] bg-[#111b15] p-3" role="status" aria-live="polite">
+                            <div className="flex items-center justify-between gap-3 text-xs">
+                                <span className="font-medium text-[#c8d8ce]">Processing directory files</span>
+                                <span className="tabular-nums text-[#8be7b6]">
+                                    {recomputeProgress.total > 0 ? `${recomputeProgress.processed} / ${recomputeProgress.total}` : "Preparing…"}
+                                </span>
+                            </div>
+                            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#26332b]">
+                                <div className="h-full rounded-full bg-[#3ecf8e] transition-[width] duration-300"
+                                    style={{width: `${recomputeProgress.total > 0 ? Math.min(100, recomputeProgress.processed / recomputeProgress.total * 100) : 4}%`}} />
+                            </div>
+                            <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-[#8ca296]">
+                                <span>{recomputeProgress.stage?.replaceAll("_", " ") || "Preparing"}</span>
+                                <span>{recomputeProgress.skipped || 0} skipped</span>
+                            </div>
+                            {recomputeProgress.current_file && <p className="mt-1 truncate text-[11px] text-[#718477]" title={recomputeProgress.current_file}>{recomputeProgress.current_file}</p>}
+                        </div>
+                    )}
 
                     {recomputeResult && (
                         <p role="status" aria-live="polite" className="mt-3 flex gap-2 text-xs leading-5 text-[#7ee2ad]">
