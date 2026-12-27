@@ -146,7 +146,7 @@ async def test_file_description_survives_in_memory_file_hydration(monkeypatch):
     async def skip_metadata_reload(cls, username):
         assert username == "description-cache-test"
 
-    monkeypatch.setattr(MemoryManager, "_state", FakeState())
+    monkeypatch.setattr(MemoryManager, "_state", FakeState(), raising=False)
     monkeypatch.setattr(MemoryManager, "ensure_metadata", classmethod(skip_metadata_reload))
 
     files = await MemoryManager.get("user:description-cache-test:files", "File")
