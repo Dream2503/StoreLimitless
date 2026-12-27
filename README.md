@@ -969,7 +969,7 @@ Desktop browser playback of `.mkv` and `.mk3d` files uses the production `ViewFi
 
 #### Cross-device clipboard
 
-The clipboard page is account-synchronized through the authenticated `/auth/clipboard` endpoints. The backend stores a single per-account JSON document in the existing hidden home-directory clipboard file; each entry keeps its own ID, type, name, MIME type, timestamp, and content. Existing text and image entries remain readable.
+The clipboard page is account-synchronized through the authenticated `/auth/clipboard` endpoints. The backend stores a single per-account JSON document in the existing hidden home-directory clipboard file; each entry keeps its own ID, type, name, MIME type, timestamp, and content. Existing text and image entries remain readable. The Discord-backed document is fetched only when the Clipboard page is opened or a clipboard mutation explicitly needs the current document; login, app startup, ordinary page reloads, and directory refreshes do not download it. New accounts create the hidden document lazily on first clipboard use.
 
 - Paste text or files with Ctrl+V, or use the single **New clip** action to open the composer. A composite entry can contain an optional title, text, multiple attachments, or both.
 - Each attachment must be non-empty and no larger than 10 MB (10,000,000 bytes); the limit applies independently to each of up to 20 attachments, not to their combined size. The client checks each file before reading it and the backend independently validates decoded base64 sizes and common image/PDF signatures.
