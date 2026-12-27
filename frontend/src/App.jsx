@@ -12,7 +12,6 @@ import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
 import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
 import {ThemeProvider} from "./ThemeContext.jsx";
 import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
-import {syncClipboardCache} from "./pages/dashboard/clipboardCache.js";
 import {androidBackAction, historyIndex, previewReturnAction} from "./androidBackNavigation.js";
 import {dismissTopModal, installModalBack, syncModalBackHistory} from "./useModalBack.js";
 
@@ -188,22 +187,6 @@ function PersistentRoutePages() {
         setHasSession(Boolean(getToken()));
         if (hasSession && isDashboardRoute) setKeepDashboardMounted(true);
     }, [hasSession, isDashboardRoute, isViewRoute, isPublicViewRoute, location.pathname, location.search]);
-
-    useEffect(() => {
-        const syncClipboard = () => {
-            const token = getToken();
-            if (!token) return;
-            void syncClipboardCache(token).catch((error) => {
-                console.warn("Could not refresh the persistent account clipboard:", error);
-            });
-        };
-
-        // A restored session gets a fresh snapshot at app startup; successful
-        // logins trigger the same sync before the user opens the Clipboard page.
-        syncClipboard();
-        window.addEventListener(AUTH_SESSION_START_EVENT, syncClipboard);
-        return () => window.removeEventListener(AUTH_SESSION_START_EVENT, syncClipboard);
-    }, []);
 
     return (<>
         {shouldMountDashboard && <DashboardPage active={isDashboardRoute} hideUploadTray={isViewRoute}/>}
