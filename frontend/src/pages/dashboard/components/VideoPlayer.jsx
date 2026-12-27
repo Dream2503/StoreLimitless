@@ -447,7 +447,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 return;
             }
 
-            const currentTime = Number(video.currentTime) || 0;
+            const currentTime = Math.max(0, Number(video.currentTime) || Number(resumeAt) || 0);
             if (currentTime > bufferWatchdogTimeRef.current + 0.25) {
                 // Playback is still progressing. Give the next buffer wait its own window.
                 armBufferWatchdog();
