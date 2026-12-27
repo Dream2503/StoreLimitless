@@ -1016,3 +1016,57 @@ def test_range_video_preview_uses_discord_chunks_even_when_public_url_is_supplie
     assert record["video_metadata"]["range_bytes_read"] == 1234
     assert any(stage == "range_server_starting" for stage, _ in events)
     assert all("10.0.1.91" not in str(command) for command in commands)
+
+
+
+def test_directory_backfill_skips_unsupported_repack_parts_without_downloading(tmp_path):
+    import asyncio
+
+    from core.directory_metadata import build_directory_archives, read_archive_asset, read_archive_manifest
+    from scripts.backfill_directory_metadata import _stage_retry_file
+
+    class UnsupportedFile:
+        id = 1126
+        name = "data1.dd"
+        type = "application/octet-stream"
+        size = 23_832_795_921
+
+        async def ensure_links(self):
+            raise AssertionError("Unsupported files must be skipped before loading Discord links")
+
+        async def download_part(self, *_args):
+            raise AssertionError("Unsupported files must never download a Discord chunk")
+
+    staged_record, placeholder = asyncio.run(
+        _stage_retry_file(UnsupportedFile(), tmp_path, tmp_path / "video-assets", 115)
+    )
+
+    assert placeholder.read_bytes() == b""
+    assert staged_record["size"] == 23_832_795_921
+
+    archives, manifest = build_directory_archives(
+        115,
+        "/home/Games/DODI",
+        [(staged_record, placeholder)],
+        tmp_path / "package",
+    )
+
+    assert manifest["statistics"]["total_files"] == 1
+    archive_record = manifest["files"][0]
+    assert archive_record["kind"] == "other"
+    assert "preview_error" not in archive_record
+    assert not any(archive_record.get(key) for key in ("thumbnail", "video_preview", "text_preview"))
+
+    stored_manifest = read_archive_manifest(archives[0])
+    stored_record = stored_manifest["files"][0]
+    metadata_payload, _content_type = read_archive_asset(archives[0], stored_record["metadata"])
+    stored_metadata = json.loads(metadata_payload)
+    assert stored_metadata["kind"] == "other"
+    assert stored_metadata["size"] == 23_832_795_921
+
+
+def test_other_archive_formats_are_not_supported_preview_inputs():
+    from core.directory_metadata import _kind
+
+    for name in ("data1.dd", "data2.dd", "installer.iso", "archive.zip", "setup.exe", "payload.7z"):
+        assert _kind(name, "application/octet-stream") == "other", name

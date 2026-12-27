@@ -15,6 +15,7 @@ from scripts import backfill_file_descriptions as backfill
         ("COD01 - Call of Duty.zip", "application/zip"),
         ("dev-cod2.iso", "application/x-iso9660-image"),
         ("data1.dd", "application/octet-stream"),
+        ("data1.dd", "application/octet-stream"),
         ("Setup.exe", "application/vnd.microsoft.portable-executable"),
         ("archive.7z", "application/x-7z-compressed"),
         ("payload.bin", "application/octet-stream"),

@@ -2126,6 +2126,8 @@ python -m scripts.backfill_directory_metadata --retry
 
 `--retry` downloads and validates existing ZIP shards, preserves valid per-file metadata and assets, regenerates only missing or invalid entries, then uploads a complete replacement archive set before publishing the new database pointers. Without `--directory-id`, it reconciles every active directory. Use `--dry-run --retry` to build and report replacements without publishing them; `--retry` cannot be combined with `--force`.
 
+Files classified as `kind: other` (for example DODI repack `.dd` parts, ISO images, ZIP archives, and EXE installers) are never downloaded by either the normal backfill or `--retry`. They retain only a small metadata-manifest entry so directory file counts and retry reconciliation remain accurate; no thumbnail, text preview, or video montage is generated for them.
+
 Dashboard thumbnails and video montages are fetched together in authenticated POST batches of up to 16 file IDs as the directory metadata stream arrives. Batches run sequentially, and the final partial batch is flushed when metadata finishes. A hovered file is promoted into the next batch; its montage is already loaded in the background and only starts playing while the pointer is over the card. The directory NDJSON stream remains one request per opened directory.
 
 The command initializes its own PostgreSQL metadata cache and Discord client. Do not run it at the same time as another StoreLimitless process using the same Discord bot token. The migration `20261225030000_directory_preview_schema_cleanup.sql` removes the old directory count columns and `files.description`; the four account counts are stored together in `users.statistics` JSONB.

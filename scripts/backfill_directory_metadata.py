@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build and upload non-recursive preview archives one directory at a time.
 
+Files classified as kind="other" are represented in the manifest without
+downloading their original bytes.
+
 Run from the repository root after configuring the normal StoreLimitless
 PostgreSQL and Discord environment variables:
     python -m scripts.backfill_directory_metadata --dry-run
@@ -225,18 +228,39 @@ def _prune_retry_assets(records: dict[int, dict], assets: dict[str, bytes]) -> d
     return {name: payload for name, payload in assets.items() if name in required}
 
 
-async def _stage_retry_file(file, root: Path, staged_video_assets: Path, directory_id: int):
-    """Download and preview one missing file using the normal backfill pipeline."""
-    from backend.database.state_store import MemoryManager
-    from core.discord_storage import Discord
+def _metadata_only_source(file_id: int, root: Path) -> Path:
+    """Create a zero-byte staging marker for files that have no preview metadata."""
+    destination = root / f"{int(file_id)}.source"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(b"")
+    return destination
 
+
+async def _stage_retry_file(file, root: Path, staged_video_assets: Path, directory_id: int):
+    """Stage a missing file without downloading unsupported file formats."""
     file_id = int(file.id)
     file_record = {
         "id": file_id, "name": file.name, "type": file.type,
         "size": max(0, int(file.size or 0)),
     }
+    kind = _kind(file.name, file.type or "")
+    if kind == "other":
+        destination = _metadata_only_source(file_id, root)
+        print(json.dumps({
+            "directory_id": directory_id,
+            "file_id": file_id,
+            "file": file.name,
+            "status": "skipped_unsupported",
+            "reason": "no_preview_metadata_supported",
+            "size": file_record["size"],
+        }, separators=(",", ":")), flush=True)
+        return file_record, destination
+
+    from backend.database.state_store import MemoryManager
+    from core.discord_storage import Discord
+
     destination = root / f"{file_id}.source"
-    if _kind(file.name, file.type or "") == "video":
+    if kind == "video":
         def report_video_progress(stage: str, details: dict) -> None:
             print(json.dumps({
                 "directory_id": directory_id, "file_id": file_id,
@@ -459,6 +483,28 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
         for file in files:
             if file.id is None or file.name in {".clipboard.json", ".__folder__"}:
                 continue
+            file_record = {
+                "id": int(file.id),
+                "name": file.name,
+                "type": file.type,
+                "size": max(0, int(file.size or 0)),
+            }
+            file_kind = _kind(file.name, file.type or "")
+            if file_kind == "other":
+                # Preserve directory counts and retry reconciliation without reading
+                # the original source or resolving any of its Discord chunk links.
+                destination = _metadata_only_source(int(file.id), root)
+                sources.append((file_record, destination))
+                print(json.dumps({
+                    "directory_id": directory_id,
+                    "file_id": int(file.id),
+                    "file": file.name,
+                    "status": "skipped_unsupported",
+                    "reason": "no_preview_metadata_supported",
+                    "size": file_record["size"],
+                }, separators=(",", ":")), flush=True)
+                continue
+
             print(json.dumps({
                 "directory_id": directory_id,
                 "file_id": int(file.id),
@@ -466,14 +512,8 @@ async def _process_directory(row, args: argparse.Namespace) -> str:
                 "status": "downloading",
                 "size": int(file.size or 0),
             }, separators=(",", ":")), flush=True)
-            file_record = {
-                "id": int(file.id),
-                "name": file.name,
-                "type": file.type,
-                "size": max(0, int(file.size or 0)),
-            }
 
-            if _kind(file.name, file.type or "") == "video":
+            if file_kind == "video":
                 # Backfills already have the authoritative File record and its
                 # Discord chunk references. Do not route through the public share
                 # endpoint: that introduces an unrelated public_slug lookup and
