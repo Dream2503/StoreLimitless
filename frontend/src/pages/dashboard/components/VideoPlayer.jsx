@@ -8,7 +8,7 @@ import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, full
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {DEFAULT_VIDEO_ASPECT, getVideoAspectRatio, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
-import {shouldUseMoviPlayback} from "./videoPlaybackRouting.js";
+import {filePrefersNativePlayback, shouldUseMoviPlayback} from "./videoPlaybackRouting.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
