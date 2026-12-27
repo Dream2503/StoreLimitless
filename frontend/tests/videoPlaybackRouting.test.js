@@ -10,10 +10,13 @@ test("common browser video formats use the native media element before Movi", ()
     }
 });
 
-test("unknown formats retain Movi as the initial renderer", () => {
-    for (const fileName of ["film.avi", "film.wmv", "film.flv", "film.mkv", "no-extension"]) {
-        assert.equal(shouldUseMoviPlayback({fileName, streamUrl:"/public/stream/token"}), fileName !== "film.mkv", fileName);
+test("unknown formats retain Movi while MKV remains on its dedicated path", () => {
+    for (const fileName of ["film.avi", "film.wmv", "film.flv", "no-extension"]) {
+        assert.equal(shouldUseMoviPlayback({fileName, streamUrl:"/public/stream/token"}), true, fileName);
     }
+    assert.equal(shouldUseMoviPlayback({
+        fileName:"film.mkv", streamUrl:"/public/stream/token", isMatroska:true,
+    }), false);
 });
 
 test("Movi is attempted once after native playback fails, then does not loop", () => {
