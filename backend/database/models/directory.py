@@ -7,7 +7,7 @@ from asyncio import to_thread
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from pydantic import Field
 from .base import StoreLimitlessModel
