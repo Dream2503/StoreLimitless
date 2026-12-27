@@ -48,3 +48,15 @@ def test_preview_assets_remain_scoped_to_active_files_directly_inside_owned_dire
     assert 'File.get_all(user.username, directory_id=did)' in endpoint_source
     assert 'if item.id is not None and item.deleted_at is None' in endpoint_source
     assert 'file_id in active_ids' in endpoint_source
+
+
+def test_dashboard_uses_one_low_priority_directory_request_and_aborts_when_inactive():
+    source = (
+        ROOT / "frontend" / "src" / "pages" / "dashboard" / "hooks" / "useDashboardData.js"
+    ).read_text(encoding="utf-8")
+    assert '"/metadata/assets/batch"' not in source
+    assert source.count("/metadata/assets") == 1
+    assert "consumePreviewAssetStream(" in source
+    assert 'priority: "low"' in source
+    assert "if (!active || !treeLoaded) return;" in source
+    assert "previewStreamControllerRef.current?.abort();" in source
