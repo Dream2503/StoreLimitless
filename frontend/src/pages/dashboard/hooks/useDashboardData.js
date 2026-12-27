@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {API_URL} from "../constants.js";
 import {endAuthSession, getToken} from "../utils.js";
-import {parsePreviewAssetBatch, selectPreviewAssetBatch} from "./previewAssetBatch.js";
+import {consumePreviewAssetStream} from "./previewAssetBatch.js";
 import {
     readPersistedDirectoryCounts,
     readPersistedDirectoryId,
@@ -97,7 +97,7 @@ async function getJSON(url, token) {
  * loads Home only; each uncached nested path is fetched when it is opened.
  * Explicit refresh deliberately rebuilds the complete tree from PostgreSQL.
  */
-export default function useDashboardData(currentFolder, navigate) {
+export default function useDashboardData(currentFolder, navigate, active = true) {
     const [files, setFiles] = useState([]);
     const [folderRecords, setFolderRecords] = useState([]);
     const [favoriteFiles, setFavoriteFiles] = useState([]);
@@ -113,16 +113,16 @@ export default function useDashboardData(currentFolder, navigate) {
     const [pageError, setPageError] = useState("");
     const currentFolderRef = useRef(currentFolder);
     const navigateRef = useRef(navigate);
+    const activeDashboardRef = useRef(Boolean(active));
     const fullFetchPromiseRef = useRef(null);
     const treeVersionRef = useRef(0);
     const loadedDirectoryPathsRef = useRef(new Set());
     const directoryMetadataRef = useRef(directoryMetadata);
     const folderRecordsRef = useRef(folderRecords);
     const previewObjectUrlsRef = useRef(new Set());
-    // Object URLs are cached for the browser session. Metadata streams feed one
-    // sequential, 16-file batch queue for both thumbnails and video montages.
+    // Object URLs are cached for the browser session. A directory loads all
+    // thumbnail and montage assets through one low-priority streamed request.
     const previewAssetCacheRef = useRef(new Map());
-    const previewBatchQueueRef = useRef(null);
     const previewPriorityFileIdsRef = useRef(new Set());
     const completedPreviewDirectoriesRef = useRef(new Set());
     const previewStreamControllerRef = useRef(null);
@@ -130,6 +130,7 @@ export default function useDashboardData(currentFolder, navigate) {
     const previewCacheTokenRef = useRef(activeToken);
     currentFolderRef.current = currentFolder;
     navigateRef.current = navigate;
+    activeDashboardRef.current = Boolean(active);
     directoryMetadataRef.current = directoryMetadata;
     folderRecordsRef.current = folderRecords;
 
@@ -139,7 +140,6 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         previewAssetCacheRef.current.clear();
-        previewBatchQueueRef.current = null;
         previewPriorityFileIdsRef.current.clear();
         completedPreviewDirectoriesRef.current.clear();
         previewStreamControllerRef.current?.abort();
@@ -150,11 +150,19 @@ export default function useDashboardData(currentFolder, navigate) {
         for (const objectUrl of previewObjectUrlsRef.current) URL.revokeObjectURL(objectUrl);
         previewObjectUrlsRef.current.clear();
         previewAssetCacheRef.current.clear();
-        previewBatchQueueRef.current = null;
         previewPriorityFileIdsRef.current.clear();
         completedPreviewDirectoriesRef.current.clear();
         previewStreamControllerRef.current?.abort();
     }, []);
+
+    // Stop background preview traffic as soon as a file viewer takes focus.
+    // Returning to the dashboard reloads only the active directory's preview set.
+    useEffect(() => {
+        if (activeDashboardRef.current) return;
+        previewStreamControllerRef.current?.abort();
+        previewStreamControllerRef.current = null;
+        previewPriorityFileIdsRef.current.clear();
+    }, [active]);
 
     const fetchMetadata = useCallback(async () => {
         const token = getToken();
@@ -473,25 +481,12 @@ export default function useDashboardData(currentFolder, navigate) {
         if (forcePreviewRefresh) {
             completedPreviewDirectoriesRef.current.delete(previewDirectoryKey);
         }
-        const shouldLoadPreviewMetadata = forcePreviewRefresh
-            || !completedPreviewDirectoriesRef.current.has(previewDirectoryKey);
-        if (shouldLoadPreviewMetadata) {
-            // Stop only an unfinished previous stream. Asset downloads themselves
-            // are deliberately independent and survive directory navigation.
-            previewStreamControllerRef.current?.abort();
-        }
+        const shouldLoadPreviewMetadata = activeDashboardRef.current
+            && (forcePreviewRefresh || !completedPreviewDirectoriesRef.current.has(previewDirectoryKey));
+        if (shouldLoadPreviewMetadata) previewStreamControllerRef.current?.abort();
         const streamController = new AbortController();
         const previewAssetRequests = new Map();
-        const priorityFileIds = previewPriorityFileIdsRef.current;
         let previewGeneration = Math.max(0, Number(result.metadata?.generation || 0));
-        const batchQueue = {
-            requests: previewAssetRequests,
-            forceFlushRequested: false,
-            inFlight: null,
-            activeFileIds: new Set(),
-            flush: null,
-        };
-        previewBatchQueueRef.current = batchQueue;
         if (shouldLoadPreviewMetadata) previewStreamControllerRef.current = streamController;
         if (shouldLoadPreviewMetadata
             && targetDirectoryId != null
@@ -501,165 +496,6 @@ export default function useDashboardData(currentFolder, navigate) {
             void (async () => {
                 let reader = null;
                 try {
-                    const loadPreviewAssetBatch = async (batch) => {
-                        if (!batch.length || streamController.signal.aborted
-                            || getToken() !== token || requestVersion !== treeVersionRef.current) return;
-
-                        const requestsById = new Map(batch.map((item) => [item.fileId, item]));
-                        const response = await fetch(
-                            `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets/batch`,
-                            {
-                                method: "POST",
-                                headers: {
-                                    Authorization: `Bearer ${token}`,
-                                    "Content-Type": "application/json",
-                                },
-                                body: JSON.stringify({
-                                    file_ids: batch.map((item) => Number(item.fileId)),
-                                    asset_names: ["thumbnail", "video_preview"],
-                                    generation: previewGeneration,
-                                }),
-                                cache: "no-store",
-                                signal: streamController.signal,
-                            }
-                        );
-                        if (response.status === 401) {
-                            const error = new Error("Your session has expired. Please sign in again.");
-                            error.status = 401;
-                            throw error;
-                        }
-                        if (response.status === 413 && batch.length > 1) {
-                            // A rare large montage batch is split without failing the
-                            // directory stream. Normal batches remain one request/16 files.
-                            const midpoint = Math.ceil(batch.length / 2);
-                            await loadPreviewAssetBatch(batch.slice(0, midpoint));
-                            await loadPreviewAssetBatch(batch.slice(midpoint));
-                            return;
-                        }
-                        if (!response.ok) {
-                            throw new Error(`Preview asset batch request failed (${response.status}).`);
-                        }
-
-                        let parsedAssets = [];
-                        try {
-                            parsedAssets = parsePreviewAssetBatch(
-                                await response.arrayBuffer(),
-                                previewGeneration,
-                                requestsById,
-                            );
-                        } catch (error) {
-                            console.warn("Preview batch decoding failed; retrying individual assets:", error);
-                        }
-                        const receivedAssetKeys = new Set(parsedAssets.map((asset) => asset.key));
-                        for (const item of batch) {
-                            for (const [assetName, url] of [
-                                ["thumbnail", item.thumbnailUrl],
-                                ["video_preview", item.videoPreviewUrl],
-                            ]) {
-                                const key = `${item.fileId}:${assetName}`;
-                                if (!url || receivedAssetKeys.has(key)) continue;
-                                try {
-                                    const fallbackResponse = await fetch(url, {
-                                        headers: {Authorization: `Bearer ${token}`},
-                                        cache: "no-store",
-                                        signal: streamController.signal,
-                                    });
-                                    if (!fallbackResponse.ok) continue;
-                                    const payload = new Uint8Array(await fallbackResponse.arrayBuffer());
-                                    if (!payload.byteLength) continue;
-                                    parsedAssets.push({
-                                        key,
-                                        fileId: item.fileId,
-                                        assetName,
-                                        url,
-                                        contentType: fallbackResponse.headers.get("content-type")
-                                            || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
-                                        bytes: payload,
-                                    });
-                                    receivedAssetKeys.add(key);
-                                } catch (error) {
-                                    if (error?.name === "AbortError") throw error;
-                                    console.warn(`Could not load ${assetName} for file ${item.fileId}:`, error);
-                                }
-                            }
-                        }
-                        const loadedAssets = new Map();
-                        for (const asset of parsedAssets) {
-                            const objectUrl = URL.createObjectURL(new Blob(
-                                [asset.bytes], {type: asset.contentType}
-                            ));
-                            previewAssetCacheRef.current.set(asset.url, objectUrl);
-                            previewObjectUrlsRef.current.add(objectUrl);
-                            loadedAssets.set(asset.key, {
-                                objectUrl, url: asset.url, assetName: asset.assetName,
-                            });
-                        }
-
-                        if (getToken() !== token || streamController.signal.aborted
-                            || requestVersion !== treeVersionRef.current) {
-                            for (const loaded of loadedAssets.values()) {
-                                URL.revokeObjectURL(loaded.objectUrl);
-                                previewObjectUrlsRef.current.delete(loaded.objectUrl);
-                                previewAssetCacheRef.current.delete(loaded.url);
-                            }
-                            return;
-                        }
-
-                        const batchFileIds = new Set(batch.map((item) => String(item.fileId)));
-                        setFiles((current) => current.map((item) => {
-                            if (!batchFileIds.has(String(item.id))) return item;
-                            let nextAssets = null;
-                            for (const assetName of ["thumbnail", "video_preview"]) {
-                                const loaded = loadedAssets.get(`${String(item.id)}:${assetName}`);
-                                if (!loaded) continue;
-                                const currentGeneration = Number(item.preview_assets?.generation || 0);
-                                if (currentGeneration && currentGeneration !== previewGeneration) continue;
-                                if (!nextAssets) nextAssets = {...(item.preview_assets || {})};
-                                nextAssets[assetName] = loaded.objectUrl;
-                                nextAssets[`${assetName}_url`] = loaded.url;
-                                nextAssets.generation = previewGeneration;
-                            }
-                            return nextAssets ? {...item, preview_assets: nextAssets} : item;
-                        }));
-                    };
-
-                    batchQueue.flush = async (force = false) => {
-                        if (force) batchQueue.forceFlushRequested = true;
-                        if (batchQueue.inFlight) return batchQueue.inFlight;
-
-                        batchQueue.inFlight = (async () => {
-                            while (
-                                batchQueue.requests.size > 0
-                                && (batchQueue.forceFlushRequested || batchQueue.requests.size >= 16)
-                                && !streamController.signal.aborted
-                                && getToken() === token
-                                && requestVersion === treeVersionRef.current
-                            ) {
-                                batchQueue.forceFlushRequested = false;
-                                const batch = selectPreviewAssetBatch(
-                                    batchQueue.requests, priorityFileIds, 16
-                                );
-                                if (!batch.length) break;
-                                for (const item of batch) {
-                                    batchQueue.requests.delete(item.fileId);
-                                    priorityFileIds.delete(item.fileId);
-                                    batchQueue.activeFileIds.add(item.fileId);
-                                }
-                                try {
-                                    await loadPreviewAssetBatch(batch);
-                                } finally {
-                                    for (const item of batch) batchQueue.activeFileIds.delete(item.fileId);
-                                }
-                            }
-                        })();
-
-                        try {
-                            await batchQueue.inFlight;
-                        } finally {
-                            batchQueue.inFlight = null;
-                        }
-                    };
-
                     const response = await fetch(
                         `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/stream`,
                         {headers: {Authorization: `Bearer ${token}`}, cache: "no-store", signal: streamController.signal}
@@ -776,19 +612,7 @@ export default function useDashboardData(currentFolder, navigate) {
                                 const needsThumbnail = thumbnailUrl && !cachedThumbnail;
                                 const needsVideoPreview = videoPreviewUrl && !cachedVideoPreview;
                                 if (needsThumbnail || needsVideoPreview) {
-                                    const isPriority = priorityFileIds.has(fileId);
-                                    batchQueue.requests.set(fileId, {
-                                        fileId,
-                                        thumbnailUrl,
-                                        videoPreviewUrl,
-                                        priority: isPriority,
-                                    });
-                                    if (isPriority) {
-                                        priorityFileIds.delete(fileId);
-                                        await batchQueue.flush(true);
-                                    } else if (batchQueue.requests.size >= 16) {
-                                        await batchQueue.flush(false);
-                                    }
+                                    previewAssetRequests.set(fileId, {fileId, thumbnailUrl, videoPreviewUrl});
                                 }
                             }
                         }
@@ -820,14 +644,83 @@ export default function useDashboardData(currentFolder, navigate) {
                         }
                     }
 
-                    // Flush the last partial group (1-15 files) after the stream ends.
-                    while (batchQueue.requests.size > 0
+                    if (previewAssetRequests.size > 0
                         && !streamController.signal.aborted
                         && getToken() === token
                         && requestVersion === treeVersionRef.current) {
-                        await batchQueue.flush(true);
+                        const orderedFileIds = [
+                            ...[...previewPriorityFileIdsRef.current].filter((id) => previewAssetRequests.has(id)),
+                            ...[...previewAssetRequests.keys()].filter((id) => !previewPriorityFileIdsRef.current.has(id)),
+                        ];
+                        const requestsById = new Map(orderedFileIds.map((id) => [id, previewAssetRequests.get(id)]));
+                        previewPriorityFileIdsRef.current.clear();
+                        const response = await fetch(
+                            `${API_URL}/auth/directory/${encodeURIComponent(targetDirectoryId)}/metadata/assets`,
+                            {
+                                method: "POST",
+                                headers: {
+                                    Authorization: `Bearer ${token}`,
+                                    "Content-Type": "application/json",
+                                },
+                                body: JSON.stringify({
+                                    file_ids: orderedFileIds.map(Number),
+                                    asset_names: ["thumbnail", "video_preview"],
+                                    generation: previewGeneration,
+                                }),
+                                cache: "no-store",
+                                priority: "low",
+                                signal: streamController.signal,
+                            }
+                        );
+                        if (response.status === 401) {
+                            const error = new Error("Your session has expired. Please sign in again.");
+                            error.status = 401;
+                            throw error;
+                        }
+                        if (!response.ok || !response.body) {
+                            throw new Error(`Directory preview asset request failed (${response.status}).`);
+                        }
+                        const loadedAssets = new Map();
+                        let committedAssets = false;
+                        try {
+                            await consumePreviewAssetStream(
+                                response.body,
+                                previewGeneration,
+                                requestsById,
+                                async (asset) => {
+                                    const objectUrl = URL.createObjectURL(new Blob([asset.bytes], {type: asset.contentType}));
+                                    previewAssetCacheRef.current.set(asset.url, objectUrl);
+                                    previewObjectUrlsRef.current.add(objectUrl);
+                                    loadedAssets.set(asset.key, {objectUrl, url: asset.url, assetName: asset.assetName});
+                                },
+                            );
+                            if (getToken() !== token || streamController.signal.aborted
+                                || requestVersion !== treeVersionRef.current) return;
+                            setFiles((current) => current.map((item) => {
+                                let nextAssets = null;
+                                for (const assetName of ["thumbnail", "video_preview"]) {
+                                    const loaded = loadedAssets.get(`${String(item.id)}:${assetName}`);
+                                    if (!loaded) continue;
+                                    const currentGeneration = Number(item.preview_assets?.generation || 0);
+                                    if (currentGeneration && currentGeneration !== previewGeneration) continue;
+                                    if (!nextAssets) nextAssets = {...(item.preview_assets || {})};
+                                    nextAssets[assetName] = loaded.objectUrl;
+                                    nextAssets[`${assetName}_url`] = loaded.url;
+                                    nextAssets.generation = previewGeneration;
+                                }
+                                return nextAssets ? {...item, preview_assets: nextAssets} : item;
+                            }));
+                            committedAssets = true;
+                        } finally {
+                            if (!committedAssets) {
+                                for (const loaded of loadedAssets.values()) {
+                                    URL.revokeObjectURL(loaded.objectUrl);
+                                    previewObjectUrlsRef.current.delete(loaded.objectUrl);
+                                    previewAssetCacheRef.current.delete(loaded.url);
+                                }
+                            }
+                        }
                     }
-
                     if (!streamController.signal.aborted && getToken() === token
                         && requestVersion === treeVersionRef.current) {
                         completedPreviewDirectoriesRef.current.add(previewDirectoryKey);
@@ -846,11 +739,7 @@ export default function useDashboardData(currentFolder, navigate) {
                     if (previewStreamControllerRef.current === streamController) {
                         previewStreamControllerRef.current = null;
                     }
-                    if (previewBatchQueueRef.current === batchQueue) {
-                        previewPriorityFileIdsRef.current.clear();
-                        previewBatchQueueRef.current = null;
-                    }
-                }
+                    previewPriorityFileIdsRef.current.clear();                }
             })();
         }
         writePersistedDirectoryCountsFromRecords(token, freshFolders);
@@ -861,7 +750,7 @@ export default function useDashboardData(currentFolder, navigate) {
     }, [fetchDirectory, fetchMetadata]);
 
     useEffect(() => {
-        if (!files.some((file) => file?.preview_processing?.status === "processing")) return undefined;
+        if (!active || !files.some((file) => file?.preview_processing?.status === "processing")) return undefined;
         const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
         const timer = window.setInterval(() => {
             if (loadedDirectoryPathsRef.current.has(path)) {
@@ -871,13 +760,13 @@ export default function useDashboardData(currentFolder, navigate) {
             }
         }, 5000);
         return () => window.clearInterval(timer);
-    }, [files, currentFolder, refreshDirectory]);
+    }, [active, files, currentFolder, refreshDirectory]);
 
     // The complete metadata tree is already warm after login. On navigation,
     // fetch only the active directory from the process cache and stream its
     // directory-scoped preview archive; this does not rebuild the account cache.
     useEffect(() => {
-        if (!treeLoaded) return;
+        if (!active || !treeLoaded) return;
         const path = normalizeDirectoryPath(currentFolder || HOME_PATH);
         if (!loadedDirectoryPathsRef.current.has(path)) return;
         void refreshDirectory(path).catch((error) => {
@@ -889,7 +778,7 @@ export default function useDashboardData(currentFolder, navigate) {
             }
             console.warn("Could not load the active directory preview metadata:", error);
         });
-    }, [currentFolder, treeLoaded, refreshDirectory]);
+    }, [active, currentFolder, treeLoaded, refreshDirectory]);
 
     useEffect(() => {
         if (!treeLoaded) return;
@@ -975,28 +864,12 @@ export default function useDashboardData(currentFolder, navigate) {
     }, [directoryMetadata, folderRecords, currentDirectoryPath]);
 
     const loadVideoPreview = useCallback((file) => {
-        // Hover promotes this file into the next background batch. The montage
-        // bytes are fetched before hover; the grid video element still plays only
-        // while the pointer is over the card.
+        // Hover never starts another request. It only moves the file to the
+        // front of the directory-wide response if loading has not started yet.
         const fileId = String(file?.id ?? "");
         if (!fileId || !file?.preview_assets?.video_preview_url
             || file?.preview_assets?.video_preview) return;
-
-        const queue = previewBatchQueueRef.current;
-        if (queue?.activeFileIds.has(fileId)) {
-            // This file is already downloading in the current batch.
-            previewPriorityFileIdsRef.current.delete(fileId);
-            return;
-        }
         previewPriorityFileIdsRef.current.add(fileId);
-        if (queue?.requests.has(fileId)) {
-            queue.requests.get(fileId).priority = true;
-            void queue.flush(true).catch((error) => {
-                if (error?.name !== "AbortError") {
-                    console.warn("Could not prioritize the hovered video preview:", error);
-                }
-            });
-        }
     }, []);
 
     return {
