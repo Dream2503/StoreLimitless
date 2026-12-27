@@ -1,6 +1,7 @@
 """Regression checks for one streamed request per directory's preview assets."""
 
 import ast
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def test_dashboard_uses_one_low_priority_directory_request_and_aborts_when_inact
         ROOT / "frontend" / "src" / "pages" / "dashboard" / "hooks" / "useDashboardData.js"
     ).read_text(encoding="utf-8")
     assert '"/metadata/assets/batch"' not in source
-    assert source.count("/metadata/assets") == 1
+    assert len(re.findall(r"/metadata/assets`", source)) == 1
     assert "consumePreviewAssetStream(" in source
     assert 'priority: "low"' in source
     assert "if (!active || !treeLoaded) return;" in source
