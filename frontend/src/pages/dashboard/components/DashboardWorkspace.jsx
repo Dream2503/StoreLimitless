@@ -357,7 +357,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="min-w-0 sm:min-w-[1280px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`file-skeleton-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden="true">
+                                                <div key={`file-skeleton-heading-${index}`} className={index === 3 ? "text-left" : ""} aria-hidden="true">
                                                     {label ? <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a8b5ad]">
                                                         {label}
                                                         <span className={`material-symbols-outlined text-[14px] ${index === 1 ? "text-[#3ecf8e]" : "opacity-0"}`}>
@@ -383,7 +383,7 @@ export default function DashboardWorkspace(props) {
                                                     </div>
                                                 </div>
                                                 <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
-                                                <div className="hidden h-3 w-28 justify-self-end rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-4/5 justify-self-start rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
@@ -418,7 +418,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="min-w-0 sm:min-w-[1280px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`favorite-skeleton-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden="true">
+                                                <div key={`favorite-skeleton-heading-${index}`} className={index === 3 ? "text-left" : ""} aria-hidden="true">
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
                                                             {label}
@@ -448,7 +448,7 @@ export default function DashboardWorkspace(props) {
                                                 </div>
                                             </div>
                                             <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-4/5 justify-self-end rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-4/5 justify-self-start rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
@@ -782,7 +782,7 @@ export default function DashboardWorkspace(props) {
                                             : !fileSort && key === "name" ? "asc" : null;
                                         if (key === "progress") return <div key="progress" aria-hidden="true"/>;
                                         if (key === "description") return <div key="description" role="columnheader">
-                                            <span className="block text-right text-xs font-medium text-[#a8b5ad]">Description</span>
+                                            <span className="block text-left text-xs font-medium text-[#a8b5ad]">Description</span>
                                         </div>;
                                         return <div key={key} role="columnheader"
                                             aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
@@ -913,7 +913,7 @@ export default function DashboardWorkspace(props) {
                                     </div>
 
                                     {/* Description column, immediately before Size. */}
-                                    <div className="hidden min-w-0 truncate text-right text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>
+                                    <div className="hidden min-w-0 truncate text-left text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>
                                         {descriptionLabel}
                                     </div>
 
@@ -1016,7 +1016,7 @@ export default function DashboardWorkspace(props) {
                                     <div className="min-w-0 sm:min-w-[1280px]">
                                         <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`favorite-file-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
+                                                <div key={`favorite-file-heading-${index}`} className={index === 3 ? "text-left" : ""} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
                                                             {label}
@@ -1043,7 +1043,7 @@ export default function DashboardWorkspace(props) {
                                                     <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
                                                 </button>
                                                 <div className="hidden sm:block"/>
-                                                <div className="hidden min-w-0 truncate text-right text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>{descriptionLabel}</div>
+                                                <div className="hidden min-w-0 truncate text-left text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>{descriptionLabel}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>
