@@ -1183,7 +1183,11 @@ def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monk
         build_calls["ids"] = [int(info["id"]) for info, _source in sources]
         build_calls["new_source"] = next(source for info, source in sources if int(info["id"]) == 2).read_bytes()
         build_calls["preserved_ids"] = sorted((preserved_records or {}).keys())
-        build_calls["preserved_root"] = Path(preserved_root)
+        preserved_root_path = Path(preserved_root)
+        build_calls["assets_preserved"] = all(
+            (preserved_root_path / relative).read_bytes() == b"preserved-asset"
+            for relative in ("metadata/1.json", "thumbnails/1.webp", "video/1.mp4", "text/1.txt")
+        )
         return [tmp_path / "replacement.zip"], {"statistics": {"total_files": 2}}
 
     monkeypatch.setattr(metadata, "build_directory_archives", build_archives)
@@ -1203,8 +1207,7 @@ def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monk
     assert build_calls["ids"] == [1, 2]
     assert build_calls["new_source"] == b"new"
     assert build_calls["preserved_ids"] == [1]
-    for relative in ("metadata/1.json", "thumbnails/1.webp", "video/1.mp4", "text/1.txt"):
-        assert (build_calls["preserved_root"] / relative).read_bytes() == b"preserved-asset"
+    assert build_calls["assets_preserved"] is True
     assert progress[0]["stage"] == "starting"
     assert any(item["stage"] == "skipped_existing" and item["processed"] == 1 and item["skipped"] == 1 for item in progress)
     assert any(item["stage"] == "file_complete" and item["processed"] == 2 and item["skipped"] == 1 for item in progress)
