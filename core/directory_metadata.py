@@ -1421,34 +1421,39 @@ async def refresh_directory_archive_by_id(
         try:
             # Reuse valid per-file records/assets from the previous archive set.
             for archive in current_metadata.get("archives") or []:
-                with tempfile.TemporaryDirectory(prefix=f"sl-preview-existing-{directory_id}-") as shard_temp:
-                    archive_path = await download_archive_shard(archive, shard_temp)
-                    manifest = await asyncio.to_thread(read_archive_manifest, archive_path)
-                    if int(manifest.get("directory_id", -1)) != directory_id:
-                        continue
-                    for record in manifest.get("files") or []:
-                        try:
-                            file_id = int(record.get("file_id") or 0)
-                            item = next((candidate for candidate in files if int(candidate.id or 0) == file_id), None)
-                            if item is None or file_id in preserved_records:
-                                continue
-                            if (str(record.get("name") or "") != str(item.name)
-                                or str(record.get("type") or "") != str(item.type or "")
-                                or int(record.get("size") or 0) != max(0, int(item.size or 0))):
-                                continue
-                            if not record.get("metadata"):
-                                continue
-                            for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
-                                relative = record.get(key)
-                                if not relative:
-                                    continue
-                                payload, _ = await asyncio.to_thread(read_archive_asset, archive_path, relative)
-                                destination = preserved_root / relative
-                                destination.parent.mkdir(parents=True, exist_ok=True)
-                                destination.write_bytes(payload)
-                            preserved_records[file_id] = dict(record)
-                        except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile):
+                try:
+                    with tempfile.TemporaryDirectory(prefix=f"sl-preview-existing-{directory_id}-") as shard_temp:
+                        archive_path = await download_archive_shard(archive, shard_temp)
+                        manifest = await asyncio.to_thread(read_archive_manifest, archive_path)
+                        if int(manifest.get("directory_id", -1)) != directory_id:
                             continue
+                        for record in manifest.get("files") or []:
+                            try:
+                                file_id = int(record.get("file_id") or 0)
+                                item = next((candidate for candidate in files if int(candidate.id or 0) == file_id), None)
+                                if item is None or file_id in preserved_records:
+                                    continue
+                                if (str(record.get("name") or "") != str(item.name)
+                                    or str(record.get("type") or "") != str(item.type or "")
+                                    or int(record.get("size") or 0) != max(0, int(item.size or 0))):
+                                    continue
+                                if not record.get("metadata"):
+                                    continue
+                                for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                                    relative = record.get(key)
+                                    if not relative:
+                                        continue
+                                    payload, _ = await asyncio.to_thread(read_archive_asset, archive_path, relative)
+                                    destination = preserved_root / relative
+                                    destination.parent.mkdir(parents=True, exist_ok=True)
+                                    destination.write_bytes(payload)
+                                preserved_records[file_id] = dict(record)
+                            except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile):
+                                continue
+                except Exception:
+                    # A damaged/unavailable old shard only makes its entries
+                    # eligible for regeneration; it must not abort the rebuild.
+                    continue
             for item in files:
                 info = {"id": item.id, "name": item.name, "type": item.type, "size": item.size}
                 if int(item.id) in preserved_records:
