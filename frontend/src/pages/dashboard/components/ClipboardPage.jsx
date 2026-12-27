@@ -219,19 +219,18 @@ export default function ClipboardPage() {
         setError("");
 
         try {
-            // Paint the last account snapshot immediately, including on Android
-            // WebView cold starts, while the authoritative backend copy syncs.
-            const cachedItems = await readClipboardCache(token);
-            if (getToken() !== token) return;
-            if (Array.isArray(cachedItems)) {
-                setItems(cachedItems);
-                setLoading(false);
-            }
-
+            // Fetch the authoritative Discord-backed document only after this
+            // page is opened. Keep the loading state visible until it completes.
             const freshItems = await syncClipboardCache(token);
             if (getToken() !== token) return;
             setItems(freshItems);
         } catch (loadError) {
+            if (getToken() !== token) return;
+            // The account-scoped IndexedDB snapshot is an offline fallback only;
+            // it must never trigger a background Discord read during app startup.
+            const cachedItems = await readClipboardCache(token);
+            if (getToken() !== token) return;
+            if (Array.isArray(cachedItems)) setItems(cachedItems);
             setError(loadError instanceof Error ? loadError.message : "Could not load your clipboard.");
         } finally {
             setLoading(false);
