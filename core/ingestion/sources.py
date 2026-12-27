@@ -971,14 +971,6 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
 
                     item["_finalizing"] = True
                     await remote_file.save(source_path=actual_path)
-                    try:
-                        from core.directory_metadata import schedule_directory_archive_refresh
-                        await schedule_directory_archive_refresh(remote_file)
-                    except Exception as metadata_error:
-                        write_log(
-                            "WARNING", Discord, "DIRECTORY PREVIEW", file.username,
-                            f"Imported-source preview generation deferred for file_id={remote_file.id}: {type(metadata_error).__name__}",
-                        )
                     # Match the database conflict-resolution name if a duplicate existed.
                     final_name = remote_file.name
                     if final_name != actual_name:
