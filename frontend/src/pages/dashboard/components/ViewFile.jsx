@@ -10,7 +10,7 @@ import {ThemeToggle} from "../../../ThemeContext.jsx";
 import {VideoPlayer, VideoPreviewSkeleton} from "./VideoPlayer.jsx";
 import {OfficeDocumentSkeleton} from "./OfficeDocumentSkeleton.jsx";
 import {getVideoAspectRatio} from "./videoLayout.js";
-import {previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
+import {mergePreviewDescription, previewMetadataHint, previewLoadingHint} from "./previewMetadata.js";
 export {VideoPlayer} from "./VideoPlayer.jsx";
 const OfficeDocumentViewer = lazy(() => import("./OfficeDocumentViewer.jsx"));
 
@@ -349,8 +349,14 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
     const kind = searchParams.get("kind") || getFileKind(publicFile?.name || privateFile?.name || name, publicFile?.type || privateFile?.type || "");
     const isAndroidNonVideo = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent) && kind !== "video";
     const previewMetadataRecord = previewMetadata?.preview ?? null;
-    const videoAspectRatio = getVideoAspectRatio(previewMetadataRecord) || 16 / 9;
-    const loadingHint = previewLoadingHint(kind, previewMetadataRecord);
+    const descriptionMetadataRecord = previewMetadata?.description
+        ?? privateFile?.description
+        ?? publicFile?.description
+        ?? navigationFiles[navigationIndex]?.description
+        ?? null;
+    const loadingMetadataRecord = mergePreviewDescription(previewMetadataRecord, descriptionMetadataRecord);
+    const videoAspectRatio = getVideoAspectRatio(loadingMetadataRecord) || 16 / 9;
+    const loadingHint = previewLoadingHint(kind, loadingMetadataRecord);
     const canOpenWith = typeof window.AndroidTransfers?.openExternalFile === "function" && Boolean(publicFile || privateFile);
     const openWith = async () => {
         if (!canOpenWith || openWithPending) return;
@@ -876,7 +882,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
             setAndroidHeaderVisible((visible) => !visible);
         } : undefined} className={isAndroidNonVideo ? `absolute inset-0 min-h-0 overflow-hidden p-0 ${androidHeaderVisible && (kind === "text" || kind === "markdown") ? "pt-14" : ""}` : kind === "video" ? "flex min-h-0 flex-1 items-center justify-center overflow-hidden p-0" : "min-h-0 flex-1 overflow-hidden p-0"}>
             {fileId && !publicToken && privateFilePending ? (
-                kind === "text" ? <TextPreviewSkeleton description={previewMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={previewMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={loadingMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={loadingMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing file…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -887,7 +893,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{privateFileError}</p>
                 </div>
             ) : publicToken && !publicFile && !publicFileError ? (
-                kind === "text" ? <TextPreviewSkeleton description={previewMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={previewMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={loadingMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={loadingMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Preparing shared video…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Preparing shared file…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
@@ -898,14 +904,14 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                     <p className="text-sm text-[#ff6369]">{publicFileError}</p>
                 </div>
             ) : fileId && !publicToken && resumeLookup?.fileId !== fileId ? (
-                kind === "text" ? <TextPreviewSkeleton description={previewMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={previewMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
+                kind === "text" ? <TextPreviewSkeleton description={loadingMetadataRecord}/> : kind === "pdf" ? <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={loadingMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "video" ? <VideoPreviewSkeleton label="Restoring playback position…" aspectRatio={videoAspectRatio}/> : kind === "docx" || kind === "pptx" ? <OfficeDocumentSkeleton kind={kind}/> : <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#898989]">
                     <span className="material-symbols-outlined animate-spin text-[32px]" aria-hidden="true">progress_activity</span>
                     Restoring your last position…
                     {loadingHint && <span className="tabular-nums text-xs text-[#c5d0c8]">{loadingHint}</span>}
                 </div>
-            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<OfficeDocumentSkeleton kind={kind}/>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} description={previewMetadataRecord} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
-                <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={previewMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "audio" ?
-                    <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={previewMetadataRecord} publicToken={publicToken} active={active} resumeAt={resumeLookup?.position || 0} activityFileId={!publicToken && resumeLookup?.available ? fileId : null}/> : kind !== "video" ? (
+            ) : kind === "docx" || kind === "pptx" ? <Suspense fallback={<OfficeDocumentSkeleton kind={kind}/>}><OfficeDocumentViewer fileId={fileId} publicToken={publicToken} kind={kind} fileName={name} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/></Suspense> : kind === "text" || kind === "markdown" ? <FileContentPreview fileId={fileId} fileName={publicFile?.name || privateFile?.name || name} kind={kind} description={loadingMetadataRecord} navigate={navigate} publicToken={publicToken} onRegisterActions={registerPreviewActions} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "image" ? <MediaPreview fileId={fileId} navigate={navigate} type="image" fileName={name} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState}/> : kind === "pdf" ?
+                <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="pdf" fileName={name} description={loadingMetadataRecord} publicToken={publicToken} active={active} resumeState={resumeLookup?.resumeState} onResumeStateChange={saveResumeState} resumeReady={Boolean(publicToken) || resumeLookup?.fileId === fileId}/> : kind === "audio" ?
+                    <MediaPreview key={publicToken ? "public:"+publicToken : "private:"+fileId} fileId={fileId} navigate={navigate} type="audio" fileName={name} description={loadingMetadataRecord} publicToken={publicToken} active={active} resumeAt={resumeLookup?.position || 0} activityFileId={!publicToken && resumeLookup?.available ? fileId : null}/> : kind !== "video" ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#898989]">
                             <span className="material-symbols-outlined text-[40px] text-[#4d4d4d]" aria-hidden="true">visibility_off</span>
                             <p className="text-sm text-[#fafafa]">Preview isn't available for this file type yet.</p>
@@ -925,7 +931,7 @@ export default function ViewFile({active = true, onVideoFullscreenChange} = {}) 
                         <div className="flex min-h-0 min-w-0 w-full flex-1 items-center justify-center">
                             <VideoPlayer
                                 key={source.streamUrl}
-                                file={{name, preview: previewMetadataRecord}}
+                                file={{name, preview: loadingMetadataRecord, description: descriptionMetadataRecord}}
                                 streamUrl={source.streamUrl}
                                 heightClass="h-full"
                                 active={active && (Boolean(publicToken) || resumeLookup?.fileId === fileId)}

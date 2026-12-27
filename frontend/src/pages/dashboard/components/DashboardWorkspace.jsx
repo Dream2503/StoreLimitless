@@ -355,9 +355,9 @@ export default function DashboardWorkspace(props) {
                             ) : (
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                     <div className="min-w-0 sm:min-w-[1280px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`file-skeleton-heading-${index}`} aria-hidden="true">
+                                                <div key={`file-skeleton-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden="true">
                                                     {label ? <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a8b5ad]">
                                                         {label}
                                                         <span className={`material-symbols-outlined text-[14px] ${index === 1 ? "text-[#3ecf8e]" : "opacity-0"}`}>
@@ -369,7 +369,7 @@ export default function DashboardWorkspace(props) {
                                         </div>
                                         <div className="divide-y divide-[#2e2e2e]">
                                             {fileSkeletons.map(index => <div key={`file-list-skeleton-${index}`}
-                                                className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
+                                                className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5">
                                                 <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                                 <div className="flex min-w-0 items-center gap-3">
                                                     <div className="h-[18px] w-[18px] shrink-0 rounded sl-skeleton-block"/>
@@ -416,9 +416,9 @@ export default function DashboardWorkspace(props) {
                                 </h4>
                                 <div className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]">
                                     <div className="min-w-0 sm:min-w-[1280px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`favorite-skeleton-heading-${index}`} aria-hidden="true">
+                                                <div key={`favorite-skeleton-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden="true">
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
                                                             {label}
@@ -433,7 +433,7 @@ export default function DashboardWorkspace(props) {
                                         <div className="divide-y divide-[#2e2e2e]">
                                         {favoriteFileSkeletons.map(index => <div
                                             key={`favorite-file-skeleton-${index}`}
-                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
+                                            className="sl-skeleton-shimmer relative grid min-h-[58px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 sm:min-h-[52px] sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5"
                                         >
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
                                             <div className="flex min-w-0 items-center gap-3">
@@ -769,7 +769,7 @@ export default function DashboardWorkspace(props) {
                             }}
                         >
                             <div className="min-w-0 sm:min-w-[1280px]">
-                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                     {[
                                         ["id", "ID"],
                                         ["name", "Name"],
@@ -782,7 +782,7 @@ export default function DashboardWorkspace(props) {
                                             : !fileSort && key === "name" ? "asc" : null;
                                         if (key === "progress") return <div key="progress" aria-hidden="true"/>;
                                         if (key === "description") return <div key="description" role="columnheader">
-                                            <span className="text-xs font-medium text-[#a8b5ad]">Description</span>
+                                            <span className="block text-right text-xs font-medium text-[#a8b5ad]">Description</span>
                                         </div>;
                                         return <div key={key} role="columnheader"
                                             aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
@@ -863,7 +863,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -913,7 +913,7 @@ export default function DashboardWorkspace(props) {
                                     </div>
 
                                     {/* Description column, immediately before Size. */}
-                                    <div className="hidden min-w-0 truncate text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>
+                                    <div className="hidden min-w-0 truncate text-right text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>
                                         {descriptionLabel}
                                     </div>
 
@@ -1014,9 +1014,9 @@ export default function DashboardWorkspace(props) {
                                 </h4>
                                 <div ref={resetFavoriteFileListScroll} className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]" style={{overflowAnchor: "none"}}>
                                     <div className="min-w-0 sm:min-w-[1280px]">
-                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
+                                        <div className="hidden sm:grid sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] items-center gap-3 border-b border-[#2e2e2e] bg-[#1f1f1f] px-4 py-2.5">
                                             {["ID", "Name", "", "Description", "Size", "Date Modified", "Total Parts", ""].map((label, index) => (
-                                                <div key={`favorite-file-heading-${index}`} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
+                                                <div key={`favorite-file-heading-${index}`} className={index === 3 ? "text-right" : ""} aria-hidden={index === 2 || index === 7 ? "true" : undefined}>
                                                     {label ? (
                                                         <span className="group inline-flex items-center gap-1 rounded-sm text-left text-xs font-medium text-[#a8b5ad]">
                                                             {label}
@@ -1035,7 +1035,7 @@ export default function DashboardWorkspace(props) {
                                             const descriptionLabel = formatFileDescription(file.description);
                                             const isLast = index === favoriteFiles.length - 1;
                                             return <div key={"favorite-file:" + file.id}
-                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,3fr)_124px_minmax(160px,2fr)_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
+                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.id ?? "—"}</div>
                                                 <button type="button" onClick={() => openSelectedItem(item)}
                                                     className="flex min-w-0 items-center gap-3 text-left">
@@ -1043,7 +1043,7 @@ export default function DashboardWorkspace(props) {
                                                     <span className="min-w-0 truncate text-sm text-[#fafafa]" title={file.name}>{file.name}</span>
                                                 </button>
                                                 <div className="hidden sm:block"/>
-                                                <div className="hidden min-w-0 truncate text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>{descriptionLabel}</div>
+                                                <div className="hidden min-w-0 truncate text-right text-[11px] text-[#a0b0a5] sm:block" title={descriptionLabel}>{descriptionLabel}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{formatFileSize(file.size)}</div>
                                                 <div className="hidden text-xs tabular-nums text-[#898989] sm:block">{formatDate(file.modified_at)}</div>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.total_parts ?? file.totalParts ?? file.part_count ?? file.parts_count ?? "—"}</div>

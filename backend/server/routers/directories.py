@@ -1224,6 +1224,7 @@ async def get_file_metadata(fid: int, user: User = Depends(get_current_user)) ->
         "name": file.name,
         "type": file.type,
         "size": max(0, int(file.size or 0)),
+        "description": file.description,
         "video_metadata": preview_record.get("video_metadata") if preview_record else None,
         "preview": preview_record,
     }

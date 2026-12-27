@@ -1,4 +1,27 @@
-/** Display hints from directory archive metadata only; loaded media remains authoritative. */
+/** Merge directory-archive preview data with durable file descriptions for loading skeletons. */
+export function mergePreviewDescription(preview, description) {
+    const isRecord = value => value && typeof value === "object" && !Array.isArray(value);
+    const stored = isRecord(description) ? description : null;
+    const archived = isRecord(preview) ? preview : null;
+    if (!archived) return stored;
+    if (!stored) return archived;
+
+    const archivedMetadata = isRecord(archived.metadata) ? archived.metadata : {};
+    const archivedVideo = isRecord(archived.video_metadata)
+        ? archived.video_metadata
+        : isRecord(archived.preview?.video_metadata) ? archived.preview.video_metadata : {};
+    const hasStoredMediaMetadata = ["width", "height", "duration_seconds"]
+        .some(key => stored[key] !== undefined && stored[key] !== null);
+    return {
+        ...archived,
+        metadata: {...stored, ...archivedMetadata},
+        ...(hasStoredMediaMetadata || Object.keys(archivedVideo).length
+            ? {video_metadata: {...(hasStoredMediaMetadata ? stored : {}), ...archivedVideo}}
+            : {}),
+    };
+}
+
+/** Display hints from directory-archive and durable file metadata; loaded media remains authoritative. */
 export function storedDuration(preview) {
     if (!preview || typeof preview !== "object" || Array.isArray(preview)) return null;
     const metadata = preview.preview?.video_metadata ?? preview.video_metadata ?? preview.metadata ?? preview;
