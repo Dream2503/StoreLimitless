@@ -101,8 +101,12 @@ class RequestFlowLoggingMiddleware:
 
 def validate_single_process_backend() -> None:
     """Reject deployment settings that would isolate process-local job state."""
-    if "gunicorn" in sys.modules or any(
-        module_name.startswith("gunicorn.") for module_name in sys.modules
+    # Imports can run on other threads during startup. Never iterate the live
+    # sys.modules dictionary: concurrent imports can change its size mid-loop.
+    loaded_module_names = tuple(sys.modules.copy())
+    if "gunicorn" in loaded_module_names or any(
+        isinstance(module_name, str) and module_name.startswith("gunicorn.")
+        for module_name in loaded_module_names
     ):
         raise RuntimeError(
             "StoreLimitless must be started with its supported single-process Uvicorn entry point; "
