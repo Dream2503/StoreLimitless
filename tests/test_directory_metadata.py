@@ -1070,3 +1070,44 @@ def test_other_archive_formats_are_not_supported_preview_inputs():
 
     for name in ("data1.dd", "data2.dd", "installer.iso", "archive.zip", "setup.exe", "payload.7z"):
         assert _kind(name, "application/octet-stream") == "other", name
+
+
+
+def test_directory_archive_builder_reuses_preserved_records_and_assets(tmp_path):
+    import json
+    from core.directory_metadata import build_directory_archives, read_archive_asset, read_archive_manifest
+
+    preserved_root = tmp_path / "preserved"
+    metadata_path = preserved_root / "files" / "77" / "metadata.json"
+    thumbnail_path = preserved_root / "files" / "77" / "thumbnail.webp"
+    metadata_path.parent.mkdir(parents=True)
+    metadata_path.write_text(json.dumps({"file_id": 77, "kind": "image"}), encoding="utf-8")
+    thumbnail_path.write_bytes(b"existing-thumbnail")
+    record = {
+        "file_id": 77,
+        "name": "already-processed.webp",
+        "type": "image/webp",
+        "size": 19,
+        "kind": "image",
+        "metadata": "files/77/metadata.json",
+        "thumbnail": "files/77/thumbnail.webp",
+    }
+    placeholder = tmp_path / "77.preserved"
+    placeholder.write_bytes(b"")
+
+    archives, manifest = build_directory_archives(
+        501,
+        "/home/processed",
+        [({"id": 77, "name": record["name"], "type": record["type"], "size": record["size"]}, placeholder)],
+        tmp_path / "package",
+        preserved_records={77: record},
+        preserved_root=preserved_root,
+    )
+
+    assert manifest["statistics"]["total_files"] == 1
+    stored = read_archive_manifest(archives[0])["files"][0]
+    assert stored["file_id"] == 77
+    metadata, _ = read_archive_asset(archives[0], stored["metadata"])
+    thumbnail, _ = read_archive_asset(archives[0], stored["thumbnail"])
+    assert json.loads(metadata)["file_id"] == 77
+    assert thumbnail == b"existing-thumbnail"
