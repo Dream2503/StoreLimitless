@@ -620,16 +620,16 @@ def _clipboard_lock(username: str):
 
 @router.get("/clipboard")
 async def list_clipboard_items(user: User = Depends(get_current_user)) -> dict[str, list[dict[str, object]]]:
-    """Read entries from one account-owned file; initialize that file empty on first use."""
+    """Read the Discord-backed clipboard only when requested; initialize it lazily."""
 
     async with _clipboard_lock(user.username):
         file = await to_thread(_get_clipboard_file_sync, user.username)
         if file is None:
+            # A new account's clipboard is empty by definition. Create its
+            # backing file on first open and avoid downloading that same
+            # just-written empty document again.
             await _write_clipboard_document(user.username, [], None)
-            file = await to_thread(_get_clipboard_file_sync, user.username)
-
-        if file is None:
-            raise HTTPException(status_code=502, detail="The clipboard file could not be initialized")
+            return {"items": []}
 
         try:
             items = await _read_clipboard_document(file)
