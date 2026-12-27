@@ -129,14 +129,6 @@ async def copy_file_to_directory(
         username=user.username,
     )
     await copied.save()
-    try:
-        from core.directory_metadata import schedule_directory_archive_refresh
-        await schedule_directory_archive_refresh(copied)
-    except Exception as error:
-        write_log(
-            "WARNING", Database, "DIRECTORY PREVIEW", user.username,
-            f"Copy preview refresh deferred for file_id={copied.id}: {type(error).__name__}",
-        )
     return JSONResponse({"mode": "metadata", "file_id": copied.id, "name": copied.name})
 
 
