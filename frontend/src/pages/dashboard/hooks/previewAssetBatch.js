@@ -62,7 +62,7 @@ export async function consumePreviewAssetStream(body, expectedGeneration, reques
             header = JSON.parse(new TextDecoder().decode(await readExactly(headerLength)));
         } catch (error) {
             if (error instanceof SyntaxError) {
-                throw new Error("Directory preview response manifest is invalid.");
+                throw new Error("Directory preview response manifest is invalid.", {cause: error});
             }
             throw error;
         }
