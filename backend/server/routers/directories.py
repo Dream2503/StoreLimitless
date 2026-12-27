@@ -351,6 +351,7 @@ async def get_directory_metadata_recompute_status(
         "directory_id": did,
         "status": str(recompute.get("status") or "idle"),
         "message": str(recompute.get("message") or ""),
+        "progress": recompute.get("progress") or {"total": 0, "processed": 0, "skipped": 0, "stage": ""},
         "generation": max(0, int(metadata.get("generation") or 0)),
         "metadata": metadata,
     }
