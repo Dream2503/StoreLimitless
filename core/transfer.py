@@ -83,14 +83,6 @@ async def file_upload(
                 await file.save(source_path=file_path)
                 # Preview generation is queued after the durable file record is saved.
                 # The upload task can finish without waiting for FFmpeg or archive uploads.
-                try:
-                    from core.directory_metadata import schedule_directory_archive_refresh
-                    await schedule_directory_archive_refresh(file)
-                except Exception as metadata_error:
-                    write_log(
-                        "WARNING", storage, "DIRECTORY PREVIEW", file.username,
-                        f"Preview generation deferred for file_id={file.id}: {type(metadata_error).__name__}",
-                    )
                 write_log(
                     "INFO", storage, "UPLOAD", file.username,
                     f"Original upload completed file_id={file.id} name={file.name!r} "
@@ -250,12 +242,6 @@ async def link_upload(
                 initial_response.close()
 
         await file.save()
-        try:
-            from core.directory_metadata import schedule_directory_archive_refresh
-            await schedule_directory_archive_refresh(file)
-        except Exception as metadata_error:
-            write_log("WARNING", storage, "DIRECTORY PREVIEW", user.username,
-                      f"Preview scheduling deferred for file_id={file.id}: {type(metadata_error).__name__}")
         write_log("INFO", storage, "DOWNLOAD", user.username, f"Download and upload complete `{file.name}`")
         progress.name = file.name
         progress.total = progress.transfer = max(0, int(file.size or 0))
