@@ -199,9 +199,11 @@ def test_zip_token_rejects_non_hex_session_hash(security):
 
 def test_zip_token_rejects_tampering_and_malformed_input(security):
     token = security.create_public_zip_token([11], "test-user")
-    replacement = "A" if token[-1] != "A" else "B"
+    # Change a payload character, not the final base64 character: the latter
+    # can alter only unused padding bits and decode to the original token bytes.
+    replacement = "A" if token[0] != "A" else "B"
     with pytest.raises(ValueError, match="Invalid or expired ZIP download token"):
-        security.verify_public_zip_token(token[:-1] + replacement)
+        security.verify_public_zip_token(replacement + token[1:])
     with pytest.raises(ValueError, match="Invalid or expired ZIP download token"):
         security.verify_public_zip_token("not-a-token")
 
