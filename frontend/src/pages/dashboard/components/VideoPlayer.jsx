@@ -8,6 +8,7 @@ import {fullscreenExitDistance, fullscreenPreviewDistance, fullscreenSwipe, full
 import {subtitleLayout, positionDefaultCues} from "./subtitleLayout.js";
 import {DEFAULT_VIDEO_ASPECT, getVideoAspectRatio, inlinePlayerHeight, validVideoAspect, videoLayout} from "./videoLayout.js";
 import {describeVideoError, checkMatroskaStream} from "./videoPlaybackErrors.js";
+import {shouldUseMoviPlayback} from "./videoPlaybackRouting.js";
 import {attachBrowserMatroskaPlayer, isMatroskaVideo, mapDetectedSourceTracks, readNativeVideoTracks, selectNativeVideoTrack} from "./browserVideoTracks.js";
 
 /**
@@ -104,6 +105,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const moviTransportRef = useRef(null);
     const moviPlayerRef = useRef(null);
     const [moviFailedFor, setMoviFailedFor] = useState("");
+    const [moviFallbackFor, setMoviFallbackFor] = useState("");
     const progressRef = useRef(null);
     const controlsTimerRef = useRef(null);
     const feedbackTimerRef = useRef(null);
@@ -230,7 +232,15 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const matroskaSource = isMatroskaVideo(file?.name);
     // Matroska files must enter the dedicated Shaka/MSE pipeline first. Movi is
     // the preferred desktop renderer for other formats, not a gate in front of MKV.
-    const useMovi = Boolean(!isNativeMedia3 && !isAndroidWebView && !matroskaSource && streamUrl && moviFailedFor !== streamUrl);
+    const useMovi = shouldUseMoviPlayback({
+        fileName: file?.name,
+        streamUrl,
+        isNativeMedia3,
+        isAndroidWebView,
+        isMatroska: matroskaSource,
+        moviFallbackFor,
+        moviFailedFor,
+    });
     const bridgePlayback = isNativeMedia3 || useMovi;
     const playbackBridge = useMemo(() => {
         if (!useMovi) return nativeBridge;
@@ -1216,7 +1226,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (!useMovi || !active || !moviCanvasRef.current) return undefined;
         // The database checkpoint is authoritative on a fresh player mount.
         // A snapshot may contain the new engine's initial 0:00 sample.
-        const startPosition = endedRef.current ? 0 : Math.max(0, Number(resumeAt) || 0);
+        const pendingRestore = restorePlaybackRef.current;
+        const startPosition = endedRef.current ? 0 : Math.max(0, Number(pendingRestore?.time ?? resumeAt) || 0);
         resumeAppliedRef.current = false;
         let cancelled = false, failed = false, player = null, transport = null, observer = null, interval = null, frameHandler = null;
         let lastProgress = Date.now(), previousTime = -1, lastPlaying = false, trackKey = "";
@@ -1327,6 +1338,8 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 if (cancelled || failed) return;
                 resumeAppliedRef.current = true;
                 transport.setReady({audio:player.getAudioTracks()[0]?.id, video:track.id, text:null});
+                if (pendingRestore?.playing) transport.playNativeVideo();
+                if (restorePlaybackRef.current === pendingRestore) restorePlaybackRef.current = null;
                 window.clearTimeout(timeout); setBuffering(false);
                 interval = window.setInterval(() => {
                     try { transport.refresh(); } catch { fallback(); }
@@ -1836,6 +1849,35 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (bridgePlayback || (useBrowserShaka && !browserShakaRef.current)) return;
         const video = event.currentTarget;
         const code = video.error?.code || 0;
+        if (
+            !bridgePlayback
+            && !matroskaSource
+            && code >= 2
+            && moviFallbackFor !== activeSource
+            && moviFailedFor !== activeSource
+            && filePrefersNativePlayback(file?.name)
+        ) {
+            const currentTime = Number(video.currentTime) || 0;
+            if (Number.isFinite(video.duration) && video.duration > 0) {
+                playbackSnapshotRef.current = {currentTime, duration: video.duration};
+            }
+            restorePlaybackRef.current = {
+                time: currentTime,
+                playing: !video.paused || playbackWasStartedRef.current,
+            };
+            console.warn("StoreLimitless native video playback failed; trying the alternate Movi decoder once.", {
+                fileName: file?.name,
+                code,
+                readyState: video.readyState,
+                networkState: video.networkState,
+            });
+            setFirstFrameRendered(false);
+            setBuffering(true);
+            setPlaying(false);
+            setPlaybackError("");
+            setMoviFallbackFor(activeSource);
+            return;
+        }
         const failure = browserMatroskaFailureRef.current;
         const message = describeVideoError(code, {
             androidWebView: isAndroidWebView,
@@ -1856,7 +1898,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         setBuffering(false);
         setPlaying(false);
         setPlaybackError(message);
-    }, [activeSource, clearBufferWatchdog, isAndroidWebView, bridgePlayback, matroskaSource, useBrowserShaka]);
+    }, [activeSource, clearBufferWatchdog, file?.name, isAndroidWebView, bridgePlayback, matroskaSource, moviFallbackFor, moviFailedFor, useBrowserShaka]);
 
     const retryPlayback = useCallback(() => {
         if (useMovi) {
