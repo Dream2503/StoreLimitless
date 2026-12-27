@@ -1217,9 +1217,16 @@ async def schedule_directory_archive_rebuild(username: str, directory_id: int) -
             # preview generation. This prevents manual requests from competing
             # with the deliberately sequential, throttled upload worker.
             async with _DIRECTORY_PREVIEW_WORKER_LOCK:
-                await refresh_directory_archive_by_id(username, directory_id)
+                async def update_progress(progress: dict[str, Any]) -> None:
+                    await Directory.set_metadata_recompute_state(
+                        username, directory_id, "processing", progress=progress
+                    )
+                await refresh_directory_archive_by_id(
+                    username, directory_id, progress_callback=update_progress
+                )
             await Directory.set_metadata_recompute_state(
-                username, directory_id, "complete"
+                username, directory_id, "complete",
+                progress={"total": 0, "processed": 0, "skipped": 0, "stage": "complete"},
             )
             write_log(
                 "INFO", Database, "DIRECTORY PREVIEW", username,
@@ -1339,7 +1346,10 @@ async def schedule_directory_archive_refresh(file_record) -> None:
     task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
 
 
-async def refresh_directory_archive_by_id(username: str, directory_id: int) -> None:
+async def refresh_directory_archive_by_id(
+    username: str, directory_id: int,
+    progress_callback: Callable[[dict[str, Any]], Any] | None = None,
+) -> None:
     """Rebuild and publish the current direct-child archive for one directory.
 
     This entry point also supports empty directories and does not need a file
@@ -1353,7 +1363,30 @@ async def refresh_directory_archive_by_id(username: str, directory_id: int) -> N
     directory = await Directory.get(username, did=directory_id)
     if directory is None or directory.id is None or directory.username != username:
         return
-    files = await File.get_all(username, directory_id=directory_id)
+    files = [item for item in await File.get_all(username, directory_id=directory_id)
+             if item.id is not None and item.deleted_at is None
+             and item.name not in {".clipboard.json", ".__folder__"}]
+    total_files = len(files)
+    processed_files = 0
+    skipped_files = 0
+
+    async def report_progress(current_file: Any | None = None, *, skipped: bool = False, stage: str = "processing") -> None:
+        nonlocal processed_files, skipped_files
+        if current_file is not None:
+            processed_files += 1
+            if skipped:
+                skipped_files += 1
+        if progress_callback is not None:
+            result = progress_callback({
+                "total": total_files, "processed": processed_files,
+                "skipped": skipped_files, "current_file": getattr(current_file, "name", None),
+                "stage": stage,
+            })
+            if asyncio.iscoroutine(result):
+                await result
+
+    if progress_callback is not None:
+        await report_progress(stage="starting")
     with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory_id}-") as temporary:
         root = Path(temporary)
         package_root = root / "package"
@@ -1361,21 +1394,19 @@ async def refresh_directory_archive_by_id(username: str, directory_id: int) -> N
         sources = []
         try:
             for item in files:
-                if item.id is None or item.name in {".clipboard.json", ".__folder__"}:
-                    continue
                 info = {"id": item.id, "name": item.name, "type": item.type, "size": item.size}
                 if _kind(item.name, item.type or "") == "video":
-                    share_id = str(getattr(item, "public_slug", "") or "").strip()
-                    source_url = resolve_public_stream_url(share_id) if re.fullmatch(r"[0-9a-f]{32}", share_id) else None
-                    if source_url is None:
-                        await item.ensure_links()
-                        expected_size = max(0, int(item.size or 0))
-                        expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
-                        if len(item.links) != expected_parts:
-                            raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
-                    await generate_range_video_preview(item, info, staged_video_assets, source_url=source_url, sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY)
+                    # Explicit rebuilds use the authoritative Discord chunk references.
+                    # Do not probe a stale hardcoded LAN public-stream address.
+                    await item.ensure_links()
+                    expected_size = max(0, int(item.size or 0))
+                    expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
+                    if len(item.links) != expected_parts:
+                        raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
+                    await generate_range_video_preview(item, info, staged_video_assets, source_url=None, sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY)
                     source = root / f"{item.id}.source"
                     source.write_bytes(b"")
+                    await report_progress(item, stage="video_complete")
                 else:
                     source = root / f"{item.id}.source"
                     await item.ensure_links()
@@ -1391,13 +1422,18 @@ async def refresh_directory_archive_by_id(username: str, directory_id: int) -> N
                                 raise OSError(f"Could not reconstruct file {item.id} while building its directory archive")
                             output.write(chunk)
                     await MemoryManager.delete_key(MemoryManager._file_links_key(item))
+                    await report_progress(item, stage="file_complete")
                 sources.append((info, source))
             total_directories = len(await Directory.get_all(username, directory=directory.path))
             archives, manifest = await asyncio.to_thread(
                 build_directory_archives, directory_id, str(directory.path), sources,
                 package_root, total_directories=total_directories,
             )
+            if progress_callback is not None:
+                await report_progress(stage="uploading_archives")
             await upload_directory_archives(directory_id, username, archives, manifest)
+            if progress_callback is not None:
+                await report_progress(stage="complete")
         except Exception:
             from backend.database.connection import POOL
             def mark_stale():
