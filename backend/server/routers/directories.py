@@ -461,15 +461,13 @@ async def get_directory_metadata_assets(
     async def stream_directory_assets():
         yield len(header).to_bytes(4, "big") + header
         for asset_path in asset_paths:
-            if await request.is_disconnected():
-                return
+            # StreamingResponse cancels this generator when the browser aborts
+            # the low-priority preview request, including on route navigation.
             async with aiofiles.open(asset_path, "rb") as asset_file:
                 while True:
                     chunk = await asset_file.read(256 * 1024)
                     if not chunk:
                         break
-                    if await request.is_disconnected():
-                        return
                     yield chunk
 
     return StreamingResponse(
