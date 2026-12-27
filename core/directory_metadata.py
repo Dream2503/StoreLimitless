@@ -1393,6 +1393,7 @@ async def refresh_directory_archive_by_id(
     processed_files = 0
     skipped_files = 0
     current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    files_by_id = {int(item.id): item for item in files}
 
     async def report_progress(current_file: Any | None = None, *, skipped: bool = False, stage: str = "processing") -> None:
         nonlocal processed_files, skipped_files
@@ -1430,7 +1431,7 @@ async def refresh_directory_archive_by_id(
                         for record in manifest.get("files") or []:
                             try:
                                 file_id = int(record.get("file_id") or 0)
-                                item = next((candidate for candidate in files if int(candidate.id or 0) == file_id), None)
+                                item = files_by_id.get(file_id)
                                 if item is None or file_id in preserved_records:
                                     continue
                                 if (str(record.get("name") or "") != str(item.name)
