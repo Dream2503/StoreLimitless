@@ -149,7 +149,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
 
     const {
         files, setFiles, folders, setFolders, favoriteFiles, setFavoriteFiles, favoriteFolders, setFavoriteFolders, favoriteSkeletonCounts, setFavoriteSkeletonCounts, storageUsed, skeletonCounts, loadingFiles, loadedFolder, pageError, setPageError, fetchFiles, refreshDirectory, loadVideoPreview,
-    } = useDashboardData(currentFolder, navigate);
+    } = useDashboardData(currentFolder, navigate, active);
 
     const favoriteSkeletonCountsRef = useRef(favoriteSkeletonCounts);
     favoriteSkeletonCountsRef.current = favoriteSkeletonCounts;
