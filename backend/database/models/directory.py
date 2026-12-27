@@ -365,7 +365,7 @@ class Directory(StoreLimitlessModel):
     @classmethod
     async def set_metadata_recompute_state(
         cls, username: str, directory_id: int, status: str,
-        *, message: str | None = None,
+        *, message: str | None = None, progress: dict[str, Any] | None = None,
     ) -> None:
         """Persist the state of an explicit directory metadata rebuild."""
         import json
@@ -401,6 +401,19 @@ class Directory(StoreLimitlessModel):
                         recompute["finished_at"] = now.isoformat()
                     if message:
                         recompute["message"] = str(message)[:500]
+                    if progress is not None:
+                        safe_progress = {
+                            "total": max(0, int(progress.get("total") or 0)),
+                            "processed": max(0, int(progress.get("processed") or 0)),
+                            "skipped": max(0, int(progress.get("skipped") or 0)),
+                            "stage": str(progress.get("stage") or "")[:80],
+                        }
+                        if safe_progress["total"]:
+                            safe_progress["processed"] = min(safe_progress["processed"], safe_progress["total"])
+                            safe_progress["skipped"] = min(safe_progress["skipped"], safe_progress["processed"])
+                        if progress.get("current_file"):
+                            safe_progress["current_file"] = str(progress["current_file"])[:200]
+                        recompute["progress"] = safe_progress
                     metadata["recompute"] = recompute
                     if status == "processing":
                         metadata["status"] = "processing"
