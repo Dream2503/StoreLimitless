@@ -297,7 +297,7 @@ def test_directory_archive_refresh_by_id_supports_empty_directories(monkeypatch,
     monkeypatch.setitem(__import__("sys").modules, "backend.database.state_store", SimpleNamespace(MemoryManager=FakeMemory))
     monkeypatch.setitem(__import__("sys").modules, "core.discord_storage", SimpleNamespace(Discord=FakeDiscord))
     monkeypatch.setattr(metadata, "upload_directory_archives", upload)
-    monkeypatch.setattr(metadata, "build_directory_archives", lambda did, path, sources, root, total_directories=0: ([tmp_path / "empty.zip"], {"statistics": {"total_files": 0, "total_directories": total_directories}}))
+    monkeypatch.setattr(metadata, "build_directory_archives", lambda did, path, sources, root, total_directories=0, **_kwargs: ([tmp_path / "empty.zip"], {"statistics": {"total_files": 0, "total_directories": total_directories}}))
     (tmp_path / "empty.zip").write_bytes(b"zip")
     asyncio.run(metadata.refresh_directory_archive_by_id("tester", 31))
     assert published == [(31, "tester", {"total_files": 0, "total_directories": 0})]
