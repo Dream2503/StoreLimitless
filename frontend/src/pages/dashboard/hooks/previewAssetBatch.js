@@ -1,69 +1,122 @@
 const PREVIEW_ASSET_NAMES = new Set(["thumbnail", "video_preview"]);
+const MAX_PREVIEW_ASSET_HEADER_BYTES = 16 * 1024 * 1024;
+const MAX_PREVIEW_ASSET_BYTES = 128 * 1024 * 1024;
 
-/** Select at most 16 files, keeping pointer-hover requests ahead of background work. */
-export function selectPreviewAssetBatch(queue, priorityFileIds = new Set(), limit = 16) {
-    return [...queue.values()]
-        .sort((left, right) => {
-            const leftPriority = left.priority || priorityFileIds.has(left.fileId) ? 1 : 0;
-            const rightPriority = right.priority || priorityFileIds.has(right.fileId) ? 1 : 0;
-            return rightPriority - leftPriority;
-        })
-        .slice(0, Math.min(16, Math.max(1, limit)));
-}
-
-/** Parse and validate the length-prefixed binary response for thumbnail/video batches. */
-export function parsePreviewAssetBatch(binary, expectedGeneration, requestsById) {
-    const bytes = binary instanceof Uint8Array ? binary : new Uint8Array(binary);
-    if (bytes.byteLength < 4) throw new Error("Preview asset batch response is incomplete.");
-
-    const headerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
-    if (headerLength > bytes.byteLength - 4) {
-        throw new Error("Preview asset batch response header is invalid.");
+/**
+ * Consume one directory-wide preview response without buffering the complete
+ * directory in browser memory. The response starts with a 4-byte big-endian
+ * JSON header length, followed by the manifest and each asset payload in order.
+ */
+export async function consumePreviewAssetStream(body, expectedGeneration, requestsById, onAsset) {
+    if (!body || typeof body.getReader !== "function") {
+        throw new Error("Directory preview response did not contain a readable body.");
     }
-    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLength)));
-    if (Number(header.generation) !== Number(expectedGeneration) || !Array.isArray(header.items)) {
-        throw new Error("Preview asset batch generation or manifest is invalid.");
+    if (!(requestsById instanceof Map) || typeof onAsset !== "function") {
+        throw new Error("Directory preview response handlers are invalid.");
     }
 
-    let payloadOffset = 4 + headerLength;
-    const seen = new Set();
-    const parsed = [];
-    for (const item of header.items) {
-        const fileId = String(item.file_id ?? "");
-        const assetName = String(item.asset_name ?? "");
-        const request = requestsById.get(fileId);
-        const url = assetName === "thumbnail"
-            ? request?.thumbnailUrl
-            : assetName === "video_preview" ? request?.videoPreviewUrl : null;
-        const key = `${fileId}:${assetName}`;
-        const size = Number(item.size);
-        if (
-            !request
-            || !PREVIEW_ASSET_NAMES.has(assetName)
-            || seen.has(key)
-            || !Number.isSafeInteger(size)
-            || size <= 0
-            || payloadOffset + size > bytes.byteLength
-        ) {
-            throw new Error("Preview asset batch response contains an invalid entry.");
+    const reader = body.getReader();
+    let chunk = new Uint8Array(0);
+    let chunkOffset = 0;
+    let streamDone = false;
+    let completed = false;
+
+    const ensureBytes = async () => {
+        while (chunkOffset >= chunk.byteLength && !streamDone) {
+            const next = await reader.read();
+            streamDone = Boolean(next.done);
+            chunk = next.done ? new Uint8Array(0) : next.value;
+            chunkOffset = 0;
         }
-        // One unavailable asset URL must not invalidate all sibling previews.
-        if (url) {
-            parsed.push({
-                key,
-                fileId,
-                assetName,
-                url,
-                contentType: item.content_type || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
-                bytes: bytes.slice(payloadOffset, payloadOffset + size),
-            });
-        }
-        seen.add(key);
-        payloadOffset += size;
-    }
+        return chunkOffset < chunk.byteLength;
+    };
 
-    if (payloadOffset !== bytes.byteLength) {
-        throw new Error("Preview asset batch response has trailing data.");
+    const readExactly = async (length) => {
+        if (!Number.isSafeInteger(length) || length < 0) {
+            throw new Error("Directory preview response contains an invalid length.");
+        }
+        const output = new Uint8Array(length);
+        let outputOffset = 0;
+        while (outputOffset < length) {
+            if (!await ensureBytes()) {
+                throw new Error("Directory preview response ended before all assets were received.");
+            }
+            const available = chunk.byteLength - chunkOffset;
+            const amount = Math.min(available, length - outputOffset);
+            output.set(chunk.subarray(chunkOffset, chunkOffset + amount), outputOffset);
+            chunkOffset += amount;
+            outputOffset += amount;
+        }
+        return output;
+    };
+
+    try {
+        const prefix = await readExactly(4);
+        const headerLength = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength).getUint32(0, false);
+        if (headerLength <= 0 || headerLength > MAX_PREVIEW_ASSET_HEADER_BYTES) {
+            throw new Error("Directory preview response header is invalid.");
+        }
+
+        let header;
+        try {
+            header = JSON.parse(new TextDecoder().decode(await readExactly(headerLength)));
+        } catch (error) {
+            if (error instanceof SyntaxError) {
+                throw new Error("Directory preview response manifest is invalid.");
+            }
+            throw error;
+        }
+        if (Number(header?.generation) !== Number(expectedGeneration) || !Array.isArray(header?.items)) {
+            throw new Error("Directory preview generation or manifest is invalid.");
+        }
+
+        const seen = new Set();
+        for (const item of header.items) {
+            const fileId = String(item?.file_id ?? "");
+            const assetName = String(item?.asset_name ?? "");
+            const request = requestsById.get(fileId);
+            const url = assetName === "thumbnail"
+                ? request?.thumbnailUrl
+                : assetName === "video_preview" ? request?.videoPreviewUrl : null;
+            const key = `${fileId}:${assetName}`;
+            const size = Number(item?.size);
+            if (
+                !request
+                || !PREVIEW_ASSET_NAMES.has(assetName)
+                || seen.has(key)
+                || !Number.isSafeInteger(size)
+                || size <= 0
+                || size > MAX_PREVIEW_ASSET_BYTES
+            ) {
+                throw new Error("Directory preview response contains an invalid asset descriptor.");
+            }
+
+            const bytes = await readExactly(size);
+            if (url) {
+                await onAsset({
+                    key,
+                    fileId,
+                    assetName,
+                    url,
+                    contentType: item.content_type || (assetName === "video_preview" ? "video/mp4" : "image/webp"),
+                    bytes,
+                });
+            }
+            seen.add(key);
+        }
+
+        if (await ensureBytes()) {
+            throw new Error("Directory preview response contains trailing data.");
+        }
+        completed = true;
+    } finally {
+        if (!completed) {
+            try {
+                await reader.cancel();
+            } catch {
+                // The request may already have been aborted by navigation.
+            }
+        }
+        reader.releaseLock();
     }
-    return parsed;
 }
