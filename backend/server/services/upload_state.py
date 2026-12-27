@@ -1781,14 +1781,6 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
             latest_metadata["finalizing"] = True
             await MemoryManager.set_json(upload_job_key(job_id), latest_metadata)
             await file.save(source_path=file_path)
-            try:
-                from core.directory_metadata import schedule_directory_archive_refresh
-                await schedule_directory_archive_refresh(file)
-            except Exception as metadata_error:
-                write_log(
-                    "WARNING", Database, "DIRECTORY PREVIEW", file.username,
-                    f"Preview generation deferred for file_id={file.id}: {type(metadata_error).__name__}",
-                )
             write_log(
                 "INFO",
                 Database,
