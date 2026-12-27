@@ -1235,7 +1235,10 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         const fallback = () => {
             if (cancelled || failed) return;
             failed = true;
-            restorePlaybackRef.current = {time: playbackSnapshotRef.current?.currentTime ?? startPosition, playing: Boolean(transport?.isPlaying())};
+            restorePlaybackRef.current = {
+                time: playbackSnapshotRef.current?.currentTime ?? startPosition,
+                playing: Boolean(transport?.isPlaying() || pendingRestore?.playing),
+            };
             savePlayback(false, true);
             transport?.close();
             setBuffering(false); setPlaying(false); setPlaybackError("");
