@@ -22,54 +22,26 @@ from core.directory_metadata import (
 )
 
 
-def test_directory_preview_refresh_is_queued_and_coalesced(monkeypatch):
-    import asyncio
-    async def scenario():
-        import sys
-        from types import ModuleType, SimpleNamespace
+def test_new_upload_paths_do_not_schedule_directory_preview_generation():
+    from pathlib import Path
 
-        import core.directory_metadata as directory_metadata
+    root = Path(__file__).resolve().parents[1]
+    upload_paths = (
+        "core/transfer.py",
+        "core/torrent/tasks.py",
+        "core/ingestion/sources.py",
+        "core/ingestion/http_directory.py",
+        "backend/server/routers/uploads.py",
+        "backend/server/routers/upload_links.py",
+        "backend/server/services/upload_state.py",
+    )
+    for relative_path in upload_paths:
+        source = (root / relative_path).read_text(encoding="utf-8")
+        assert "schedule_directory_archive_refresh" not in source, relative_path
 
-        states = []
-        refreshed = []
+    from core import directory_metadata
+    assert not hasattr(directory_metadata, "schedule_directory_archive_refresh")
 
-        async def set_preview_job(cls, username, directory_id, file_id, status, *, message=None):
-            states.append((username, directory_id, file_id, status, message))
-
-        async def refresh_directory_archive(file_record, source_path=None):
-            refreshed.append(file_record.id)
-
-        fake_directory = type("FakeDirectory", (), {"set_preview_job": classmethod(set_preview_job)})
-        fake_models = ModuleType("backend.database.models")
-        fake_models.Directory = fake_directory
-        monkeypatch.setitem(sys.modules, "backend.database.models", fake_models)
-        monkeypatch.setattr(directory_metadata, "refresh_directory_archive", refresh_directory_archive)
-
-        key = ("preview-test-user", 987654)
-        directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
-        directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, None)
-        first = SimpleNamespace(id=1001, directory_id=987654, username="preview-test-user")
-        second = SimpleNamespace(id=1002, directory_id=987654, username="preview-test-user")
-
-        try:
-            await directory_metadata.schedule_directory_archive_refresh(first)
-            await directory_metadata.schedule_directory_archive_refresh(second)
-
-            # Upload finalization only queues the work; it does not wait for FFmpeg/archive work.
-            assert refreshed == []
-            assert len(directory_metadata._DIRECTORY_PREVIEW_BACKGROUND_TASKS) == 1
-            await asyncio.gather(*list(directory_metadata._DIRECTORY_PREVIEW_BACKGROUND_TASKS))
-
-            # Both files are represented by one directory archive refresh.
-            assert refreshed == [1002]
-            assert ( "preview-test-user", 987654, 1001, "processing", None) in states
-            assert ( "preview-test-user", 987654, 1002, "processing", None) in states
-        finally:
-            directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
-            directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, None)
-
-
-    asyncio.run(scenario())
 
 
 def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metadata(tmp_path):
@@ -740,18 +712,14 @@ def test_backfill_does_not_resolve_public_share_urls():
     assert "using_discord_range_source" in content
 
 
-def test_backfill_and_upload_video_sampling_policies_are_separate():
+def test_backfill_and_manual_directory_preview_sampling_policies_are_separate():
     from core.directory_metadata import (
         BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
-        UPLOAD_VIDEO_SAMPLE_CONCURRENCY,
-        UPLOAD_PREVIEW_START_DELAY_SECONDS,
-        UPLOAD_PREVIEW_JOB_DELAY_SECONDS,
+        DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY,
     )
 
     assert BACKFILL_VIDEO_SAMPLE_CONCURRENCY == 1
-    assert UPLOAD_VIDEO_SAMPLE_CONCURRENCY == 1
-    assert UPLOAD_PREVIEW_START_DELAY_SECONDS >= 1
-    assert UPLOAD_PREVIEW_JOB_DELAY_SECONDS >= 5
+    assert DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY == 1
 
 
 def test_normal_directory_refresh_forces_sequential_video_sampling():
@@ -763,7 +731,7 @@ def test_normal_directory_refresh_forces_sequential_video_sampling():
     refresh_block = source[source.index("async def refresh_directory_archive_by_id"):
                            source.index("async def generate_file_preview")]
     assert refresh_block.count(
-        "sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY"
+        "sample_concurrency=DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY"
     ) == 1
     assert "BACKFILL_VIDEO_SAMPLE_CONCURRENCY" not in refresh_block
 
@@ -1111,3 +1079,133 @@ def test_directory_archive_builder_reuses_preserved_records_and_assets(tmp_path)
     thumbnail, _ = read_archive_asset(archives[0], stored["thumbnail"])
     assert json.loads(metadata)["file_id"] == 77
     assert thumbnail == b"existing-thumbnail"
+
+
+def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monkeypatch, tmp_path):
+    import asyncio
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import core.directory_metadata as metadata
+
+    class ExistingFile:
+        id = 1
+        name = "existing.mkv"
+        type = "video/x-matroska"
+        size = 4
+        deleted_at = None
+        links = []
+
+    class NewFile:
+        id = 2
+        name = "new.txt"
+        type = "text/plain"
+        size = 3
+        deleted_at = None
+        links = ["chunk/1"]
+
+        async def ensure_links(self):
+            return None
+
+        async def download_part(self, index, expected):
+            assert index == 0 and expected == 3
+            return b"new"
+
+    existing_file = ExistingFile()
+    new_file = NewFile()
+    directory_path = "/home/example"
+    directory = SimpleNamespace(
+        id=31,
+        path=directory_path,
+        username="tester",
+        metadata={"schema_version": 2, "status": "ready", "generation": 7, "archives": [{"archive_id": "old"}]},
+    )
+
+    class FakeDirectory:
+        @classmethod
+        async def get(cls, username, *, did):
+            assert username == "tester" and did == 31
+            return directory
+
+        @classmethod
+        async def get_all(cls, username, *, directory=None):
+            assert username == "tester" and directory == directory_path
+            return []
+
+    class FakeFile:
+        @classmethod
+        async def get_all(cls, username, *, directory_id):
+            assert username == "tester" and directory_id == 31
+            return [existing_file, new_file]
+
+    class FakeDiscord:
+        MAX_SIZE = 1024
+
+    class FakeMemory:
+        @staticmethod
+        def _file_links_key(item):
+            return f"file-links:{item.id}"
+
+        @staticmethod
+        async def delete_key(_key):
+            return None
+
+    monkeypatch.setitem(sys.modules, "backend.database.models", SimpleNamespace(Directory=FakeDirectory, File=FakeFile))
+    monkeypatch.setitem(sys.modules, "backend.database.state_store", SimpleNamespace(MemoryManager=FakeMemory))
+    monkeypatch.setitem(sys.modules, "core.discord_storage", SimpleNamespace(Discord=FakeDiscord))
+
+    async def download_old_archive(_archive, workspace):
+        return tmp_path / "existing.zip"
+
+    monkeypatch.setattr(metadata, "download_archive_shard", download_old_archive)
+    monkeypatch.setattr(metadata, "read_archive_manifest", lambda _path: {
+        "directory_id": 31,
+        "files": [{
+            "file_id": 1,
+            "name": "existing.mkv",
+            "type": "video/x-matroska",
+            "size": 4,
+            "metadata": "metadata/1.json",
+            "thumbnail": "thumbnails/1.webp",
+            "video_preview": "video/1.mp4",
+            "text_preview": "text/1.txt",
+        }],
+    })
+    monkeypatch.setattr(
+        metadata, "read_archive_asset",
+        lambda _path, _relative: (b"preserved-asset", "application/octet-stream"),
+    )
+
+    build_calls = {}
+
+    def build_archives(did, path, sources, workspace, *, total_directories=0, preserved_records=None, preserved_root=None):
+        build_calls["ids"] = [int(info["id"]) for info, _source in sources]
+        build_calls["new_source"] = next(source for info, source in sources if int(info["id"]) == 2).read_bytes()
+        build_calls["preserved_ids"] = sorted((preserved_records or {}).keys())
+        build_calls["preserved_root"] = Path(preserved_root)
+        return [tmp_path / "replacement.zip"], {"statistics": {"total_files": 2}}
+
+    monkeypatch.setattr(metadata, "build_directory_archives", build_archives)
+
+    async def publish(_directory_id, _username, _archives, _manifest):
+        return []
+
+    monkeypatch.setattr(metadata, "upload_directory_archives", publish)
+
+    progress = []
+
+    async def progress_callback(value):
+        progress.append(dict(value))
+
+    asyncio.run(metadata.refresh_directory_archive_by_id("tester", 31, progress_callback=progress_callback))
+
+    assert build_calls["ids"] == [1, 2]
+    assert build_calls["new_source"] == b"new"
+    assert build_calls["preserved_ids"] == [1]
+    for relative in ("metadata/1.json", "thumbnails/1.webp", "video/1.mp4", "text/1.txt"):
+        assert (build_calls["preserved_root"] / relative).read_bytes() == b"preserved-asset"
+    assert progress[0]["stage"] == "starting"
+    assert any(item["stage"] == "skipped_existing" and item["processed"] == 1 and item["skipped"] == 1 for item in progress)
+    assert any(item["stage"] == "file_complete" and item["processed"] == 2 and item["skipped"] == 1 for item in progress)
+    assert progress[-1]["stage"] == "complete"
