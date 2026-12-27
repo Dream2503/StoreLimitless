@@ -383,7 +383,7 @@ export default function DashboardWorkspace(props) {
                                                     </div>
                                                 </div>
                                                 <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
-                                                <div className="hidden h-3 w-28 rounded sl-skeleton-block sm:block"/>
+                                                <div className="hidden h-3 w-28 justify-self-end rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                                 <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>
@@ -448,7 +448,7 @@ export default function DashboardWorkspace(props) {
                                                 </div>
                                             </div>
                                             <div className="hidden h-3 w-16 rounded sl-skeleton-block sm:block"/>
-                                            <div className="hidden h-3 w-4/5 rounded sl-skeleton-block sm:block"/>
+                                            <div className="hidden h-3 w-4/5 justify-self-end rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-14 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-20 rounded sl-skeleton-block sm:block"/>
                                             <div className="hidden h-3 w-8 rounded sl-skeleton-block sm:block"/>

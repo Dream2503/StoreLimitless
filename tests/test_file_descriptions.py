@@ -112,3 +112,45 @@ async def test_file_save_calculates_description_before_the_database_insert(tmp_p
     await file.save(source_path=source)
 
     assert inserted_descriptions == [{"lines": 2, "average_chars_per_line": 3}]
+
+@pytest.mark.asyncio
+async def test_file_description_survives_in_memory_file_hydration(monkeypatch):
+    import json
+    from datetime import datetime, timezone
+
+    from backend.database.state_store import MemoryManager
+
+    description = {"lines": 90, "average_chars_per_line": 41}
+    record = {
+        "id": 42,
+        "directory_id": 7,
+        "name": "manifest.txt",
+        "type": "text/plain",
+        "size": 1234,
+        "favorite": False,
+        "tags": [],
+        "resume_state": {},
+        "modified_at": datetime.now(timezone.utc).isoformat(),
+        "deleted_at": None,
+        "total_parts": 1,
+        "username": "description-cache-test",
+        "public_slug": "",
+        "description": description,
+    }
+
+    class FakeState:
+        async def get_mapping(self, key):
+            assert key == "user:description-cache-test:files"
+            return {"42": json.dumps(record)}
+
+    async def skip_metadata_reload(cls, username):
+        assert username == "description-cache-test"
+
+    monkeypatch.setattr(MemoryManager, "_state", FakeState())
+    monkeypatch.setattr(MemoryManager, "ensure_metadata", classmethod(skip_metadata_reload))
+
+    files = await MemoryManager.get("user:description-cache-test:files", "File")
+
+    assert len(files) == 1
+    assert files[0].description == description
+

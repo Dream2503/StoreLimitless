@@ -415,6 +415,7 @@ class MemoryManager:
                             size=cast("int", record["size"]),
                             favorite=bool(record.get("favorite", False)),
                             tags=list(record.get("tags") or []),
+                            description=dict(record.get("description") or {}),
                             resume_state=dict(record.get("resume_state") or {}),
                             modified_at=datetime.fromisoformat(cast("str", record["modified_at"])),
                             deleted_at=datetime.fromisoformat(cast("str", record["deleted_at"])) if record["deleted_at"] else None,
