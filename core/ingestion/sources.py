@@ -970,7 +970,7 @@ async def download_google_drive_folder(file: File, link: str, *, group_id: str |
                             await sleep(0)
 
                     item["_finalizing"] = True
-                    await remote_file.save()
+                    await remote_file.save(source_path=actual_path)
                     try:
                         from core.directory_metadata import schedule_directory_archive_refresh
                         await schedule_directory_archive_refresh(remote_file)

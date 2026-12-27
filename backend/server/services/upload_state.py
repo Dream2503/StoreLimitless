@@ -1780,7 +1780,7 @@ async def run_chunk_upload_job(job_id: str, file: File, file_path: Path, produce
 
             latest_metadata["finalizing"] = True
             await MemoryManager.set_json(upload_job_key(job_id), latest_metadata)
-            await file.save()
+            await file.save(source_path=file_path)
             try:
                 from core.directory_metadata import schedule_directory_archive_refresh
                 await schedule_directory_archive_refresh(file)

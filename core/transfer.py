@@ -80,7 +80,7 @@ async def file_upload(
                     yield progress_value
 
             if not intermediate:
-                await file.save()
+                await file.save(source_path=file_path)
                 # Preview generation is queued after the durable file record is saved.
                 # The upload task can finish without waiting for FFmpeg or archive uploads.
                 try:

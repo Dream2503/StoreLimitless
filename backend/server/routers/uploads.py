@@ -124,6 +124,7 @@ async def copy_file_to_directory(
         size=source.size,
         modified_at=datetime.now(timezone.utc),
         deleted_at=None,
+        description=source.description,
         links=list(source.links),
         username=user.username,
     )

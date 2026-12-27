@@ -551,7 +551,7 @@ async def download_torrent_tasks(
                     raise RuntimeError("Torrent upload acknowledgement count does not match file size")
 
                 model.links = references
-                await model.save(mark_metadata_dirty=False)
+                await model.save(source_path=local_path, mark_metadata_dirty=False)
                 try:
                     from core.directory_metadata import schedule_directory_archive_refresh
                     await schedule_directory_archive_refresh(model)

@@ -337,6 +337,7 @@ async def upload_link(
             size=source_file.size,
             modified_at=source_file.modified_at,
             deleted_at=None,
+            description=source_file.description,
             links=list(source_file.links),
             username=user.username,
         )

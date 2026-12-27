@@ -159,14 +159,24 @@ class File(StoreLimitlessModel):
                 write_log("ERROR", Database, "INSERT FILE", self.username, f"Failed to insert file: {error}")
                 raise
 
-    async def save(self, *, mark_metadata_dirty: bool = True) -> None:
-        """
-        Insert file metadata using an indexed, directory-scoped PostgreSQL lookup without blocking the async event loop.
-        Cache the saved file in MemoryManager after the database transaction commits.
-        """
-
+    async def save(
+        self,
+        *,
+        source_path: Path | None = None,
+        mark_metadata_dirty: bool = True,
+    ) -> None:
+        """Extract description from the staged source before inserting the file row."""
         if self.id is not None:
             return
+        if source_path is not None:
+            try:
+                from core.file_description import populate_file_description
+                await populate_file_description(self, source_path)
+            except Exception as error:
+                write_log(
+                    "WARNING", Database, "FILE DESCRIPTION", self.username,
+                    f"Description extraction deferred for {self.name!r}: {type(error).__name__}",
+                )
         await to_thread(self._save_to_database)
 
         try:
@@ -358,14 +368,27 @@ class File(StoreLimitlessModel):
         return matches
 
     async def update(
-        self, *, include_links: bool = True, refresh_metadata: bool = True,
+        self,
+        *,
+        include_links: bool = True,
+        refresh_metadata: bool = True,
         allow_deleted_transition: bool = False,
+        source_path: Path | None = None,
     ) -> None:
         """Persist file metadata and, when loaded, chunk references in their separate table."""
         if self.id is None:
             raise ValueError("File has no ID")
         if include_links and not self.links_loaded:
             raise ValueError("Cannot update content without loading chunk references")
+        if source_path is not None:
+            try:
+                from core.file_description import populate_file_description
+                await populate_file_description(self, source_path, overwrite=True)
+            except Exception as error:
+                write_log(
+                    "WARNING", Database, "FILE DESCRIPTION", self.username,
+                    f"Description refresh deferred for {self.name!r}: {type(error).__name__}",
+                )
 
         params = (
             self.directory_id, self.name, self.type, self.size,

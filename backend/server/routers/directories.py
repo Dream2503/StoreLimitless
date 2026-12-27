@@ -1290,7 +1290,7 @@ async def replace_text_file_content(
                     pass
 
             file.modified_at = datetime.now(timezone.utc)
-            await file.update()
+            await file.update(source_path=file_path)
             try:
                 from core.directory_metadata import refresh_directory_archive
                 await refresh_directory_archive(file, file_path)

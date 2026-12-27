@@ -79,3 +79,10 @@ The description backfill skips unsupported formats before starting Discord, avoi
 Do not point tests at production credentials or a production database. Any future
 tests needing external resources must use the `integration` marker and dedicated
 throwaway services/credentials.
+
+
+Description lifecycle tests:
+
+```bash
+python -m pytest tests/test_file_descriptions.py tests/test_backfill_file_descriptions.py -vv
+```

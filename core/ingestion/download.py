@@ -166,6 +166,9 @@ async def download_processed_link(file: File, link: str, selected_torrent_files:
         ):
             yield progress_value
 
+        from core.file_description import populate_file_description
+        await populate_file_description(file, output)
+
     finally:
         if download_task is not None and not download_task.done():
             stop_staging()
@@ -424,6 +427,8 @@ async def download_unprocessed_link(
         original_type = file.type
         file.type = get_file_mime_type(file.name, response_type or file.type or "application/octet-stream")
         file.modified_at = datetime.now(timezone.utc)
+        from core.file_description import populate_file_description
+        await populate_file_description(file, output)
         write_log(
             "INFO", storage, "UPLOAD", file.username,
             f"Direct-link original chunks uploaded name={file.name!r} size={file.size}.",

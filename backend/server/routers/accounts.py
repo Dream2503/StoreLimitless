@@ -611,7 +611,7 @@ async def _write_clipboard_document(username: str, items: list[dict[str, object]
                             pass
 
                     file.modified_at = datetime.now(timezone.utc)
-                    await file.update()
+                    await file.update(source_path=file_path)
                 except Exception:
                     file.links = previous_links
                     file.size = previous_size
