@@ -33,9 +33,7 @@ VIDEO_SAMPLE_SECONDS = 1.0
 SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
 # Keep remote range requests and HEVC decoding bounded while sampling independently.
 BACKFILL_VIDEO_SAMPLE_CONCURRENCY = 1
-UPLOAD_VIDEO_SAMPLE_CONCURRENCY = 1
-UPLOAD_PREVIEW_START_DELAY_SECONDS = 2.0
-UPLOAD_PREVIEW_JOB_DELAY_SECONDS = 8.0
+DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY = 1
 _DIRECTORY_PREVIEW_WORKER_LOCK: asyncio.Lock | None = None
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
@@ -1212,8 +1210,6 @@ async def upload_directory_archives(
     await Directory.set_metadata_archives(username, directory_id, archives, manifest)
     return archives
 
-_DIRECTORY_PREVIEW_REFRESH_TASKS: dict[tuple[str, int], asyncio.Task] = {}
-_DIRECTORY_PREVIEW_REFRESH_PENDING: dict[tuple[str, int], list[Any]] = {}
 _DIRECTORY_PREVIEW_REBUILD_TASKS: dict[tuple[str, int], asyncio.Task] = {}
 _DIRECTORY_PREVIEW_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
@@ -1236,9 +1232,8 @@ async def schedule_directory_archive_rebuild(username: str, directory_id: int) -
         try:
             if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
                 _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
-            # Explicit requests use the same process-wide lock as post-upload
-            # preview generation. This prevents manual requests from competing
-            # with the deliberately sequential, throttled upload worker.
+            # Explicit recomputes share one process-wide lock so simultaneous
+            # manual requests cannot compete for CPU, memory, or Discord bandwidth.
             async with _DIRECTORY_PREVIEW_WORKER_LOCK:
                 async def update_progress(progress: dict[str, Any]) -> None:
                     await Directory.set_metadata_recompute_state(
@@ -1304,69 +1299,6 @@ async def shutdown_directory_preview_workers() -> None:
             await task
         except asyncio.CancelledError:
             pass
-
-
-async def schedule_directory_archive_refresh(file_record) -> None:
-    """Queue low-priority, sequential preview refresh after upload."""
-    from backend.database.models import Directory
-    from core.storage import Database
-    from core.utils import write_log
-
-    if file_record.id is None:
-        return
-    directory_id = int(file_record.directory_id)
-    username = str(file_record.username)
-    key = (username, directory_id)
-    await Directory.set_preview_job(username, directory_id, int(file_record.id), "processing")
-    pending = _DIRECTORY_PREVIEW_REFRESH_PENDING.setdefault(key, [])
-    if all(int(item.id or 0) != int(file_record.id) for item in pending):
-        pending.append(file_record)
-    active = _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key)
-    if active is not None and not active.done():
-        return
-
-    async def run_refreshes() -> None:
-        global _DIRECTORY_PREVIEW_WORKER_LOCK
-        if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
-            _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
-        try:
-            async with _DIRECTORY_PREVIEW_WORKER_LOCK:
-                while True:
-                    await asyncio.sleep(UPLOAD_PREVIEW_START_DELAY_SECONDS)
-                    records = _DIRECTORY_PREVIEW_REFRESH_PENDING.pop(key, [])
-                    if not records:
-                        break
-                    for record in records:
-                        await Directory.set_preview_job(username, directory_id, int(record.id), "processing")
-                    try:
-                        await refresh_directory_archive(records[-1])
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as error:
-                        for record in records:
-                            try:
-                                await Directory.set_preview_job(
-                                    username, directory_id, int(record.id), "failed",
-                                    message=f"Preview generation failed: {type(error).__name__}",
-                                )
-                            except Exception:
-                                pass
-                        write_log(
-                            "WARNING", Database, "DIRECTORY PREVIEW", username,
-                            f"Background preview refresh failed directory_id={directory_id}: "
-                            f"{type(error).__name__}: {str(error)[:240]}",
-                        )
-                    await asyncio.sleep(UPLOAD_PREVIEW_JOB_DELAY_SECONDS)
-        finally:
-            if _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key) is asyncio.current_task():
-                _DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
-            if _DIRECTORY_PREVIEW_REFRESH_PENDING.get(key):
-                await schedule_directory_archive_refresh(_DIRECTORY_PREVIEW_REFRESH_PENDING[key][0])
-
-    task = asyncio.create_task(run_refreshes(), name=f"directory-preview-{directory_id}")
-    _DIRECTORY_PREVIEW_REFRESH_TASKS[key] = task
-    _DIRECTORY_PREVIEW_BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
 
 
 async def refresh_directory_archive_by_id(
@@ -1472,7 +1404,7 @@ async def refresh_directory_archive_by_id(
                     expected_parts = (expected_size + int(Discord.MAX_SIZE) - 1) // int(Discord.MAX_SIZE)
                     if len(item.links) != expected_parts:
                         raise OSError(f"File {item.id} has {len(item.links)} chunks; expected {expected_parts}")
-                    await generate_range_video_preview(item, info, staged_video_assets, source_url=None, sample_concurrency=UPLOAD_VIDEO_SAMPLE_CONCURRENCY)
+                    await generate_range_video_preview(item, info, staged_video_assets, source_url=None, sample_concurrency=DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY)
                     source = root / f"{item.id}.source"
                     source.write_bytes(b"")
                     await report_progress(item, stage="video_complete")
