@@ -74,12 +74,11 @@ _ZIP_LIST_LIMIT = (
     if int(pydantic.VERSION.split(".", 1)[0]) >= 2
     else {"max_items": 500}
 )
-_PREVIEW_ASSET_BATCH_LIMIT = (
-    {"max_length": 16}
+_PREVIEW_ASSET_DIRECTORY_LIMIT = (
+    {"max_length": 10000}
     if int(pydantic.VERSION.split(".", 1)[0]) >= 2
-    else {"max_items": 16}
+    else {"max_items": 10000}
 )
-MAX_PREVIEW_ASSET_BATCH_BYTES = 64 * 1024 * 1024
 
 
 class DirectoryActivityUpdate(BaseModel):
@@ -94,9 +93,9 @@ class ZipDownloadRequest(BaseModel):
 
 
 class DirectoryPreviewAssetBatchRequest(BaseModel):
-    """Preview file IDs and asset types requested together for one generation."""
+    """All preview file IDs and asset types for one directory generation."""
 
-    file_ids: list[int] = Field(default_factory=list, **_PREVIEW_ASSET_BATCH_LIMIT)
+    file_ids: list[int] = Field(default_factory=list, **_PREVIEW_ASSET_DIRECTORY_LIMIT)
     asset_names: list[str] = Field(default_factory=lambda: ["thumbnail", "video_preview"])
     generation: int = Field(ge=0)
 
@@ -358,24 +357,26 @@ async def get_directory_metadata_recompute_status(
 
 
 @router.post("/directory/{did}/metadata/assets/batch")
-async def get_directory_metadata_assets_batch(
+@router.post("/directory/{did}/metadata/assets")
+async def get_directory_metadata_assets(
     did: int,
     payload: DirectoryPreviewAssetBatchRequest,
+    request: Request,
     user: User = Depends(get_current_user),
 ):
-    """Return thumbnails and video montages for up to 16 files in one response."""
+    """Stream all preview assets for one directory in a single authenticated response."""
     import json
     import mimetypes
     import tempfile
-    from fastapi.responses import Response
+    from fastapi.responses import StreamingResponse
     from core.config import TRANSFER_PATH
     from core.directory_metadata import (
         download_archive_shard, cache_archive_assets, cached_asset_path,
     )
 
     file_ids = [int(value) for value in payload.file_ids]
-    if not file_ids or len(file_ids) > 16:
-        raise HTTPException(status_code=422, detail="Request between 1 and 16 file IDs")
+    if not file_ids or len(file_ids) > 10000:
+        raise HTTPException(status_code=422, detail="Request between 1 and 10000 file IDs")
     if any(value <= 0 for value in file_ids) or len(set(file_ids)) != len(file_ids):
         raise HTTPException(status_code=422, detail="File IDs must be positive and unique")
 
@@ -397,6 +398,9 @@ async def get_directory_metadata_assets_batch(
         if item.id is not None and item.deleted_at is None
     }
     requested_ids = [file_id for file_id in file_ids if file_id in active_ids]
+    if not requested_ids:
+        raise HTTPException(status_code=404, detail="No active files from this directory were requested")
+
     metadata = await _refresh_directory_preview_pointer(directory)
     if (
         metadata.get("status") not in {"ready", "processing", "failed"}
@@ -416,9 +420,11 @@ async def get_directory_metadata_assets_batch(
     }
     if missing:
         for archive in metadata.get("archives") or []:
+            if await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Preview request was cancelled")
             if not missing:
                 break
-            with tempfile.TemporaryDirectory(prefix=f"sl-asset-batch-{did}-") as temporary:
+            with tempfile.TemporaryDirectory(prefix=f"sl-directory-assets-{did}-") as temporary:
                 zip_path = await download_archive_shard(archive, temporary)
                 await to_thread(cache_archive_assets, zip_path, cache_root, did, generation)
             missing = {
@@ -429,35 +435,50 @@ async def get_directory_metadata_assets_batch(
             }
 
     descriptors = []
-    payloads = []
-    total_bytes = 0
+    asset_paths = []
     for file_id in requested_ids:
         for asset_name in asset_names:
             cached = cached_asset_path(cache_root, did, generation, file_id, asset_name)
             if cached is None:
                 continue
-            content = await to_thread(cached.read_bytes)
-            if total_bytes + len(content) > MAX_PREVIEW_ASSET_BATCH_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="The preview asset batch is too large; request fewer files.",
-                )
+            size = (await to_thread(cached.stat)).st_size
+            if size <= 0:
+                continue
             content_type = mimetypes.guess_type(cached.name)[0] or "application/octet-stream"
             descriptors.append({
                 "file_id": file_id,
                 "asset_name": asset_name,
                 "content_type": content_type,
-                "size": len(content),
+                "size": size,
             })
-            payloads.append(content)
-            total_bytes += len(content)
+            asset_paths.append(cached)
 
-    header = json.dumps({"generation": generation, "items": descriptors}, separators=(",", ":")).encode("utf-8")
-    body = len(header).to_bytes(4, "big") + header + b"".join(payloads)
-    return Response(
-        body,
+    header = json.dumps(
+        {"generation": generation, "items": descriptors},
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    async def stream_directory_assets():
+        yield len(header).to_bytes(4, "big") + header
+        for asset_path in asset_paths:
+            if await request.is_disconnected():
+                return
+            async with aiofiles.open(asset_path, "rb") as asset_file:
+                while True:
+                    chunk = await asset_file.read(256 * 1024)
+                    if not chunk:
+                        break
+                    if await request.is_disconnected():
+                        return
+                    yield chunk
+
+    return StreamingResponse(
+        stream_directory_assets(),
         media_type="application/vnd.storelimitless.preview-assets-batch",
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
