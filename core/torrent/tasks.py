@@ -552,14 +552,6 @@ async def download_torrent_tasks(
 
                 model.links = references
                 await model.save(source_path=local_path, mark_metadata_dirty=False)
-                try:
-                    from core.directory_metadata import schedule_directory_archive_refresh
-                    await schedule_directory_archive_refresh(model)
-                except Exception as metadata_error:
-                    write_log(
-                        "WARNING", storage, "DIRECTORY PREVIEW", file.username,
-                        f"Torrent preview generation deferred for file_id={model.id}: {type(metadata_error).__name__}",
-                    )
                 metadata_changed = True
                 if first_saved_id is None:
                     first_saved_id = model.id
