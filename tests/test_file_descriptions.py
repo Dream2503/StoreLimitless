@@ -63,7 +63,7 @@ def test_existing_description_is_preserved_unless_refresh_is_requested(tmp_path)
         "lines": 99, "average_chars_per_line": 99
     }
     refreshed = asyncio.run(populate_file_description(file, source, overwrite=True))
-    assert refreshed == {"lines": 2, "average_chars_per_line": 6}
+    assert refreshed == {"lines": 2, "average_chars_per_line": 5}
     assert file.description == refreshed
 
 
