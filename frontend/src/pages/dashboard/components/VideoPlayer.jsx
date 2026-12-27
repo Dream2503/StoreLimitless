@@ -161,15 +161,6 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         : startupMetadata.video && typeof startupMetadata.video === "object" ? startupMetadata.video : {};
     const storedAspect = Number(storedVideo.width || startupMetadata.width)
         / Number(storedVideo.height || startupMetadata.height);
-    useEffect(() => {
-        if (duration <= 0 && Number(startupMetadata.duration_seconds) > 0) {
-            setDuration(Number(startupMetadata.duration_seconds));
-        }
-        if (storedAspect > 0 && Number.isFinite(storedAspect)) {
-            aspectRef.current = validVideoAspect(storedAspect);
-            syncVideoLayout();
-        }
-    }, [duration, file?.preview?.video_metadata, storedAspect, startupMetadata.duration_seconds, syncVideoLayout]);
     const [volume, setVolume] = useState(() => readSavedNumber("storelimitless-player-volume", 1, 0, 10));
     const volumeRef = useRef(volume);
     const volumeWheelAccumulatorRef = useRef(0);
@@ -325,6 +316,19 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
                 bounds.width, bounds.height);
         }
     }, [isNativeMedia3, nativeBridge]);
+
+    // Keep this effect after syncVideoLayout's declaration. Its dependency
+    // array evaluates during render, so referencing the later const callback
+    // above its initialization triggers a temporal-dead-zone ReferenceError.
+    useEffect(() => {
+        if (duration <= 0 && Number(startupMetadata.duration_seconds) > 0) {
+            setDuration(Number(startupMetadata.duration_seconds));
+        }
+        if (storedAspect > 0 && Number.isFinite(storedAspect)) {
+            aspectRef.current = validVideoAspect(storedAspect);
+            syncVideoLayout();
+        }
+    }, [duration, file?.preview?.video_metadata, storedAspect, startupMetadata.duration_seconds, syncVideoLayout]);
 
     const setVideoAspect = useCallback((ratio) => {
         const next = validVideoAspect(ratio);
