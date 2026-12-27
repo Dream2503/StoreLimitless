@@ -1023,6 +1023,8 @@ def build_directory_archives(
     workspace: str | Path,
     *,
     total_directories: int = 0,
+    preserved_records: dict[int, dict[str, Any]] | None = None,
+    preserved_root: str | Path | None = None,
 ) -> tuple[list[Path], dict[str, Any]]:
     """Build deterministic-size ZIP shards for the immediate file records only.
 
@@ -1055,7 +1057,28 @@ def build_directory_archives(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staged_file, target)
     records = []
+    preserved_records = preserved_records or {}
+    preserved_root_path = Path(preserved_root) if preserved_root is not None else None
     for file_record, source_path in file_sources:
+        file_id = str(int(file_record["id"]))
+        preserved = preserved_records.get(int(file_id))
+        if preserved is not None and preserved_root_path is not None:
+            record = dict(preserved)
+            record["name"] = str(file_record.get("name") or record.get("name") or "")
+            record["type"] = str(file_record.get("type") or record.get("type") or "")
+            record["size"] = max(0, int(file_record.get("size") or 0))
+            for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                relative = record.get(key)
+                if not relative:
+                    continue
+                source_asset = preserved_root_path / relative
+                target_asset = files_dir / relative
+                if not source_asset.is_file():
+                    raise FileNotFoundError(f"Preserved preview member is missing: {relative}")
+                target_asset.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_asset, target_asset)
+            records.append(record)
+            continue
         source = Path(source_path)
         try:
             if not source.is_file():
@@ -1369,6 +1392,7 @@ async def refresh_directory_archive_by_id(
     total_files = len(files)
     processed_files = 0
     skipped_files = 0
+    current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
 
     async def report_progress(current_file: Any | None = None, *, skipped: bool = False, stage: str = "processing") -> None:
         nonlocal processed_files, skipped_files
@@ -1391,10 +1415,48 @@ async def refresh_directory_archive_by_id(
         root = Path(temporary)
         package_root = root / "package"
         staged_video_assets = package_root / "staged-video-assets"
+        preserved_root = root / "preserved"
+        preserved_records: dict[int, dict[str, Any]] = {}
         sources = []
         try:
+            # Reuse valid per-file records/assets from the previous archive set.
+            for archive in current_metadata.get("archives") or []:
+                with tempfile.TemporaryDirectory(prefix=f"sl-preview-existing-{directory_id}-") as shard_temp:
+                    archive_path = await download_archive_shard(archive, shard_temp)
+                    manifest = await asyncio.to_thread(read_archive_manifest, archive_path)
+                    if int(manifest.get("directory_id", -1)) != directory_id:
+                        continue
+                    for record in manifest.get("files") or []:
+                        try:
+                            file_id = int(record.get("file_id") or 0)
+                            item = next((candidate for candidate in files if int(candidate.id or 0) == file_id), None)
+                            if item is None or file_id in preserved_records:
+                                continue
+                            if (str(record.get("name") or "") != str(item.name)
+                                or str(record.get("type") or "") != str(item.type or "")
+                                or int(record.get("size") or 0) != max(0, int(item.size or 0))):
+                                continue
+                            if not record.get("metadata"):
+                                continue
+                            for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                                relative = record.get(key)
+                                if not relative:
+                                    continue
+                                payload, _ = await asyncio.to_thread(read_archive_asset, archive_path, relative)
+                                destination = preserved_root / relative
+                                destination.parent.mkdir(parents=True, exist_ok=True)
+                                destination.write_bytes(payload)
+                            preserved_records[file_id] = dict(record)
+                        except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile):
+                            continue
             for item in files:
                 info = {"id": item.id, "name": item.name, "type": item.type, "size": item.size}
+                if int(item.id) in preserved_records:
+                    placeholder = root / f"{item.id}.preserved"
+                    placeholder.write_bytes(b"")
+                    sources.append((info, placeholder))
+                    await report_progress(item, skipped=True, stage="skipped_existing")
+                    continue
                 if _kind(item.name, item.type or "") == "video":
                     # Explicit rebuilds use the authoritative Discord chunk references.
                     # Do not probe a stale hardcoded LAN public-stream address.
@@ -1428,6 +1490,7 @@ async def refresh_directory_archive_by_id(
             archives, manifest = await asyncio.to_thread(
                 build_directory_archives, directory_id, str(directory.path), sources,
                 package_root, total_directories=total_directories,
+                preserved_records=preserved_records, preserved_root=preserved_root,
             )
             if progress_callback is not None:
                 await report_progress(stage="uploading_archives")
