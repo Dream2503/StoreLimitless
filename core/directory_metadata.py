@@ -1392,7 +1392,8 @@ async def refresh_directory_archive_by_id(
     total_files = len(files)
     processed_files = 0
     skipped_files = 0
-    current_metadata = directory.metadata if isinstance(directory.metadata, dict) else {}
+    stored_metadata = getattr(directory, "metadata", {})
+    current_metadata = stored_metadata if isinstance(stored_metadata, dict) else {}
     files_by_id = {int(item.id): item for item in files}
 
     async def report_progress(current_file: Any | None = None, *, skipped: bool = False, stage: str = "processing") -> None:
