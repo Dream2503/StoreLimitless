@@ -739,7 +739,8 @@ export default function useDashboardData(currentFolder, navigate, active = true)
                     if (previewStreamControllerRef.current === streamController) {
                         previewStreamControllerRef.current = null;
                     }
-                    previewPriorityFileIdsRef.current.clear();                }
+                    previewPriorityFileIdsRef.current.clear();
+                }
             })();
         }
         writePersistedDirectoryCountsFromRecords(token, freshFolders);
