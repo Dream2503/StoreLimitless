@@ -36,6 +36,11 @@ def test_unsupported_formats_are_skipped_before_any_download(name, mime_type):
         ("manual.pdf", "application/octet-stream", "pdf"),
         ("slides.pptx", "application/octet-stream", "pptx"),
         ("notes.md", "application/octet-stream", "text"),
+        ("verify.bat", "application/octet-stream", "text"),
+        ("setup.inf", "application/octet-stream", "text"),
+        ("checksums.md5", "application/octet-stream", "text"),
+        ("disc.cue", "application/octet-stream", "text"),
+        ("command.cmd", "application/octet-stream", "text"),
         ("no-extension", "text/plain", "text"),
     ],
 )
@@ -257,3 +262,15 @@ def test_pdf_description_keeps_page_count_shape(tmp_path):
     document.close()
 
     assert backfill.describe_file(source, "document.pdf", "application/pdf") == {"pages": 2}
+
+
+
+@pytest.mark.parametrize("suffix", [".bat", ".cmd", ".inf", ".md5", ".cue"])
+def test_text_sidecar_descriptions_keep_existing_line_statistics_shape(tmp_path, suffix):
+    source = tmp_path / f"sidecar{suffix}"
+    source.write_text("first line\nsecond\n", encoding="utf-8")
+
+    assert backfill.describe_file(source, source.name, "application/octet-stream") == {
+        "lines": 2,
+        "average_chars_per_line": 8,
+    }

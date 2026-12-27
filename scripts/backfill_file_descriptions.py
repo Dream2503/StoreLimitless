@@ -36,6 +36,7 @@ AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wm
 TEXT_SUFFIXES = {
     ".txt", ".md", ".rst", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".py",
     ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".sql", ".sh", ".toml", ".ini",
+    ".bat", ".cmd", ".inf", ".md5", ".cue",
 }
 
 
