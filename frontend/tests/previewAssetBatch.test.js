@@ -1,94 +1,112 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-    parsePreviewAssetBatch,
-    selectPreviewAssetBatch,
-} from "../src/pages/dashboard/hooks/previewAssetBatch.js";
+import {consumePreviewAssetStream} from "../src/pages/dashboard/hooks/previewAssetBatch.js";
 
-function encodeBatch(items, payloads, generation = 4) {
+function encodeDirectoryAssets(items, payloads, generation = 4) {
     const header = Buffer.from(JSON.stringify({generation, items}), "utf8");
-    const body = Buffer.concat([Buffer.from(payloads.flatMap(value => [...value]))]);
+    const body = Buffer.concat(payloads.map(value => Buffer.from(value)));
     const prefix = Buffer.alloc(4);
     prefix.writeUInt32BE(header.length, 0);
-    return Buffer.concat([prefix, header, body]);
+    return new Uint8Array(Buffer.concat([prefix, header, body]));
 }
 
-test("selects at most 16 files and puts hovered files first", () => {
-    const queue = new Map();
-    for (let id = 1; id <= 20; id += 1) {
-        queue.set(String(id), {
-            fileId: String(id),
-            thumbnailUrl: `https://api.test/thumbnail/${id}`,
-            videoPreviewUrl: `https://api.test/video/${id}`,
-        });
-    }
-    const batch = selectPreviewAssetBatch(queue, new Set(["19"]), 16);
-    assert.equal(batch.length, 16);
-    assert.equal(batch[0].fileId, "19");
-    assert.deepEqual(batch.slice(1).map(item => item.fileId), [
-        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
-    ]);
-});
+function makeReadableStream(bytes, chunkSizes = [1, 2, 7, 3, 11]) {
+    return new ReadableStream({
+        start(controller) {
+            let offset = 0;
+            let index = 0;
+            while (offset < bytes.byteLength) {
+                const size = chunkSizes[index % chunkSizes.length];
+                controller.enqueue(bytes.slice(offset, offset + size));
+                offset += size;
+                index += 1;
+            }
+            controller.close();
+        },
+    });
+}
 
-test("parses thumbnail and video montage assets from one file batch response", () => {
+test("streams all directory thumbnails and montages across arbitrary network chunk boundaries", async () => {
     const items = [
         {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 3},
         {file_id: 17, asset_name: "video_preview", content_type: "video/mp4", size: 4},
+        {file_id: 18, asset_name: "thumbnail", content_type: "image/webp", size: 2},
     ];
-    const buffer = encodeBatch(items, [Buffer.from([1, 2, 3]), Buffer.from([4, 5, 6, 7])]);
-    const requests = new Map([["17", {
-        fileId: "17",
-        thumbnailUrl: "https://api.test/thumbnail/17",
-        videoPreviewUrl: "https://api.test/video/17",
-    }]]);
-    const parsed = parsePreviewAssetBatch(buffer, 4, requests);
-    assert.deepEqual(parsed.map(item => item.assetName), ["thumbnail", "video_preview"]);
-    assert.deepEqual([...parsed[0].bytes], [1, 2, 3]);
-    assert.deepEqual([...parsed[1].bytes], [4, 5, 6, 7]);
-    assert.equal(parsed[1].contentType, "video/mp4");
-    assert.equal(parsed[1].url, "https://api.test/video/17");
-});
-
-test("skips an undeclared optional video URL without failing the batch", () => {
-    const items = [
-        {file_id: 17, asset_name: "video_preview", content_type: "video/mp4", size: 1},
-    ];
-    const buffer = encodeBatch(items, [Buffer.from([1])]);
-    const requests = new Map([["17", {
-        fileId: "17",
-        thumbnailUrl: "https://api.test/thumbnail/17",
-        videoPreviewUrl: null,
-    }]]);
-    assert.deepEqual(parsePreviewAssetBatch(buffer, 4, requests), []);
-});
-
-test("rejects duplicate entries for the same file and asset type", () => {
-    const items = [
-        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 1},
-        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 1},
-    ];
-    const buffer = encodeBatch(items, [Buffer.from([1]), Buffer.from([2])]);
-    const requests = new Map([["17", {
-        fileId: "17",
-        thumbnailUrl: "https://api.test/thumbnail/17",
-        videoPreviewUrl: null,
-    }]]);
-    assert.throws(() => parsePreviewAssetBatch(buffer, 4, requests), /invalid entry/);
-});
-
-test("keeps valid sibling assets when one descriptor has no matching URL", () => {
-    const items = [
-        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 2},
-        {file_id: 18, asset_name: "video_preview", content_type: "video/mp4", size: 3},
-    ];
-    const buffer = encodeBatch(items, [Buffer.from([1, 2]), Buffer.from([3, 4, 5])]);
+    const bundle = encodeDirectoryAssets(items, [
+        Buffer.from([1, 2, 3]),
+        Buffer.from([4, 5, 6, 7]),
+        Buffer.from([8, 9]),
+    ]);
     const requests = new Map([
-        ["17", {fileId: "17", thumbnailUrl: "https://api.test/thumbnail/17", videoPreviewUrl: null}],
+        ["17", {fileId: "17", thumbnailUrl: "/17/thumb", videoPreviewUrl: "/17/video"}],
+        ["18", {fileId: "18", thumbnailUrl: "/18/thumb", videoPreviewUrl: null}],
+    ]);
+    const received = [];
+    await consumePreviewAssetStream(makeReadableStream(bundle), 4, requests, async (asset) => {
+        received.push({
+            key: asset.key,
+            url: asset.url,
+            contentType: asset.contentType,
+            bytes: [...asset.bytes],
+        });
+    });
+
+    assert.deepEqual(received, [
+        {key: "17:thumbnail", url: "/17/thumb", contentType: "image/webp", bytes: [1, 2, 3]},
+        {key: "17:video_preview", url: "/17/video", contentType: "video/mp4", bytes: [4, 5, 6, 7]},
+        {key: "18:thumbnail", url: "/18/thumb", contentType: "image/webp", bytes: [8, 9]},
+    ]);
+});
+
+test("consumes assets without a matching preview URL without creating an object", async () => {
+    const bundle = encodeDirectoryAssets([
+        {file_id: 18, asset_name: "video_preview", content_type: "video/mp4", size: 2},
+    ], [Buffer.from([4, 5])]);
+    const requests = new Map([
         ["18", {fileId: "18", thumbnailUrl: null, videoPreviewUrl: null}],
     ]);
-    const parsed = parsePreviewAssetBatch(buffer, 4, requests);
-    assert.equal(parsed.length, 1);
-    assert.equal(parsed[0].key, "17:thumbnail");
-    assert.deepEqual([...parsed[0].bytes], [1, 2]);
+    const received = [];
+    await consumePreviewAssetStream(makeReadableStream(bundle), 4, requests, (asset) => received.push(asset));
+    assert.deepEqual(received, []);
+});
+
+test("rejects duplicate descriptors and wrong generations", async () => {
+    const requests = new Map([
+        ["17", {fileId: "17", thumbnailUrl: "/17/thumb", videoPreviewUrl: null}],
+    ]);
+    const duplicate = encodeDirectoryAssets([
+        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 1},
+        {file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 1},
+    ], [Buffer.from([1]), Buffer.from([2])]);
+    await assert.rejects(
+        consumePreviewAssetStream(makeReadableStream(duplicate), 4, requests, () => {}),
+        /invalid asset descriptor/,
+    );
+
+    const wrongGeneration = encodeDirectoryAssets([], [], 5);
+    await assert.rejects(
+        consumePreviewAssetStream(makeReadableStream(wrongGeneration), 4, requests, () => {}),
+        /generation or manifest is invalid/,
+    );
+});
+
+test("rejects truncated and trailing directory asset payloads", async () => {
+    const descriptor = [{file_id: 17, asset_name: "thumbnail", content_type: "image/webp", size: 3}];
+    const truncated = encodeDirectoryAssets(descriptor, [Buffer.from([1, 2])]);
+    await assert.rejects(
+        consumePreviewAssetStream(makeReadableStream(truncated), 4, new Map([
+            ["17", {fileId: "17", thumbnailUrl: "/17/thumb", videoPreviewUrl: null}],
+        ]), () => {}),
+        /ended before all assets/,
+    );
+
+    const valid = encodeDirectoryAssets(descriptor, [Buffer.from([1, 2, 3])]);
+    const trailing = new Uint8Array([...valid, 99]);
+    await assert.rejects(
+        consumePreviewAssetStream(makeReadableStream(trailing), 4, new Map([
+            ["17", {fileId: "17", thumbnailUrl: "/17/thumb", videoPreviewUrl: null}],
+        ]), () => {}),
+        /trailing data/,
+    );
 });
