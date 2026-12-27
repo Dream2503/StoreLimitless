@@ -431,7 +431,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
     const destructiveConfirmButtonRef = useRef(null);
     const selectionSurfaceRef = useRef(null);
 
-    const handleRecomputeDirectoryMetadata = useCallback(async (directoryId, detailItem) => {
+    const handleRecomputeDirectoryMetadata = useCallback(async (directoryId, onProgress) => {
         const token = getToken();
         if (!token) {
             navigate("/");
@@ -469,6 +469,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
                 throw new Error(statusData.detail || statusData.message || `Could not check metadata status (${statusResponse.status}).`);
             }
             latest = statusData;
+            if (typeof onProgress === "function") onProgress(statusData.progress || null);
             if (statusData.status === "complete") break;
             if (statusData.status === "failed" || statusData.status === "cancelled") {
                 throw new Error(statusData.message || "Directory metadata recomputation failed. The existing archive was kept.");
@@ -480,9 +481,7 @@ export default function DashboardPage({active = true, hideUploadTray = false} = 
             throw new Error("Metadata recomputation is still running. Close this dialog and check again shortly.");
         }
 
-        const directoryPath = detailItem?.type === "folder"
-            ? (detailItem.path || detailItem.object?.path || currentFolder || "/home")
-            : (detailItem?.directory || detailItem?.object?.directory || currentFolder || "/home");
+        const directoryPath = currentFolder || "/home";
         await refreshDirectory(directoryPath, {forcePreviewRefresh: true});
 
         setDetailsTarget(current => {
