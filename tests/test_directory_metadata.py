@@ -159,6 +159,57 @@ async def test_automatic_preview_refresh_runs_followup_for_file_saved_during_reb
 
 
 
+@pytest.mark.asyncio
+async def test_preview_job_marks_directory_processing_for_first_generation(monkeypatch):
+    import json
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from backend.database.models import Directory
+    from backend.database.state_store import MemoryManager
+    from backend.database.models import directory as directory_model
+
+    statements = []
+    cached_directory = SimpleNamespace(metadata={})
+
+    class FakeConnection:
+        def execute(self, query, params):
+            statements.append((query, params))
+            if "SELECT metadata FROM public.directories" in query:
+                return {"metadata": {"schema_version": 2, "status": "empty", "archives": []}}
+            return None
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+    class FakePool:
+        @contextmanager
+        def connection(self):
+            yield FakeConnection()
+
+    async def fake_get(cls, username, *, did):
+        assert (username, did) == ("alice", 73)
+        return cached_directory
+
+    async def fake_cache_set(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(directory_model, "POOL", FakePool())
+    monkeypatch.setattr(Directory, "get", classmethod(fake_get))
+    monkeypatch.setattr(MemoryManager, "set", staticmethod(fake_cache_set))
+
+    await Directory.set_metadata_preview_job("alice", 73, 9001)
+
+    update = next(params for query, params in statements if "UPDATE public.directories" in query)
+    persisted = json.loads(update[0])
+    assert persisted["status"] == "processing"
+    assert persisted["preview_jobs"]["9001"]["status"] == "processing"
+    assert cached_directory.metadata == persisted
+
+
 def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metadata(tmp_path):
     import zipfile
     from types import SimpleNamespace
