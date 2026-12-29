@@ -357,7 +357,7 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         if actual_duration <= 0 or actual_frame_count != declared_frame_count:
             return False
 
-        if source_duration > 9.0:
+        if source_duration >= 9.0:
             if abs(actual_duration - 9.0) > 0.15:
                 return False
         elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
