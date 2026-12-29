@@ -22,25 +22,140 @@ from core.directory_metadata import (
 )
 
 
-def test_new_upload_paths_do_not_schedule_directory_preview_generation():
+def test_new_file_preview_scheduling_is_centralized_after_durable_file_insert():
     from pathlib import Path
+    import ast
 
     root = Path(__file__).resolve().parents[1]
-    upload_paths = (
+    source = (root / "backend/database/models/file.py").read_text(encoding="utf-8")
+    module = ast.parse(source)
+    file_class = next(
+        node for node in module.body
+        if isinstance(node, ast.ClassDef) and node.name == "File"
+    )
+    save = next(
+        node for node in file_class.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "save"
+    )
+    calls = [
+        node for node in ast.walk(save)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "schedule_directory_archive_refresh"
+    ]
+    insert_calls = [
+        node for node in ast.walk(save)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "_save_to_database"
+    ]
+    assert calls and insert_calls
+    assert min(node.lineno for node in calls) > min(node.lineno for node in insert_calls)
+
+    # Upload/import entrypoints use File.save(); they must not start a second
+    # source-specific preview worker alongside the shared post-insert hook.
+    for relative_path in (
         "core/transfer.py",
         "core/torrent/tasks.py",
         "core/ingestion/sources.py",
         "core/ingestion/http_directory.py",
-        "backend/server/routers/uploads.py",
         "backend/server/routers/upload_links.py",
         "backend/server/services/upload_state.py",
-    )
-    for relative_path in upload_paths:
+    ):
         source = (root / relative_path).read_text(encoding="utf-8")
         assert "schedule_directory_archive_refresh" not in source, relative_path
 
+
+def _stub_automatic_preview_worker(monkeypatch, tmp_path, refresh):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from backend.database.models import Directory
     from core import directory_metadata
-    assert not hasattr(directory_metadata, "schedule_directory_archive_refresh")
+    from core.ingestion import queue as ingestion_queue
+
+    published_jobs = []
+
+    async def fake_set_job(cls, username, directory_id, file_id, *, status, message):
+        published_jobs.append((username, directory_id, file_id, status, message))
+
+    monkeypatch.setattr(Directory, "set_metadata_preview_job", classmethod(fake_set_job))
+
+    ticket = SimpleNamespace(claimed=True, root=tmp_path)
+
+    async def fake_enqueue(label, username, *, root=None):
+        return ticket
+
+    @asynccontextmanager
+    async def fake_slot(_ticket):
+        yield
+
+    async def fake_cancel(_ticket):
+        raise AssertionError("A claimed background ticket must not be cancelled")
+
+    monkeypatch.setattr(ingestion_queue, "enqueue_background_ingestion_task", fake_enqueue)
+    monkeypatch.setattr(ingestion_queue, "ingestion_upload_slot", fake_slot)
+    monkeypatch.setattr(ingestion_queue, "cancel_ingestion_upload", fake_cancel)
+    monkeypatch.setattr(directory_metadata, "refresh_directory_archive_by_id", refresh)
+    monkeypatch.setattr(directory_metadata, "DIRECTORY_PREVIEW_REFRESH_DEBOUNCE_SECONDS", 0)
+    monkeypatch.setattr(directory_metadata, "DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(directory_metadata, "_DIRECTORY_PREVIEW_WORKER_LOCK", asyncio.Lock())
+    monkeypatch.setattr(directory_metadata, "_DIRECTORY_PREVIEW_REFRESH_TASKS", {})
+    monkeypatch.setattr(directory_metadata, "_DIRECTORY_PREVIEW_BACKGROUND_TASKS", set())
+    monkeypatch.setattr(directory_metadata, "_DIRECTORY_PREVIEW_REFRESH_PENDING", set())
+    monkeypatch.setattr(directory_metadata, "_DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT", 0.0)
+    return directory_metadata, published_jobs
+
+
+@pytest.mark.asyncio
+async def test_automatic_preview_refresh_coalesces_new_files_in_one_directory(monkeypatch, tmp_path):
+    calls = []
+
+    async def refresh(username, directory_id, *, workspace=None):
+        calls.append((username, directory_id, workspace))
+
+    directory_metadata, jobs = _stub_automatic_preview_worker(monkeypatch, tmp_path, refresh)
+
+    assert await directory_metadata.schedule_directory_archive_refresh("alice", 71, 1001) is True
+    assert await directory_metadata.schedule_directory_archive_refresh("alice", 71, 1002) is False
+    task = directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS[("alice", 71)]
+    await task
+
+    assert [job[2] for job in jobs] == [1001, 1002]
+    assert len(calls) == 1
+    assert calls[0][:2] == ("alice", 71)
+    assert calls[0][2] == tmp_path
+    assert not directory_metadata._DIRECTORY_PREVIEW_REFRESH_PENDING
+
+
+@pytest.mark.asyncio
+async def test_automatic_preview_refresh_runs_followup_for_file_saved_during_rebuild(monkeypatch, tmp_path):
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def refresh(username, directory_id, *, workspace=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+
+    directory_metadata, jobs = _stub_automatic_preview_worker(monkeypatch, tmp_path, refresh)
+
+    assert await directory_metadata.schedule_directory_archive_refresh("alice", 72, 2001) is True
+    task = directory_metadata._DIRECTORY_PREVIEW_REFRESH_TASKS[("alice", 72)]
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert await directory_metadata.schedule_directory_archive_refresh("alice", 72, 2002) is False
+    release.set()
+    await asyncio.wait_for(task, timeout=1)
+
+    assert calls == 2
+    assert [job[2] for job in jobs] == [2001, 2002]
+
 
 
 
