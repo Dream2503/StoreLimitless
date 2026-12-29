@@ -601,8 +601,12 @@ async def generate_range_video_preview(
                     if stream.get("codec_type") == "video"
                     and int((stream.get("disposition") or {}).get("attached_pic") or 0) != 1
                 ]
-                primary_video = video_streams[0] if video_streams else next(
-                    (stream for stream in streams if stream.get("codec_type") == "video"), {}
+                if not video_streams:
+                    raise ValueError("Source contains no playable video stream")
+                primary_video = video_streams[0]
+                primary_video_index = _int_or_none(primary_video.get("index"))
+                video_stream_selector = (
+                    f"0:{primary_video_index}" if primary_video_index is not None else "0:v:0"
                 )
                 record["video_metadata"] = {
                     "preview_contract_version": VIDEO_PREVIEW_CONTRACT_VERSION,
@@ -615,6 +619,7 @@ async def generate_range_video_preview(
                         or primary_video.get("r_frame_rate")
                     ),
                     "source_r_frame_rate": primary_video.get("r_frame_rate"),
+                    "preview_stream_index": primary_video_index,
                     "video": [_stream_summary(s) for s in streams if s.get("codec_type") == "video"],
                     "audio": [_stream_summary(s) for s in streams if s.get("codec_type") == "audio"],
                     "subtitles": [_stream_summary(s) for s in streams if s.get("codec_type") == "subtitle"],
@@ -679,7 +684,7 @@ async def generate_range_video_preview(
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                 "-ss", f"{timestamp:.3f}", "-seekable", "1",
                                 "-rw_timeout", "15000000", "-i", input_url,
-                                "-t", f"{clip_duration:.6f}", "-map", "0:v:0", "-an", "-sn",
+                                "-t", f"{clip_duration:.6f}", "-map", video_stream_selector, "-an", "-sn",
                                 "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                                 "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
@@ -936,6 +941,14 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
     clips: list[Path] = []
     try:
         preview_mode, preview_segments = _preview_plan(duration)
+        if preview_mode == "sampled_montage":
+            anchors = [start for start, _ in preview_segments]
+            selected_times, _selection_methods = _select_scene_sample_times(
+                str(source), duration, anchors
+            )
+            preview_segments = [
+                (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in selected_times
+            ]
         for index, (start, clip_duration) in enumerate(preview_segments):
             output = clip_dir / f"{index:02d}.mp4"
             command = [
