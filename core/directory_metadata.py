@@ -176,12 +176,11 @@ class _PreviewByteBudgetExceeded(RuntimeError):
 
 
 class DiscordRangeVideoSource:
-    """Private range server backed by a temporary, disk-cached set of Discord parts.
+    """Private, disk-cached HTTP range source backed by Discord storage parts.
 
-    FFmpeg opens many independent HTTP range requests while seeking through MKV
-    clusters. Fetching the Discord message/attachment for every request is both
-    wasteful and fragile. Fetch each required Discord storage part once, persist
-    it only for this preview job, and serve subsequent seeks from local disk.
+    Preserve the original filename extension and video MIME type so FFmpeg can
+    identify MP4, Matroska, WebM, and other containers correctly while seeking.
+    Each Discord storage part is fetched at most once per preview job.
     """
 
     def __init__(self, file, *, max_bytes: int = 256 * 1024 * 1024):
@@ -196,6 +195,20 @@ class DiscordRangeVideoSource:
         self._cache_root = None
         self._size = max(0, int(file.size or 0))
         self._chunk_size = 0
+        filename = str(getattr(file, "name", "") or "")
+        suffix = Path(filename).suffix.casefold()
+        if not re.fullmatch(r"\\.[a-z0-9]{1,8}", suffix):
+            suffix = ""
+        guessed_type = mimetypes.guess_type(filename)[0] if filename else None
+        supplied_type = str(getattr(file, "type", "") or "").split(";", 1)[0].strip().casefold()
+        self._content_type = (
+            guessed_type if guessed_type and guessed_type.startswith("video/")
+            else supplied_type if supplied_type.startswith("video/")
+            else guessed_type or supplied_type or "application/octet-stream"
+        )
+        if not suffix:
+            suffix = mimetypes.guess_extension(self._content_type) or ".bin"
+        self._source_path = f"/source{suffix}"
 
     async def __aenter__(self):
         from aiohttp import web
@@ -216,7 +229,7 @@ class DiscordRangeVideoSource:
                 return web.Response(headers={
                     "Accept-Ranges": "bytes",
                     "Content-Length": str(self._size),
-                    "Content-Type": "video/x-matroska",
+                    "Content-Type": self._content_type,
                 })
             if request.method != "GET":
                 return web.Response(status=405)
@@ -287,7 +300,7 @@ class DiscordRangeVideoSource:
             return response
 
         app = web.Application(client_max_size=1024)
-        app.router.add_route("*", "/source.mkv", handle)
+        app.router.add_route("*", self._source_path, handle)
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -295,7 +308,7 @@ class DiscordRangeVideoSource:
         sockets = site._server.sockets
         if not sockets:
             raise RuntimeError("Could not bind local video range source")
-        self.url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/source.mkv"
+        self.url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}{self._source_path}"
         return self
 
     def _part_path(self, part_index: int) -> Path:
