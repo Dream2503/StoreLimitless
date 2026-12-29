@@ -331,7 +331,10 @@ def test_short_videos_use_one_full_length_low_resolution_preview():
 
     assert _preview_plan(0.5) == ("full_video", [(0.0, 0.5)])
     assert _preview_plan(5.0) == ("full_video", [(0.0, 5.0)])
-    assert _preview_plan(9.0) == ("full_video", [(0.0, 9.0)])
+    mode, segments = _preview_plan(9.0)
+    assert mode == "sampled_montage"
+    assert len(segments) == 9
+    assert all(length == 1.0 for _, length in segments)
 
 
 def test_videos_longer_than_nine_seconds_keep_nine_one_second_samples():
@@ -594,7 +597,7 @@ def _run_video_thumbnail_preview_test(
             is_encoded_asset = "-count_frames" in command
             if is_encoded_asset:
                 encoded_duration = (
-                    "9.0" if target.endswith("/preview.mp4") and duration > 9.0
+                    "9.0" if target.endswith("/preview.mp4") and duration >= 9.0
                     else str(duration) if target.endswith("/preview.mp4")
                     else "1.0" if target.endswith(".mp4")
                     else str(duration)
