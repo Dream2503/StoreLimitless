@@ -331,10 +331,7 @@ def test_short_videos_use_one_full_length_low_resolution_preview():
 
     assert _preview_plan(0.5) == ("full_video", [(0.0, 0.5)])
     assert _preview_plan(5.0) == ("full_video", [(0.0, 5.0)])
-    mode, segments = _preview_plan(9.0)
-    assert mode == "sampled_montage"
-    assert len(segments) == 9
-    assert all(length == 1.0 for _, length in segments)
+    assert _preview_plan(9.0) == ("full_video", [(0.0, 9.0)])
 
 
 def test_videos_longer_than_nine_seconds_keep_nine_one_second_samples():
@@ -749,6 +746,34 @@ def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monk
         for command in commands
     )
 
+
+
+
+def test_nine_second_video_stays_a_single_full_video_preview(monkeypatch, tmp_path):
+    streams = [
+        {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+         "disposition": {"attached_pic": 0}},
+    ]
+    commands, _thumbnail_command, record = _run_video_thumbnail_preview_test(
+        monkeypatch, tmp_path, streams, 1099, "generated_frame", duration=9.0,
+    )
+
+    video_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and "-map" in command and command[-1].endswith(".mp4")
+    ]
+    assert len(video_commands) == 1
+    assert video_commands[0][video_commands[0].index("-ss") + 1] == "0.000"
+    assert video_commands[0][video_commands[0].index("-t") + 1] == "9.000000"
+    assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
+    assert "-r" not in video_commands[0]
+    assert record["video_metadata"]["preview_mode"] == "full_video"
+    assert "sample_timestamps_seconds" not in record["video_metadata"]
+    assert not any(
+        command[0] == "ffmpeg" and "-f" in command
+        and command[command.index("-f") + 1] == "concat"
+        for command in commands
+    )
 
 def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_path):
     streams = [
@@ -1476,6 +1501,24 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
     }
 
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is True
+
+    # Exactly nine seconds is a full-video preview, not a nine-clip montage.
+    short_metadata = {
+        "file_id": 8,
+        "video_preview": "files/8/preview.mp4",
+        "video_metadata": {
+            "preview_contract_version": metadata.VIDEO_PREVIEW_CONTRACT_VERSION,
+            "frame_rate_policy": "source_passthrough_vfr",
+            "duration_seconds": 9.0,
+            "preview_mode": "full_video",
+            "preview_duration_seconds": 9.0,
+            "preview_frame_count": 270,
+            "sample_frame_counts": [270],
+            "sample_actual_durations_seconds": [9.0],
+        },
+    }
+    probe_state.update(duration="9.0", frames="270", rate="30/1")
+    assert backfill._valid_archived_video_preview(short_metadata, b"mp4-bytes") is True
 
     # The actual MP4 probe, not its sidecar metadata, catches short previews.
     probe_state["duration"] = "1.0"
