@@ -2,6 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {iconBtn} from "../constants.js";
 import {formatDate, formatFileSize, getFileIcon} from "../utils.js";
 import {formatFileDescription} from "./fileDescription.js";
+import {shouldShowPreviewUnavailable} from "./previewMetadata.js";
 import DashboardHeaderActions from "./DashboardHeaderActions.jsx";
 
 /**
@@ -687,6 +688,9 @@ export default function DashboardWorkspace(props) {
                                 const thumbnail = assets.thumbnail;
                                 const videoPreview = assets.video_preview;
                                 const textPreview = preview.text_preview_content;
+                                const showPreviewUnavailable = shouldShowPreviewUnavailable({
+                                    kind: preview.kind, preview, assets, previewProcessing: file.preview_processing,
+                                });
                                 const descriptionLabel = formatFileDescription(file.description);
                                 return <div key={file.id}
                                     ref={node => observeMobilePreviewCard(file.id, node)}
@@ -762,7 +766,7 @@ export default function DashboardWorkspace(props) {
                                             className={"absolute inset-0 " + (isPreviewActive ? "z-10" : "z-0") + " h-full w-full object-cover"}/>}
                                         {preview.kind === "video" && <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white/85">VIDEO</span>}
                                         {file.preview_processing?.status === "processing" && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREPARING PREVIEW</span>}
-                                        {(file.preview_processing?.status === "failed" || file.preview?.preview_error || file.preview?.preview_warnings?.video_preview || (preview.kind === "video" && !assets.thumbnail_url && !assets.video_preview_url && !file.preview_processing)) && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREVIEW UNAVAILABLE</span>}
+                                        {showPreviewUnavailable && <span className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-center text-[10px] text-white/90">PREVIEW UNAVAILABLE</span>}
                                         {isSelected && <span className="absolute left-2 top-2 rounded-md bg-[#3ecf8e] px-2 py-1 text-[10px] font-semibold text-[#07130c]">Selected</span>}
                                     </div>
                                     <div className="flex min-w-0 items-center gap-2 p-3">
