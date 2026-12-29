@@ -34,7 +34,12 @@ SHORT_VIDEO_PREVIEW_MAX_SECONDS = 9.0
 # Keep remote range requests and HEVC decoding bounded while sampling independently.
 BACKFILL_VIDEO_SAMPLE_CONCURRENCY = 1
 DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY = 1
+DIRECTORY_PREVIEW_REFRESH_DEBOUNCE_SECONDS = 3.0
+DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS = 10.0
 _DIRECTORY_PREVIEW_WORKER_LOCK: asyncio.Lock | None = None
+_DIRECTORY_PREVIEW_REFRESH_TASKS: dict[tuple[str, int], asyncio.Task] = {}
+_DIRECTORY_PREVIEW_REFRESH_PENDING: set[tuple[str, int]] = set()
+_DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = 0.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 VIDEO_PREVIEW_CONTRACT_VERSION = 2
@@ -1441,6 +1446,120 @@ _DIRECTORY_PREVIEW_REBUILD_TASKS: dict[tuple[str, int], asyncio.Task] = {}
 _DIRECTORY_PREVIEW_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
+async def _run_scheduled_directory_archive_refresh(key: tuple[str, int]) -> None:
+    """Run coalesced new-file refreshes through one globally throttled preview worker."""
+    global _DIRECTORY_PREVIEW_WORKER_LOCK, _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT
+    username, directory_id = key
+    first_run = True
+    try:
+        while key in _DIRECTORY_PREVIEW_REFRESH_PENDING:
+            delay = (
+                DIRECTORY_PREVIEW_REFRESH_DEBOUNCE_SECONDS
+                if first_run else DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+            _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
+
+            if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
+                _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
+            async with _DIRECTORY_PREVIEW_WORKER_LOCK:
+                loop = asyncio.get_running_loop()
+                remaining = (
+                    DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS
+                    - (loop.time() - _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT)
+                )
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = loop.time()
+                # The archive builder reuses all matching records/assets from the
+                # last generation. Only new, changed, or invalid entries need work.
+                await refresh_directory_archive_by_id(username, directory_id)
+            first_run = False
+    except asyncio.CancelledError:
+        _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
+        raise
+    except Exception as error:
+        _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
+        try:
+            from backend.database.models import Directory
+            directory = await Directory.get(username, did=directory_id)
+            jobs = (
+                directory.metadata.get("preview_jobs", {})
+                if directory is not None and isinstance(directory.metadata, dict)
+                else {}
+            )
+            for file_id, job in jobs.items():
+                if isinstance(job, dict) and job.get("status") == "processing":
+                    await Directory.set_metadata_preview_job(
+                        username, directory_id, int(file_id),
+                        status="failed",
+                        message=f"Preview generation failed: {type(error).__name__}",
+                    )
+        except Exception:
+            pass
+        from core.storage import Database
+        from core.utils import write_log
+        write_log(
+            "WARNING", Database, "DIRECTORY PREVIEW", username,
+            f"Automatic preview refresh failed directory_id={directory_id}: "
+            f"{type(error).__name__}: {str(error)[:240]}",
+        )
+    finally:
+        current = asyncio.current_task()
+        if _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key) is current:
+            _DIRECTORY_PREVIEW_REFRESH_TASKS.pop(key, None)
+            # A new file can be committed as the current pass is finishing.
+            # Preserve that notification by starting one follow-up pass.
+            if key in _DIRECTORY_PREVIEW_REFRESH_PENDING:
+                task = asyncio.create_task(
+                    _run_scheduled_directory_archive_refresh(key),
+                    name=f"directory-preview-refresh-{directory_id}",
+                )
+                _DIRECTORY_PREVIEW_REFRESH_TASKS[key] = task
+                _DIRECTORY_PREVIEW_BACKGROUND_TASKS.add(task)
+                task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
+
+
+async def schedule_directory_archive_refresh(
+    username: str, directory_id: int, file_id: int,
+) -> bool:
+    """Queue a low-priority archive refresh after a new file is durably inserted."""
+    from backend.database.models import Directory
+
+    key = (str(username), int(directory_id))
+    if not key[0] or key[1] <= 0 or int(file_id) <= 0:
+        return False
+
+    try:
+        await Directory.set_metadata_preview_job(
+            key[0], key[1], int(file_id),
+            status="processing",
+            message="Preview generation queued.",
+        )
+    except Exception as error:
+        from core.storage import Database
+        from core.utils import write_log
+        write_log(
+            "WARNING", Database, "DIRECTORY PREVIEW", key[0],
+            f"Could not publish queued preview state for file_id={file_id}: {type(error).__name__}",
+        )
+
+    _DIRECTORY_PREVIEW_REFRESH_PENDING.add(key)
+    active = _DIRECTORY_PREVIEW_REFRESH_TASKS.get(key)
+    if active is not None and not active.done():
+        return False
+
+    task = asyncio.create_task(
+        _run_scheduled_directory_archive_refresh(key),
+        name=f"directory-preview-refresh-{directory_id}",
+    )
+    _DIRECTORY_PREVIEW_REFRESH_TASKS[key] = task
+    _DIRECTORY_PREVIEW_BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_DIRECTORY_PREVIEW_BACKGROUND_TASKS.discard)
+    return True
+
+
 async def schedule_directory_archive_rebuild(username: str, directory_id: int) -> bool:
     """Queue an explicit directory rebuild behind the shared low-priority worker lock."""
     from backend.database.models import Directory
@@ -1622,6 +1741,15 @@ async def refresh_directory_archive_by_id(
                     placeholder.write_bytes(b"")
                     sources.append((info, placeholder))
                     await report_progress(item, skipped=True, stage="skipped_existing")
+                    continue
+                if _kind(item.name, item.type or "") == "other":
+                    # Unsupported payloads need only a lightweight manifest record.
+                    # Never download large ISO/ZIP/installer/repack files just to
+                    # establish that no thumbnail or text preview is supported.
+                    placeholder = root / f"{item.id}.unsupported"
+                    placeholder.write_bytes(b"")
+                    sources.append((info, placeholder))
+                    await report_progress(item, skipped=True, stage="skipped_unsupported")
                     continue
                 if _kind(item.name, item.type or "") == "video":
                     # Explicit rebuilds use the authoritative Discord chunk references.
