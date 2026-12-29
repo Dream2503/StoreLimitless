@@ -441,6 +441,58 @@ class Directory(StoreLimitlessModel):
             await MemoryManager.set(f"user:{username}:directories", directory)
 
     @classmethod
+    async def set_metadata_preview_job(
+        cls, username: str, directory_id: int, file_id: int,
+        *, status: str = "processing", message: str = "Preview generation queued.",
+    ) -> None:
+        """Publish one file's background preview state for the dashboard polling loop."""
+        import json
+
+        allowed = {"processing", "failed"}
+        if status not in allowed:
+            raise ValueError(f"Unsupported directory preview job status: {status}")
+
+        now = datetime.now(timezone.utc)
+
+        def persist() -> dict:
+            with POOL.connection() as connection:
+                try:
+                    row = connection.execute(
+                        """
+                        SELECT metadata FROM public.directories
+                        WHERE id = %s AND username = %s AND deleted_at IS NULL
+                        FOR UPDATE;
+                        """,
+                        (directory_id, username),
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError("Directory no longer exists for this user")
+
+                    metadata = dict(row.get("metadata") or {})
+                    jobs = dict(metadata.get("preview_jobs") or {})
+                    jobs[str(int(file_id))] = {
+                        "status": status,
+                        "message": str(message or "")[:240],
+                        "updated_at": now.isoformat(),
+                    }
+                    metadata["preview_jobs"] = jobs
+                    connection.execute(
+                        "UPDATE public.directories SET metadata = %s::jsonb WHERE id = %s AND username = %s",
+                        (json.dumps(metadata), directory_id, username),
+                    )
+                    connection.commit()
+                    return metadata
+                except Exception:
+                    connection.rollback()
+                    raise
+
+        metadata = await to_thread(persist)
+        directory = await cls.get(username, did=directory_id)
+        if directory is not None:
+            directory.metadata = metadata
+            await MemoryManager.set(f"user:{username}:directories", directory)
+
+    @classmethod
     async def set_metadata_archives(
         cls, username: str, directory_id: int, archives: list[dict], manifest: dict,
     ) -> None:
@@ -477,6 +529,23 @@ class Directory(StoreLimitlessModel):
                     # Keep the explicit request visible until its worker marks
                     # the durable job complete or failed.
                     metadata["recompute"] = previous_recompute
+                published_file_ids = {
+                    str(int(item.get("file_id") or 0))
+                    for item in (manifest.get("files") or [])
+                    if isinstance(item, dict) and int(item.get("file_id") or 0) > 0
+                }
+                pending_preview_jobs = {
+                    str(file_id): job
+                    for file_id, job in (previous.get("preview_jobs") or {}).items()
+                    if str(file_id) not in published_file_ids
+                    and isinstance(job, dict)
+                    and str(job.get("status") or "") == "processing"
+                }
+                if pending_preview_jobs:
+                    # A file may finish uploading while this generation is
+                    # being assembled. Keep its job visible so the next queued
+                    # pass can publish it instead of stranding the dashboard.
+                    metadata["preview_jobs"] = pending_preview_jobs
                 connection.execute(
                     "UPDATE public.directories SET metadata = %s::jsonb "
                     "WHERE id = %s AND username = %s",
