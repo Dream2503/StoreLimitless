@@ -1499,6 +1499,24 @@ async def _run_scheduled_directory_archive_refresh(key: tuple[str, int]) -> None
             first_run = False
     except asyncio.CancelledError:
         _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
+        # Do not leave the dashboard polling forever after a graceful shutdown.
+        try:
+            from backend.database.models import Directory
+            directory = await Directory.get(username, did=directory_id)
+            jobs = (
+                directory.metadata.get("preview_jobs", {})
+                if directory is not None and isinstance(directory.metadata, dict)
+                else {}
+            )
+            for file_id, job in jobs.items():
+                if isinstance(job, dict) and job.get("status") == "processing":
+                    await Directory.set_metadata_preview_job(
+                        username, directory_id, int(file_id),
+                        status="failed",
+                        message="Preview generation stopped before completion.",
+                    )
+        except Exception:
+            pass
         raise
     except Exception as error:
         _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
@@ -1730,7 +1748,10 @@ async def refresh_directory_archive_by_id(
             # Reuse valid per-file records/assets from the previous archive set.
             for archive in current_metadata.get("archives") or []:
                 try:
-                    with tempfile.TemporaryDirectory(prefix=f"sl-preview-existing-{directory_id}-") as shard_temp:
+                    with tempfile.TemporaryDirectory(
+                        prefix=f"sl-preview-existing-{directory_id}-",
+                        dir=str(root),
+                    ) as shard_temp:
                         archive_path = await download_archive_shard(archive, shard_temp)
                         manifest = await asyncio.to_thread(read_archive_manifest, archive_path)
                         if int(manifest.get("directory_id", -1)) != directory_id:
