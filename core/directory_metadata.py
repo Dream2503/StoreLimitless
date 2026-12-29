@@ -197,7 +197,7 @@ class DiscordRangeVideoSource:
         self._chunk_size = 0
         filename = str(getattr(file, "name", "") or "")
         suffix = Path(filename).suffix.casefold()
-        if not re.fullmatch(r"\\.[a-z0-9]{1,8}", suffix):
+        if not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
             suffix = ""
         guessed_type = mimetypes.guess_type(filename)[0] if filename else None
         supplied_type = str(getattr(file, "type", "") or "").split(";", 1)[0].strip().casefold()
@@ -267,7 +267,7 @@ class DiscordRangeVideoSource:
                 "Accept-Ranges": "bytes",
                 "Content-Range": f"bytes {start}-{end}/{self._size}",
                 "Content-Length": str(length),
-                "Content-Type": "video/x-matroska",
+                "Content-Type": self._content_type,
             })
             await response.prepare(request)
             try:
