@@ -195,6 +195,25 @@ class File(StoreLimitlessModel):
             # metadata read instead of telling the caller to upload twice.
             MemoryManager.mark_metadata_dirty(self.username)
 
+        # File.save() is the shared durable insert path for browser uploads,
+        # links, folders, playlists, torrents, and StoreLimitless copies. Queue
+        # previews only after the original row and ordered chunk references exist.
+        if (
+            self.id is not None
+            and self.deleted_at is None
+            and self.name not in {SYSTEM_CLIPBOARD_FILE_NAME, ".__folder__"}
+        ):
+            try:
+                from core.directory_metadata import schedule_directory_archive_refresh
+                await schedule_directory_archive_refresh(
+                    self.username, self.directory_id, int(self.id)
+                )
+            except Exception as error:
+                write_log(
+                    "WARNING", Database, "DIRECTORY PREVIEW", self.username,
+                    f"Could not queue preview generation for file_id={self.id}: {type(error).__name__}",
+                )
+
     @classmethod
     async def get(
             cls,
