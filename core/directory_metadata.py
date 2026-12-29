@@ -37,6 +37,9 @@ DIRECTORY_PREVIEW_SAMPLE_CONCURRENCY = 1
 _DIRECTORY_PREVIEW_WORKER_LOCK: asyncio.Lock | None = None
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
+VIDEO_PREVIEW_CONTRACT_VERSION = 2
+VIDEO_SCENE_THRESHOLD = 0.28
+VIDEO_SCENE_WINDOW_SECONDS = 0.65
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
 
 
@@ -462,6 +465,76 @@ async def _validate_preview_stream_url(source_url: str) -> None:
         ) from None
 
 
+
+_SCENE_PTS_PATTERN = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+
+def _select_scene_sample_times(
+    input_url: str, duration: float, anchor_times: list[float],
+) -> tuple[list[float], list[str]]:
+    """Prefer nearby scene boundaries while keeping nine non-overlapping samples.
+
+    Each search decodes only a small window around its timeline anchor. If a
+    window has no detected scene change or FFmpeg cannot inspect it, the
+    original anchor is retained. The function never changes frame rate.
+    """
+    selected: list[float] = []
+    methods: list[str] = []
+    total = len(anchor_times)
+    final_start = max(0.0, float(duration) - VIDEO_SAMPLE_SECONDS)
+
+    for index, anchor in enumerate(anchor_times):
+        remaining = total - index - 1
+        minimum = selected[-1] + VIDEO_SAMPLE_SECONDS if selected else 0.0
+        maximum = max(minimum, final_start - remaining * VIDEO_SAMPLE_SECONDS)
+        target = min(max(float(anchor), minimum), maximum)
+        low = max(minimum, target - VIDEO_SCENE_WINDOW_SECONDS)
+        high = min(maximum, target + VIDEO_SCENE_WINDOW_SECONDS)
+
+        candidates: list[float] = []
+        if high - low >= 0.08:
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "info",
+                "-ss", f"{low:.3f}", "-i", input_url,
+                "-t", f"{(high - low):.3f}",
+                "-vf", f"select='gt(scene,{VIDEO_SCENE_THRESHOLD:.2f})',showinfo",
+                "-an", "-f", "null", "-",
+            ]
+            try:
+                result = _run(command, timeout=45)
+                stderr = result.stderr or b""
+                if isinstance(stderr, bytes):
+                    stderr = stderr.decode("utf-8", "replace")
+                for raw_time in _SCENE_PTS_PATTERN.findall(str(stderr)):
+                    point = float(raw_time)
+                    # Depending on demuxer timestamp origin, showinfo may
+                    # report a window-relative or source-relative timestamp.
+                    absolute = point if low - 0.05 <= point <= high + 0.05 else low + point
+                    if low - 0.05 <= absolute <= high + 0.05:
+                        absolute = min(max(absolute, minimum), maximum)
+                        if not selected or absolute - selected[-1] >= VIDEO_SAMPLE_SECONDS - 0.001:
+                            candidates.append(absolute)
+            except Exception:
+                # Scene detection is a preference, not a reason to lose an
+                # otherwise valid one-second sample.
+                candidates = []
+
+        if candidates:
+            chosen = min(candidates, key=lambda value: abs(value - float(anchor)))
+            methods.append("scene_change")
+        else:
+            chosen = target
+            methods.append("timeline_fallback")
+
+        chosen = min(max(chosen, minimum), maximum)
+        chosen = round(chosen, 3)
+        if selected and chosen < selected[-1] + VIDEO_SAMPLE_SECONDS:
+            chosen = round(min(maximum, selected[-1] + VIDEO_SAMPLE_SECONDS), 3)
+        selected.append(chosen)
+
+    return selected, methods
+
+
 async def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
     *, source_url: str | None = None,
@@ -523,10 +596,25 @@ async def generate_range_video_preview(
                 fmt = info.get("format") or {}
                 duration = float(fmt.get("duration") or 0)
                 report("ffprobe_complete", duration_seconds=duration, stream_count=len(streams))
+                video_streams = [
+                    stream for stream in streams
+                    if stream.get("codec_type") == "video"
+                    and int((stream.get("disposition") or {}).get("attached_pic") or 0) != 1
+                ]
+                primary_video = video_streams[0] if video_streams else next(
+                    (stream for stream in streams if stream.get("codec_type") == "video"), {}
+                )
                 record["video_metadata"] = {
+                    "preview_contract_version": VIDEO_PREVIEW_CONTRACT_VERSION,
+                    "frame_rate_policy": "source_passthrough_vfr",
                     "duration_seconds": max(0.0, duration),
                     "format": fmt.get("format_name"),
                     "bit_rate": _int_or_none(fmt.get("bit_rate")),
+                    "source_frame_rate": (
+                        primary_video.get("avg_frame_rate")
+                        or primary_video.get("r_frame_rate")
+                    ),
+                    "source_r_frame_rate": primary_video.get("r_frame_rate"),
                     "video": [_stream_summary(s) for s in streams if s.get("codec_type") == "video"],
                     "audio": [_stream_summary(s) for s in streams if s.get("codec_type") == "audio"],
                     "subtitles": [_stream_summary(s) for s in streams if s.get("codec_type") == "subtitle"],
@@ -539,6 +627,23 @@ async def generate_range_video_preview(
                 try:
                     preview_mode, preview_segments = _preview_plan(duration)
                     record["video_metadata"]["preview_mode"] = preview_mode
+                    if preview_mode == "sampled_montage":
+                        anchor_times = [start for start, _ in preview_segments]
+                        selected_times, selection_methods = await asyncio.to_thread(
+                            _select_scene_sample_times, input_url, duration, anchor_times
+                        )
+                        preview_segments = [
+                            (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in selected_times
+                        ]
+                        if len(preview_segments) != 9:
+                            raise RuntimeError(
+                                f"Expected exactly 9 one-second sample positions; got {len(preview_segments)}"
+                            )
+                        record["video_metadata"]["sample_timestamps_seconds"] = selected_times
+                        record["video_metadata"]["sample_durations_seconds"] = [
+                            VIDEO_SAMPLE_SECONDS
+                        ] * 9
+                        record["video_metadata"]["sample_selection_methods"] = selection_methods
                     if preview_mode == "full_video":
                         report("short_video_preview_started", duration_seconds=round(duration, 3))
                     else:
@@ -548,6 +653,8 @@ async def generate_range_video_preview(
                         1 if preview_mode == "full_video" else requested_concurrency
                     )
                     completed_samples = 0
+                    sample_frame_counts: list[int] = [0] * len(preview_segments)
+                    sample_actual_durations: list[float] = [0.0] * len(preview_segments)
 
                     failed_samples: list[tuple[int, float, float, str]] = []
 
@@ -595,7 +702,8 @@ async def generate_range_video_preview(
                                 try:
                                     validation = await asyncio.to_thread(_run, [
                                         "ffprobe", "-v", "error", "-select_streams", "v:0",
-                                        "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:format=duration",
+                                        "-count_frames",
+                                        "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_read_frames:format=duration",
                                         "-of", "json", str(clip),
                                     ], timeout=30)
                                     validation_data = json.loads(
@@ -607,10 +715,15 @@ async def generate_range_video_preview(
                                     encoded_duration = float(
                                         (validation_data.get("format") or {}).get("duration") or 0
                                     )
-                                    if preview_mode == "sampled_montage" and abs(encoded_duration - 1.0) > 0.12:
+                                    frame_count = _int_or_none(video_streams[0].get("nb_read_frames")) or 0
+                                    if frame_count <= 0:
+                                        raise RuntimeError("sample contains no counted video frames")
+                                    if preview_mode == "sampled_montage" and abs(encoded_duration - 1.0) > 0.05:
                                         raise RuntimeError(
                                             f"sample duration is {encoded_duration:.3f}s; expected 1.000s"
                                         )
+                                    sample_frame_counts[index] = frame_count
+                                    sample_actual_durations[index] = encoded_duration
                                 except Exception as validation_error:
                                     clip.unlink(missing_ok=True)
                                     if not retry:
@@ -696,6 +809,10 @@ async def generate_range_video_preview(
                     record["video_metadata"]["requested_samples"] = len(preview_segments)
                     record["video_metadata"]["completed_samples"] = len(clips)
                     record["video_metadata"]["failed_samples"] = [item[0] for item in failed_samples]
+                    record["video_metadata"]["sample_frame_counts"] = sample_frame_counts
+                    record["video_metadata"]["sample_actual_durations_seconds"] = [
+                        round(value, 6) for value in sample_actual_durations
+                    ]
                     if failed_samples:
                         record.setdefault("preview_warnings", {})["video_preview"] = "partial_montage"
                         report(
@@ -705,10 +822,7 @@ async def generate_range_video_preview(
                     report("assembling_preview", completed_samples=len(clips))
                     preview = root / "preview.mp4"
                     if preview_mode == "full_video" and len(clips) == 1:
-                        # A short video is already encoded as one complete clip.
-                        # Do not pass it through the concat demuxer: with a
-                        # single input, timestamp/duration probing can collapse
-                        # the resulting MP4 timeline on some source containers.
+                        # Preserve the original timeline and frame cadence for short sources.
                         await asyncio.to_thread(shutil.copy2, clips[0], preview)
                     else:
                         concat = clips_dir / "concat.txt"
@@ -716,33 +830,54 @@ async def generate_range_video_preview(
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                             "-f", "concat", "-safe", "0", "-i", str(concat),
-                            # Preserve the source frame cadence. The individual
-                            # clips were encoded with passthrough timestamps; VFR output
-                            # avoids silently forcing 24 FPS during concatenation.
+                            # VFR preserves the timestamps and source cadence of the
+                            # independently encoded samples. Never inject an FPS filter
+                            # or -r value here.
                             "-an", "-fps_mode", "vfr",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
                             "-pix_fmt", "yuv420p", "-threads", "1",
                             "-movflags", "+faststart", str(preview),
                         ], timeout=180)
-                        final_probe = await asyncio.to_thread(_run, [
-                            "ffprobe", "-v", "error", "-select_streams", "v:0",
-                            "-show_entries", "stream=avg_frame_rate,r_frame_rate:format=duration",
-                            "-of", "json", str(preview),
-                        ], timeout=30)
-                        final_data = json.loads(final_probe.stdout.decode("utf-8", "replace"))
-                        final_duration = float((final_data.get("format") or {}).get("duration") or 0)
-                        expected_duration = float(len(clips))
-                        if preview_mode == "sampled_montage" and abs(final_duration - expected_duration) > 0.2:
+
+                    final_probe = await asyncio.to_thread(_run, [
+                        "ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-count_frames",
+                        "-show_entries", "stream=avg_frame_rate,r_frame_rate,nb_read_frames,width,height:format=duration",
+                        "-of", "json", str(preview),
+                    ], timeout=45)
+                    final_data = json.loads(final_probe.stdout.decode("utf-8", "replace"))
+                    final_streams = final_data.get("streams") or []
+                    if not final_streams or not final_streams[0].get("width") or not final_streams[0].get("height"):
+                        preview.unlink(missing_ok=True)
+                        raise RuntimeError("Final preview contains no valid video stream")
+                    final_duration = float((final_data.get("format") or {}).get("duration") or 0)
+                    final_frame_count = _int_or_none(final_streams[0].get("nb_read_frames")) or 0
+                    expected_frame_count = sum(sample_frame_counts)
+                    if final_frame_count <= 0:
+                        preview.unlink(missing_ok=True)
+                        raise RuntimeError("Final preview contains no counted video frames")
+                    if preview_mode == "sampled_montage":
+                        if len(clips) != 9 or len(preview_segments) != 9 or failed_samples:
+                            preview.unlink(missing_ok=True)
+                            raise RuntimeError("Refusing to publish an incomplete nine-sample montage")
+                        if abs(final_duration - 9.0) > 0.15:
                             preview.unlink(missing_ok=True)
                             raise RuntimeError(
-                                f"Montage duration is {final_duration:.3f}s; "
-                                f"expected approximately {expected_duration:.3f}s"
+                                f"Montage duration is {final_duration:.3f}s; expected 9.000s"
                             )
-                        record["video_metadata"]["preview_duration_seconds"] = final_duration
-                        record["video_metadata"]["preview_frame_rate"] = (
-                            (final_data.get("streams") or [{}])[0].get("avg_frame_rate")
-                            or (final_data.get("streams") or [{}])[0].get("r_frame_rate")
-                        )
+                        if final_frame_count != expected_frame_count:
+                            preview.unlink(missing_ok=True)
+                            raise RuntimeError(
+                                f"Montage has {final_frame_count} frames; the nine source-rate samples "
+                                f"contain {expected_frame_count} frames"
+                            )
+                    record["video_metadata"]["preview_duration_seconds"] = final_duration
+                    record["video_metadata"]["preview_frame_count"] = final_frame_count
+                    record["video_metadata"]["preview_frame_rate"] = (
+                        final_streams[0].get("avg_frame_rate")
+                        or final_streams[0].get("r_frame_rate")
+                    )
+                    record["video_metadata"]["preview_r_frame_rate"] = final_streams[0].get("r_frame_rate")
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
                     # The preview samples are already local. Extracting embedded
@@ -795,12 +930,12 @@ async def generate_range_video_preview(
 
 
 def _video_montage(source: Path, destination: Path, duration: float) -> bool:
-    if shutil.which("ffmpeg") is None or duration <= 0:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None or duration <= 0:
         return False
     clip_dir = Path(tempfile.mkdtemp(prefix="sl-video-clips-"))
     clips: list[Path] = []
     try:
-        _, preview_segments = _preview_plan(duration)
+        preview_mode, preview_segments = _preview_plan(duration)
         for index, (start, clip_duration) in enumerate(preview_segments):
             output = clip_dir / f"{index:02d}.mp4"
             command = [
@@ -813,21 +948,55 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
                 "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 "-threads", "1", str(output),
             ]
-            try:
-                _run(command, timeout=60)
-                if output.exists() and output.stat().st_size:
-                    clips.append(output)
-            except Exception:
-                continue
-        if not clips:
-            return False
-        concat_file = clip_dir / "concat.txt"
-        concat_file.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
-        _run([
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "concat", "-safe", "0", "-i", str(concat_file),
-            "-c", "copy", "-movflags", "+faststart", str(destination),
-        ], timeout=120)
+            _run(command, timeout=60)
+            if not output.exists() or not output.stat().st_size:
+                raise RuntimeError(f"Sample {index + 1} produced no preview asset")
+            sample_probe = _run([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height:format=duration",
+                "-of", "json", str(output),
+            ], timeout=30)
+            sample_data = json.loads(sample_probe.stdout.decode("utf-8", "replace"))
+            sample_streams = sample_data.get("streams") or []
+            sample_duration = float((sample_data.get("format") or {}).get("duration") or 0)
+            if not sample_streams or not sample_streams[0].get("width") or not sample_streams[0].get("height"):
+                raise RuntimeError(f"Sample {index + 1} contains no valid video stream")
+            if preview_mode == "sampled_montage" and abs(sample_duration - 1.0) > 0.05:
+                raise RuntimeError(
+                    f"Sample {index + 1} is {sample_duration:.3f}s instead of 1.000s"
+                )
+            clips.append(output)
+
+        if preview_mode == "sampled_montage" and len(clips) != 9:
+            raise RuntimeError(f"Refusing to publish {len(clips)} of 9 required samples")
+
+        if preview_mode == "full_video" and len(clips) == 1:
+            shutil.copy2(clips[0], destination)
+        else:
+            concat_file = clip_dir / "concat.txt"
+            concat_file.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
+            _run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_file),
+                "-an", "-fps_mode", "vfr", "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+                "-threads", "1", "-movflags", "+faststart", str(destination),
+            ], timeout=180)
+
+        final_probe = _run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height:format=duration",
+            "-of", "json", str(destination),
+        ], timeout=30)
+        final_data = json.loads(final_probe.stdout.decode("utf-8", "replace"))
+        final_streams = final_data.get("streams") or []
+        final_duration = float((final_data.get("format") or {}).get("duration") or 0)
+        if not final_streams or not final_streams[0].get("width") or not final_streams[0].get("height"):
+            raise RuntimeError("Final preview contains no valid video stream")
+        if preview_mode == "sampled_montage" and abs(final_duration - 9.0) > 0.15:
+            raise RuntimeError(
+                f"Final montage is {final_duration:.3f}s instead of 9.000s"
+            )
         return destination.exists() and destination.stat().st_size > 0
     except Exception:
         destination.unlink(missing_ok=True)
