@@ -1150,6 +1150,28 @@ def test_retry_archive_rejects_empty_video_preview_asset(tmp_path):
     assert records == {}
     assert assets == {}
 
+def test_cache_archive_assets_rejects_empty_preview_members(tmp_path):
+    import json
+    import zipfile
+    from core.directory_metadata import cache_archive_assets
+
+    archive = tmp_path / "directory.zip"
+    manifest = {
+        "schema_version": 2, "directory_id": 130,
+        "files": [{
+            "file_id": 4418, "kind": "video",
+            "thumbnail": "files/4418/thumbnail.webp",
+            "video_preview": "files/4418/preview.mp4",
+        }],
+    }
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("manifest.json", json.dumps(manifest))
+        zipped.writestr("files/4418/thumbnail.webp", b"webp")
+        zipped.writestr("files/4418/preview.mp4", b"")
+
+    with pytest.raises(ValueError, match="Empty directory preview asset"):
+        cache_archive_assets(archive, tmp_path / "cache", 130, 1)
+
 def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monkeypatch, tmp_path):
     import asyncio
     import sys
