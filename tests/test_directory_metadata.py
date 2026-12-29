@@ -590,8 +590,14 @@ def _run_video_thumbnail_preview_test(
     def fake_run(command, *, timeout=180):
         commands.append(command)
         if command[0] == "ffprobe":
+            target = str(command[-1])
+            encoded_duration = (
+                "9.0" if target.endswith("/preview.mp4")
+                else "1.0" if target.endswith(".mp4") and target != "http://127.0.0.1:45678/source.mkv"
+                else str(duration)
+            )
             return type("Result", (), {"stdout": json.dumps({
-                "format": {"duration": str(duration)},
+                "format": {"duration": encoded_duration},
                 "streams": streams,
             }).encode()})()
         if "-dump_attachment:t" in command:
@@ -605,7 +611,7 @@ def _run_video_thumbnail_preview_test(
     monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/tool")
     monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
     monkeypatch.setattr(metadata, "_run", fake_run)
-    monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0])
+    monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
     async def fake_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
