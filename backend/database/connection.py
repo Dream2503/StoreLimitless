@@ -29,6 +29,7 @@ else:
         kwargs={"row_factory": dict_row, "connect_timeout": 10},
         open=False,
     )
+    POOL.open()
 
 def _schema_ready(connection) -> bool:
     """Check the split metadata/chunk-reference schema through lightweight catalogs.
