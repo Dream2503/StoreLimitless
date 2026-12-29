@@ -608,7 +608,9 @@ def _run_video_thumbnail_preview_test(
                 )
                 rate = source_video.get("avg_frame_rate") or "24/1"
                 nominal_rate = source_video.get("r_frame_rate") or rate
-                frame_count = "9" if target.endswith("/preview.mp4") else "1"
+                frame_count = (
+                    "9" if target.endswith("/preview.mp4") and duration > 9.0 else "1"
+                )
                 encoded_streams = [{
                     "codec_type": "video", "width": 426, "height": 240,
                     "avg_frame_rate": rate, "r_frame_rate": nominal_rate,
