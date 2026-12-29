@@ -476,6 +476,12 @@ class Directory(StoreLimitlessModel):
                         "updated_at": now.isoformat(),
                     }
                     metadata["preview_jobs"] = jobs
+                    if status == "processing":
+                        # Keep the active directory on the frontend's preview
+                        # stream path, including first-generation empty folders.
+                        metadata["status"] = "processing"
+                    elif status == "failed":
+                        metadata["status"] = "failed"
                     connection.execute(
                         "UPDATE public.directories SET metadata = %s::jsonb WHERE id = %s AND username = %s",
                         (json.dumps(metadata), directory_id, username),
