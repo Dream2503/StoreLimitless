@@ -106,3 +106,17 @@ export function previewMetadataHint({fileId, publicToken, privateFile, publicFil
         ? withArchiveVideoMetadata(routeHint)
         : null;
 }
+/** Show an unavailable state only when no usable preview asset exists. */
+export function shouldShowPreviewUnavailable({kind, preview, assets, previewProcessing}) {
+    const hasUsableAsset = Boolean(
+        assets?.thumbnail || assets?.thumbnail_url
+        || assets?.video_preview || assets?.video_preview_url
+        || preview?.text_preview_content
+    );
+    if (hasUsableAsset || previewProcessing?.status === "processing") return false;
+
+    return previewProcessing?.status === "failed"
+        || Boolean(preview?.preview_error)
+        || Boolean(preview?.preview_warnings?.thumbnail || preview?.preview_warnings?.video_preview)
+        || kind === "video";
+}
