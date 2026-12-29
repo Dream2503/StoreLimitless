@@ -150,10 +150,10 @@ def _sample_times(duration: float) -> list[float]:
 
 
 def _preview_plan(duration: float) -> tuple[str, list[tuple[float, float]]]:
-    """Use full-source previews below 9 seconds; sample nine seconds otherwise."""
+    """Use the complete video through 9 seconds; sample only longer sources."""
     if duration <= 0:
         return "none", []
-    if duration < SHORT_VIDEO_PREVIEW_MAX_SECONDS:
+    if duration <= SHORT_VIDEO_PREVIEW_MAX_SECONDS:
         return "full_video", [(0.0, duration)]
     return "sampled_montage", [
         (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in _sample_times(duration)
