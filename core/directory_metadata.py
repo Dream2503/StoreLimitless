@@ -1461,20 +1461,41 @@ async def _run_scheduled_directory_archive_refresh(key: tuple[str, int]) -> None
                 await asyncio.sleep(delay)
             _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
 
-            if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
-                _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
-            async with _DIRECTORY_PREVIEW_WORKER_LOCK:
-                loop = asyncio.get_running_loop()
-                remaining = (
-                    DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS
-                    - (loop.time() - _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT)
-                )
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
-                _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = loop.time()
-                # The archive builder reuses all matching records/assets from the
-                # last generation. Only new, changed, or invalid entries need work.
-                await refresh_directory_archive_by_id(username, directory_id)
+            from core.ingestion.queue import (
+                enqueue_background_ingestion_task, ingestion_upload_slot,
+                cancel_ingestion_upload,
+            )
+            ticket = await enqueue_background_ingestion_task(
+                f"Directory preview refresh · {directory_id}",
+                username,
+            )
+            try:
+                async with ingestion_upload_slot(ticket):
+                    if _DIRECTORY_PREVIEW_WORKER_LOCK is None:
+                        _DIRECTORY_PREVIEW_WORKER_LOCK = asyncio.Lock()
+                    async with _DIRECTORY_PREVIEW_WORKER_LOCK:
+                        loop = asyncio.get_running_loop()
+                        remaining = (
+                            DIRECTORY_PREVIEW_REFRESH_MIN_INTERVAL_SECONDS
+                            - (loop.time() - _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT)
+                        )
+                        if remaining > 0:
+                            await asyncio.sleep(remaining)
+                        _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = loop.time()
+                        # Keep all temporary archive/source files inside the
+                        # queue-owned workspace. It is removed before the next
+                        # user-facing transfer receives the global slot.
+                        if ticket.root is None:
+                            raise RuntimeError("Preview maintenance task has no staging root")
+                        ticket.root.mkdir(parents=True, exist_ok=True)
+                        # Reuse matching assets from the last generation; only
+                        # new, changed, or invalid entries need actual processing.
+                        await refresh_directory_archive_by_id(
+                            username, directory_id, workspace=ticket.root
+                        )
+            finally:
+                if not ticket.claimed:
+                    await cancel_ingestion_upload(ticket)
             first_run = False
     except asyncio.CancelledError:
         _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
@@ -1650,6 +1671,7 @@ async def shutdown_directory_preview_workers() -> None:
 async def refresh_directory_archive_by_id(
     username: str, directory_id: int,
     progress_callback: Callable[[dict[str, Any]], Any] | None = None,
+    *, workspace: str | Path | None = None,
 ) -> None:
     """Rebuild and publish the current direct-child archive for one directory.
 
@@ -1691,7 +1713,13 @@ async def refresh_directory_archive_by_id(
 
     if progress_callback is not None:
         await report_progress(stage="starting")
-    with tempfile.TemporaryDirectory(prefix=f"sl-preview-{directory_id}-") as temporary:
+    temporary_parent = Path(workspace) if workspace is not None else None
+    if temporary_parent is not None:
+        temporary_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f"sl-preview-{directory_id}-",
+        dir=str(temporary_parent) if temporary_parent is not None else None,
+    ) as temporary:
         root = Path(temporary)
         package_root = root / "package"
         staged_video_assets = package_root / "staged-video-assets"
