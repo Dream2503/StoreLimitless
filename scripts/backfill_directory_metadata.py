@@ -296,7 +296,7 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         if sum(sample_counts) != declared_frame_count or any(value <= 0 for value in sample_counts):
             return False
 
-        if source_duration > 9.0:
+        if source_duration >= 9.0:
             timestamps = video_metadata.get("sample_timestamps_seconds") or []
             methods = video_metadata.get("sample_selection_methods") or []
             if video_metadata.get("preview_mode") != "sampled_montage":
