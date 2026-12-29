@@ -1081,6 +1081,75 @@ def test_directory_archive_builder_reuses_preserved_records_and_assets(tmp_path)
     assert thumbnail == b"existing-thumbnail"
 
 
+def test_retry_archive_rejects_video_records_missing_preview_assets(tmp_path):
+    import json
+    import zipfile
+    from scripts.backfill_directory_metadata import _read_retry_archive
+
+    archive = tmp_path / "directory.zip"
+    manifest = {
+        "schema_version": 2,
+        "directory_id": 130,
+        "files": [{
+            "file_id": 4418,
+            "name": "sample.mp4",
+            "type": "video/mp4",
+            "size": 1024,
+            "kind": "video",
+            "metadata": "files/4418/metadata.json",
+            # Both preview assets are intentionally absent, reproducing the bug.
+        }],
+    }
+    metadata = {
+        "file_id": 4418, "name": "sample.mp4", "type": "video/mp4",
+        "size": 1024, "kind": "video",
+    }
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("manifest.json", json.dumps(manifest))
+        zipped.writestr("files/4418/metadata.json", json.dumps(metadata))
+
+    current = type("File", (), {
+        "name": "sample.mp4", "type": "video/mp4", "size": 1024,
+    })()
+    records, assets = _read_retry_archive(archive, 130, {4418: current})
+    assert records == {}
+    assert assets == {}
+
+
+def test_retry_archive_rejects_empty_video_preview_asset(tmp_path):
+    import json
+    import zipfile
+    from scripts.backfill_directory_metadata import _read_retry_archive
+
+    archive = tmp_path / "directory.zip"
+    manifest = {
+        "schema_version": 2,
+        "directory_id": 130,
+        "files": [{
+            "file_id": 4418, "name": "sample.mp4", "type": "video/mp4",
+            "size": 1024, "kind": "video",
+            "metadata": "files/4418/metadata.json",
+            "thumbnail": "files/4418/thumbnail.webp",
+            "video_preview": "files/4418/preview.mp4",
+        }],
+    }
+    metadata = {
+        "file_id": 4418, "name": "sample.mp4", "type": "video/mp4",
+        "size": 1024, "kind": "video",
+    }
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("manifest.json", json.dumps(manifest))
+        zipped.writestr("files/4418/metadata.json", json.dumps(metadata))
+        zipped.writestr("files/4418/thumbnail.webp", b"webp")
+        zipped.writestr("files/4418/preview.mp4", b"")
+
+    current = type("File", (), {
+        "name": "sample.mp4", "type": "video/mp4", "size": 1024,
+    })()
+    records, assets = _read_retry_archive(archive, 130, {4418: current})
+    assert records == {}
+    assert assets == {}
+
 def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monkeypatch, tmp_path):
     import asyncio
     import sys
