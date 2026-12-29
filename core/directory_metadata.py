@@ -542,7 +542,7 @@ async def generate_range_video_preview(
     progress_callback: Callable[[str, dict[str, Any]], None] | None = None,
     sample_concurrency: int = BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Generate 10%-90% samples using caller-selected bounded concurrency."""
+    """Generate nine scene-aware one-second samples without changing source FPS."""
 
     def report(stage: str, **details: Any) -> None:
         if progress_callback is not None:
