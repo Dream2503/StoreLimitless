@@ -84,6 +84,7 @@ def test_refreshing_to_unsupported_content_clears_a_stale_description(tmp_path):
 async def test_file_save_calculates_description_before_the_database_insert(tmp_path, monkeypatch):
     from backend.database.models.file import File
     from backend.database.state_store import MemoryManager
+    from core import directory_metadata
 
     source = tmp_path / "readme.txt"
     source.write_text("one\ntwo\n", encoding="utf-8")
@@ -96,6 +97,10 @@ async def test_file_save_calculates_description_before_the_database_insert(tmp_p
         username="description-test",
     )
     inserted_descriptions = []
+    scheduled_previews = []
+
+    async def fake_schedule(username, directory_id, file_id):
+        scheduled_previews.append((username, directory_id, file_id))
 
     def fake_insert(instance):
         inserted_descriptions.append(instance.description)
@@ -106,12 +111,14 @@ async def test_file_save_calculates_description_before_the_database_insert(tmp_p
         return None
 
     monkeypatch.setattr(File, "_save_to_database", fake_insert)
+    monkeypatch.setattr(directory_metadata, "schedule_directory_archive_refresh", fake_schedule)
     monkeypatch.setattr(MemoryManager, "set", staticmethod(fake_cache_set))
     monkeypatch.setattr(MemoryManager, "mark_metadata_dirty", staticmethod(lambda *_args: None))
 
     await file.save(source_path=source)
 
     assert inserted_descriptions == [{"lines": 2, "average_chars_per_line": 3}]
+    assert scheduled_previews == [("description-test", 10, 999_991)]
 
 @pytest.mark.asyncio
 async def test_file_description_survives_in_memory_file_hydration(monkeypatch):
