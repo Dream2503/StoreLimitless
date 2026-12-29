@@ -1635,6 +1635,8 @@ def cache_archive_assets(
                 raise ValueError("Directory preview manifest contains a duplicate asset path")
             declared_members.add(relative)
             payload, _ = read_archive_asset(archive_path, relative)
+            if not payload:
+                raise ValueError(f"Empty directory preview asset: file_id={file_id} asset={key}")
             suffix = Path(str(relative)).suffix.lower()
             target = root / str(file_id) / f"{key}{suffix}"
             target.parent.mkdir(parents=True, exist_ok=True)
