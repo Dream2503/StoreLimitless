@@ -213,6 +213,60 @@ class UploadManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(queue._active_leases)
         self.assertFalse(queue._waiting)
 
+    async def test_low_priority_maintenance_waits_behind_user_uploads(self):
+        blocker = await self.register_task("priority-blocker", "alice", size=16 * queue._MIB)
+        entered_blocker = asyncio.Event()
+        release_blocker = asyncio.Event()
+        normal_started = asyncio.Event()
+        release_normal = asyncio.Event()
+        background_started = asyncio.Event()
+        order = []
+
+        async def run_blocker():
+            async with queue.upload_manager.admit_file_task(blocker.task_id) as task:
+                entered_blocker.set()
+                await release_blocker.wait()
+                task.transition(FileTaskStatus.COMPLETED)
+
+        blocker_worker = asyncio.create_task(run_blocker())
+        await asyncio.wait_for(entered_blocker.wait(), timeout=1)
+
+        background = await queue.enqueue_background_ingestion_task(
+            "Directory preview refresh", "alice",
+        )
+        self.assertTrue(background.low_priority)
+        normal = await self.register_task("priority-normal", "alice", size=16 * queue._MIB)
+
+        async def run_background():
+            async with queue.ingestion_upload_slot(background):
+                order.append("background")
+                background_started.set()
+
+        async def run_normal():
+            async with queue.upload_manager.admit_file_task(normal.task_id) as task:
+                order.append("normal")
+                normal_started.set()
+                await release_normal.wait()
+                task.transition(FileTaskStatus.COMPLETED)
+
+        background_worker = asyncio.create_task(run_background())
+        normal_worker = asyncio.create_task(run_normal())
+        release_blocker.set()
+        await asyncio.wait_for(normal_started.wait(), timeout=1)
+
+        self.assertEqual(order, ["normal"])
+        self.assertFalse(background_started.is_set())
+
+        release_normal.set()
+        await asyncio.wait_for(background_started.wait(), timeout=1)
+        await asyncio.wait_for(
+            asyncio.gather(blocker_worker, normal_worker, background_worker),
+            timeout=2,
+        )
+        self.assertEqual(order, ["normal", "background"])
+        self.assertFalse(queue._active_leases)
+        self.assertFalse(queue._waiting)
+
     async def test_register_admit_and_release(self):
         ticket = await self.register_task(
             "unit test", "alice", size=32 * queue._MIB
