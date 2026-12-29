@@ -1459,7 +1459,6 @@ async def _run_scheduled_directory_archive_refresh(key: tuple[str, int]) -> None
             )
             if delay > 0:
                 await asyncio.sleep(delay)
-            _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
 
             from core.ingestion.queue import (
                 enqueue_background_ingestion_task, ingestion_upload_slot,
@@ -1488,6 +1487,10 @@ async def _run_scheduled_directory_archive_refresh(key: tuple[str, int]) -> None
                         if ticket.root is None:
                             raise RuntimeError("Preview maintenance task has no staging root")
                         ticket.root.mkdir(parents=True, exist_ok=True)
+                        # Absorb every save that arrived while this low-priority
+                        # ticket was waiting behind normal transfers. A save after
+                        # this point is retained for one follow-up generation.
+                        _DIRECTORY_PREVIEW_REFRESH_PENDING.discard(key)
                         # Reuse matching assets from the last generation; only
                         # new, changed, or invalid entries need actual processing.
                         await refresh_directory_archive_by_id(
