@@ -390,7 +390,7 @@ async def _queue_positions() -> dict[str, int]:
 
 
 async def _schedule() -> None:
-    """Run exactly one transfer task at a time in strict FIFO order."""
+    """Run one transfer at a time; user-facing FIFO work precedes maintenance."""
     while True:
         try:
             async with _admission:
