@@ -197,16 +197,35 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
                     or metadata_record.get("preview_error")
                 ):
                     continue
+                kind = str(record.get("kind") or metadata_record.get("kind") or "").casefold()
+                # A metadata JSON without its visible preview assets is incomplete.
+                # Treat it as missing so --retry regenerates it instead of silently
+                # preserving a card that the frontend must label PREVIEW UNAVAILABLE.
+                required_assets = {
+                    "video": ("thumbnail", "video_preview"),
+                    "image": ("thumbnail",),
+                    "pdf": ("thumbnail",),
+                    "presentation": ("thumbnail",),
+                    "text": ("text_preview",),
+                }.get(kind, ())
                 record_assets: dict[str, bytes] = {}
                 for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
                     member = record.get(key)
                     if not member:
+                        if key in required_assets:
+                            raise ValueError(f"Missing required {key} asset for file_id={file_id}")
                         continue
                     safe = _safe_member(member)
                     info = zipped.getinfo(safe)
-                    if info.file_size > MAX_PREVIEW_ASSET_BYTES:
-                        raise ValueError(f"Archive asset too large for file_id={file_id}")
-                    record_assets[safe] = zipped.read(info)
+                    if info.file_size <= 0 or info.file_size > MAX_PREVIEW_ASSET_BYTES:
+                        raise ValueError(f"Invalid archive asset size for file_id={file_id}: {key}")
+                    payload = zipped.read(info)
+                    if not payload:
+                        raise ValueError(f"Empty archive asset for file_id={file_id}: {key}")
+                    record_assets[safe] = payload
+                metadata_path = _safe_member(record.get("metadata") or "")
+                if metadata_path not in record_assets:
+                    raise ValueError(f"Missing metadata payload for file_id={file_id}")
                 records[file_id] = record
                 assets.update(record_assets)
             except Exception:
