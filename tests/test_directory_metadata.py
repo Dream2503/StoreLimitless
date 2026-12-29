@@ -689,9 +689,9 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
     )
     assert concat_command[concat_command.index("-fps_mode") + 1] == "vfr"
     assert not any("fps=24" in argument for argument in concat_command)
-    assert not any(
-        "-map" in command and command[command.index("-map") + 1] == "0:0"
-        for command in commands if command[0] == "ffmpeg"
+    assert all(
+        command[command.index("-map") + 1] == "0:1"
+        for command in sample_commands
     )
 
 
@@ -773,10 +773,9 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
         command[command.index("-fps_mode") + 1] == "passthrough"
         for command in video_commands
     )
-    # The first stream is attached cover art, so every sample must map the
-    # second (playable) video stream selected from FFprobe metadata.
+    # This fixture contains one playable video stream at input stream index 0.
     assert all(
-        command[command.index("-map") + 1] == "0:1"
+        command[command.index("-map") + 1] == "0:0"
         for command in video_commands
     )
     assert record["video_metadata"]["preview_mode"] == "sampled_montage"
