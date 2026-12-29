@@ -43,14 +43,12 @@ def test_new_file_preview_scheduling_is_centralized_after_durable_file_insert():
         and isinstance(node.func, ast.Name)
         and node.func.id == "schedule_directory_archive_refresh"
     ]
-    insert_calls = [
-        node for node in ast.walk(save)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "_save_to_database"
-    ]
-    assert calls and insert_calls
-    assert min(node.lineno for node in calls) > min(node.lineno for node in insert_calls)
+    save_source = ast.get_source_segment(source, save)
+    assert calls and save_source is not None
+    assert "await to_thread(self._save_to_database)" in save_source
+    assert save_source.index("await to_thread(self._save_to_database)") < save_source.index(
+        "schedule_directory_archive_refresh"
+    )
 
     # Upload/import entrypoints use File.save(); they must not start a second
     # source-specific preview worker alongside the shared post-insert hook.
@@ -172,12 +170,19 @@ async def test_preview_job_marks_directory_processing_for_first_generation(monke
     statements = []
     cached_directory = SimpleNamespace(metadata={})
 
+    class FakeResult:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
     class FakeConnection:
         def execute(self, query, params):
             statements.append((query, params))
             if "SELECT metadata FROM public.directories" in query:
-                return {"metadata": {"schema_version": 2, "status": "empty", "archives": []}}
-            return None
+                return FakeResult({"metadata": {"schema_version": 2, "status": "empty", "archives": []}})
+            return FakeResult()
 
         def commit(self):
             return None
