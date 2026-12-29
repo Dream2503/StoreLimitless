@@ -28,6 +28,7 @@ import tempfile
 from core.directory_metadata import (
     _kind,
     MAX_PREVIEW_ASSET_BYTES,
+    VIDEO_PREVIEW_CONTRACT_VERSION,
     BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
     generate_range_video_preview,
     build_directory_archives,
@@ -226,6 +227,16 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
                 metadata_path = _safe_member(record.get("metadata") or "")
                 if metadata_path not in record_assets:
                     raise ValueError(f"Missing metadata payload for file_id={file_id}")
+                if kind == "video":
+                    video_member = _safe_member(record.get("video_preview") or "")
+                    preview_payload = record_assets.get(video_member)
+                    if record.get("video_preview") != metadata_record.get("video_preview"):
+                        raise ValueError(f"Video preview manifest mismatch for file_id={file_id}")
+                    if not _valid_archived_video_preview(metadata_record, preview_payload or b""):
+                        raise ValueError(
+                            f"Stale or invalid video montage for file_id={file_id}; "
+                            "requires the current nine-sample/source-FPS preview contract"
+                        )
                 records[file_id] = record
                 assets.update(record_assets)
             except Exception:
@@ -245,6 +256,130 @@ def _prune_retry_assets(records: dict[int, dict], assets: dict[str, bytes]) -> d
         if record.get(key)
     }
     return {name: payload for name, payload in assets.items() if name in required}
+
+
+
+
+def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes) -> bool:
+    """Validate the video preview contract and probe the actual archived MP4.
+
+    A non-empty video asset is not enough: older archives can contain a
+    one-second or truncated montage while still looking structurally complete.
+    """
+    from fractions import Fraction
+    from core.directory_metadata import _run
+
+    video_metadata = metadata_record.get("video_metadata")
+    if not isinstance(video_metadata, dict):
+        return False
+    if video_metadata.get("preview_contract_version") != VIDEO_PREVIEW_CONTRACT_VERSION:
+        return False
+    if video_metadata.get("frame_rate_policy") != "source_passthrough_vfr":
+        return False
+    if (metadata_record.get("preview_warnings") or {}).get("video_preview"):
+        return False
+    if metadata_record.get("video_preview") is None or not preview_payload:
+        return False
+
+    try:
+        source_duration = float(video_metadata.get("duration_seconds") or 0)
+        declared_duration = float(video_metadata.get("preview_duration_seconds") or 0)
+        declared_frame_count = int(video_metadata.get("preview_frame_count") or 0)
+        sample_counts = [
+            int(value) for value in video_metadata.get("sample_frame_counts") or []
+        ]
+        sample_durations = [
+            float(value)
+            for value in video_metadata.get("sample_actual_durations_seconds") or []
+        ]
+        if source_duration <= 0 or declared_duration <= 0 or declared_frame_count <= 0:
+            return False
+        if sum(sample_counts) != declared_frame_count or any(value <= 0 for value in sample_counts):
+            return False
+
+        if source_duration > 9.0:
+            timestamps = video_metadata.get("sample_timestamps_seconds") or []
+            methods = video_metadata.get("sample_selection_methods") or []
+            if video_metadata.get("preview_mode") != "sampled_montage":
+                return False
+            if (
+                int(video_metadata.get("requested_samples") or 0) != 9
+                or int(video_metadata.get("completed_samples") or 0) != 9
+                or video_metadata.get("failed_samples")
+                or len(timestamps) != 9
+                or len(methods) != 9
+                or len(sample_counts) != 9
+                or len(sample_durations) != 9
+            ):
+                return False
+            parsed_timestamps = [float(value) for value in timestamps]
+            if any(value < 0 or value > source_duration - 1.0 + 0.01 for value in parsed_timestamps):
+                return False
+            if any(
+                parsed_timestamps[index + 1] - parsed_timestamps[index] < 0.999
+                for index in range(8)
+            ):
+                return False
+            if any(abs(value - 1.0) > 0.05 for value in sample_durations):
+                return False
+            if abs(declared_duration - 9.0) > 0.15:
+                return False
+        else:
+            if video_metadata.get("preview_mode") != "full_video":
+                return False
+            if len(sample_counts) != 1 or len(sample_durations) != 1:
+                return False
+            if abs(declared_duration - source_duration) > max(0.25, source_duration * 0.02):
+                return False
+
+        if shutil.which("ffprobe") is None:
+            return False
+        with tempfile.TemporaryDirectory(prefix="sl-retry-video-check-") as temporary:
+            preview_path = Path(temporary) / "preview.mp4"
+            preview_path.write_bytes(preview_payload)
+            result = _run([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_read_frames:format=duration",
+                "-of", "json", str(preview_path),
+            ], timeout=45)
+            data = json.loads(result.stdout.decode("utf-8", "replace"))
+
+        streams = data.get("streams") or []
+        if (
+            not streams
+            or not streams[0].get("width")
+            or not streams[0].get("height")
+        ):
+            return False
+        actual_duration = float((data.get("format") or {}).get("duration") or 0)
+        actual_frame_count = int(streams[0].get("nb_read_frames") or 0)
+        if actual_duration <= 0 or actual_frame_count != declared_frame_count:
+            return False
+
+        if source_duration > 9.0:
+            if abs(actual_duration - 9.0) > 0.15:
+                return False
+        elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
+            return False
+
+        source_rate_raw = video_metadata.get("source_r_frame_rate") or video_metadata.get("source_frame_rate")
+        output_rate_raw = streams[0].get("r_frame_rate") or streams[0].get("avg_frame_rate")
+        if source_rate_raw and output_rate_raw:
+            try:
+                source_rate = float(Fraction(str(source_rate_raw)))
+                output_rate = float(Fraction(str(output_rate_raw)))
+            except (ValueError, ZeroDivisionError):
+                source_rate = output_rate = 0.0
+            if source_rate > 0 and output_rate > 0:
+                # The output must retain the source's nominal cadence. This
+                # catches old 24-FPS conversions of 30/60-FPS source material.
+                if abs(output_rate - source_rate) / source_rate > 0.05:
+                    return False
+        return True
+    except Exception:
+        return False
 
 
 def _metadata_only_source(file_id: int, root: Path) -> Path:
@@ -333,7 +468,7 @@ async def _stage_retry_file(file, root: Path, staged_video_assets: Path, directo
 
 
 async def _retry_directory(row, args: argparse.Namespace) -> str:
-    """Reconcile existing archive members and regenerate only missing/invalid files."""
+    """Reconcile archives and regenerate every missing, stale, or invalid file preview."""
     from backend.database.models import Directory, File
     from core.directory_archive_manager import _pack
 
