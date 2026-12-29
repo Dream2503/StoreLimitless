@@ -591,13 +591,35 @@ def _run_video_thumbnail_preview_test(
         commands.append(command)
         if command[0] == "ffprobe":
             target = str(command[-1])
-            encoded_duration = (
-                "9.0" if target.endswith("/preview.mp4")
-                else "1.0" if target.endswith(".mp4") and target != "http://127.0.0.1:45678/source.mkv"
-                else str(duration)
-            )
+            is_encoded_asset = "-count_frames" in command
+            if is_encoded_asset:
+                encoded_duration = (
+                    "9.0" if target.endswith("/preview.mp4")
+                    else "1.0" if target.endswith(".mp4")
+                    else str(duration)
+                )
+                source_video = next(
+                    (
+                        stream for stream in streams
+                        if stream.get("codec_type") == "video"
+                        and int((stream.get("disposition") or {}).get("attached_pic") or 0) != 1
+                    ),
+                    streams[0] if streams else {},
+                )
+                rate = source_video.get("avg_frame_rate") or "24/1"
+                nominal_rate = source_video.get("r_frame_rate") or rate
+                frame_count = "9" if target.endswith("/preview.mp4") else "1"
+                encoded_streams = [{
+                    "codec_type": "video", "width": 426, "height": 240,
+                    "avg_frame_rate": rate, "r_frame_rate": nominal_rate,
+                    "nb_read_frames": frame_count,
+                }]
+                return type("Result", (), {"stdout": json.dumps({
+                    "format": {"duration": encoded_duration},
+                    "streams": encoded_streams,
+                }).encode()})()
             return type("Result", (), {"stdout": json.dumps({
-                "format": {"duration": encoded_duration},
+                "format": {"duration": str(duration)},
                 "streams": streams,
             }).encode()})()
         if "-dump_attachment:t" in command:
@@ -612,6 +634,10 @@ def _run_video_thumbnail_preview_test(
     monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
     monkeypatch.setattr(metadata, "_run", fake_run)
     monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+    monkeypatch.setattr(
+        metadata, "_select_scene_sample_times",
+        lambda _url, _duration, anchors: (list(anchors), ["timeline_fallback"] * len(anchors)),
+    )
     async def fake_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
@@ -744,7 +770,9 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
     assert len(montage_commands) == 1
     assert "-c:v" in montage_commands[0]
     assert montage_commands[0][montage_commands[0].index("-c:v") + 1] == "libx264"
-    assert "setpts=N/(24*TB)" in montage_commands[0][montage_commands[0].index("-vf") + 1]
+    assert montage_commands[0][montage_commands[0].index("-fps_mode") + 1] == "vfr"
+    assert "-r" not in montage_commands[0]
+    assert not any(argument.startswith("fps=") for argument in montage_commands[0])
 
 
 def test_backfill_does_not_resolve_public_share_urls():
@@ -1346,3 +1374,103 @@ def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monk
     assert any(item["stage"] == "skipped_existing" and item["processed"] == 1 and item["skipped"] == 1 for item in progress)
     assert any(item["stage"] == "file_complete" and item["processed"] == 2 and item["skipped"] == 1 for item in progress)
     assert progress[-1]["stage"] == "complete"
+
+
+
+def test_scene_selection_prefers_distinct_scene_changes_and_falls_back_safely(monkeypatch):
+    import core.directory_metadata as metadata
+
+    calls = []
+
+    def fake_run(command, *, timeout=45):
+        calls.append(command)
+        return type(
+            "Result", (),
+            {"stderr": b"frame:0 pts_time:0.250\\nframe:1 pts_time:0.600\\n"},
+        )()
+
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    anchors = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]
+    selected, methods = metadata._select_scene_sample_times(
+        "http://127.0.0.1:45678/source.mp4", 20.0, anchors,
+    )
+
+    assert len(calls) == 9
+    assert len(selected) == 9
+    assert all(method == "scene_change" for method in methods)
+    assert all(selected[index + 1] - selected[index] >= 1.0 for index in range(8))
+    assert all(0 <= value <= 19 for value in selected)
+    assert all("-r" not in command for command in calls)
+
+
+def test_scene_selection_falls_back_to_timeline_when_no_scene_is_detected(monkeypatch):
+    import core.directory_metadata as metadata
+
+    monkeypatch.setattr(
+        metadata, "_run",
+        lambda *_args, **_kwargs: type("Result", (), {"stderr": b""})(),
+    )
+    anchors = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]
+    selected, methods = metadata._select_scene_sample_times("source", 20.0, anchors)
+
+    assert selected == anchors
+    assert methods == ["timeline_fallback"] * 9
+
+
+def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monkeypatch):
+    import scripts.backfill_directory_metadata as backfill
+    import core.directory_metadata as metadata
+
+    monkeypatch.setattr(backfill.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    probe_state = {"duration": "9.0", "frames": "270", "rate": "30/1"}
+
+    def fake_run(command, *, timeout=45):
+        return type("Result", (), {"stdout": json.dumps({
+            "format": {"duration": probe_state["duration"]},
+            "streams": [{
+                "codec_type": "video", "width": 426, "height": 240,
+                "avg_frame_rate": probe_state["rate"],
+                "r_frame_rate": probe_state["rate"],
+                "nb_read_frames": probe_state["frames"],
+            }],
+        }).encode()})()
+
+    monkeypatch.setattr(metadata, "_run", fake_run)
+    video_metadata = {
+        "preview_contract_version": metadata.VIDEO_PREVIEW_CONTRACT_VERSION,
+        "frame_rate_policy": "source_passthrough_vfr",
+        "duration_seconds": 120.0,
+        "preview_mode": "sampled_montage",
+        "requested_samples": 9,
+        "completed_samples": 9,
+        "failed_samples": [],
+        "sample_timestamps_seconds": [2, 4, 6, 8, 10, 12, 14, 16, 18],
+        "sample_selection_methods": ["scene_change"] * 9,
+        "sample_frame_counts": [30] * 9,
+        "sample_actual_durations_seconds": [1.0] * 9,
+        "preview_duration_seconds": 9.0,
+        "preview_frame_count": 270,
+        "source_frame_rate": "30/1",
+        "source_r_frame_rate": "30/1",
+    }
+    record = {
+        "video_preview": "files/7/preview.mp4",
+        "video_metadata": video_metadata,
+    }
+
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is True
+
+    # The actual MP4 probe, not its sidecar metadata, catches short previews.
+    probe_state["duration"] = "1.0"
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
+
+    # It also catches an old conversion that silently forced 24 FPS.
+    probe_state.update(duration="9.0", frames="216", rate="24/1")
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
+
+    # Legacy metadata lacking the new contract is invalid even if an asset exists.
+    legacy_record = {
+        "video_preview": "files/7/preview.mp4",
+        "video_metadata": {"duration_seconds": 120, "preview_mode": "sampled_montage"},
+    }
+    assert backfill._valid_archived_video_preview(legacy_record, b"mp4-bytes") is False
