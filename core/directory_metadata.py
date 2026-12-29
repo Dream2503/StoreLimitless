@@ -153,7 +153,7 @@ def _preview_plan(duration: float) -> tuple[str, list[tuple[float, float]]]:
     """Use the entire low-resolution video up to 9 seconds; montage longer videos."""
     if duration <= 0:
         return "none", []
-    if duration <= SHORT_VIDEO_PREVIEW_MAX_SECONDS:
+    if duration < SHORT_VIDEO_PREVIEW_MAX_SECONDS:
         return "full_video", [(0.0, duration)]
     return "sampled_montage", [
         (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in _sample_times(duration)
