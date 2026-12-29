@@ -176,6 +176,7 @@ class IngestionUploadTicket:
     queued_at: float = field(default_factory=time)
     shared_unknown: bool = False
     manager_task: bool = False
+    low_priority: bool = False
 
 
 def staging_root(fallback: Path) -> Path:
@@ -398,7 +399,17 @@ async def _schedule() -> None:
                 # drain and its staging root has been cleaned.
                 if not _active_leases:
                     while _waiting:
-                        candidate, ticket = next(iter(_waiting.items()))
+                        # User-facing transfers retain FIFO order and always
+                        # run before deferred maintenance work such as preview archives.
+                        preferred = next(
+                            ((tid, queued) for tid, queued in _waiting.items()
+                             if not queued.low_priority),
+                            None,
+                        )
+                        candidate, ticket = (
+                            preferred if preferred is not None
+                            else next(iter(_waiting.items()))
+                        )
                         if ticket.closed or ticket.ready is None or ticket.ready.done():
                             _waiting.pop(candidate, None)
                             continue
@@ -512,7 +523,8 @@ async def _enqueue_ingestion_ticket(label: str = "upload", username: str = "",
                                    *, size: int | None = None, ticket_id: str | None = None,
                                    root: Path | None = None,
                                    shared_unknown: bool = False,
-                                   independent: bool = False) -> IngestionUploadTicket:
+                                   independent: bool = False,
+                                   low_priority: bool = False) -> IngestionUploadTicket:
     inherited = _held.get()
     if inherited is not None and not independent:
         return IngestionUploadTicket(inherited.ticket_id, claimed=True, inherited=True)
@@ -526,7 +538,8 @@ async def _enqueue_ingestion_ticket(label: str = "upload", username: str = "",
     size = None if size is None else max(0, int(size))
     ticket = IngestionUploadTicket(tid, label=str(label)[:160],
                                    username=username, size=size, root=root,
-                                   shared_unknown=shared_unknown)
+                                   shared_unknown=shared_unknown,
+                                   low_priority=bool(low_priority))
     ticket.ready = get_running_loop().create_future()
     async with _admission:
         if tid in _waiting or tid in _active_leases:
@@ -606,6 +619,16 @@ async def _ingestion_upload_slot(ticket: IngestionUploadTicket) -> AsyncIterator
             # Fail closed: leave the active lease in the registry so another
             # task cannot consume space still occupied by an undeleted artifact.
             raise RuntimeError("Staging cleanup failed; disk reservation retained") from cleanup_error
+
+
+async def enqueue_background_ingestion_task(
+    label: str, username: str = "", *, root: Path | None = None,
+) -> IngestionUploadTicket:
+    """Queue hidden maintenance work behind every waiting user-facing transfer."""
+    return await _enqueue_ingestion_ticket(
+        label, username, size=0, root=root,
+        independent=True, low_priority=True,
+    )
 
 
 async def enqueue_ingestion_upload(label: str = "upload", username: str = "", *,
