@@ -594,7 +594,8 @@ def _run_video_thumbnail_preview_test(
             is_encoded_asset = "-count_frames" in command
             if is_encoded_asset:
                 encoded_duration = (
-                    "9.0" if target.endswith("/preview.mp4")
+                    "9.0" if target.endswith("/preview.mp4") and duration > 9.0
+                    else str(duration) if target.endswith("/preview.mp4")
                     else "1.0" if target.endswith(".mp4")
                     else str(duration)
                 )
@@ -759,10 +760,22 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
         command for command in commands
         if command[0] == "ffmpeg" and "-map" in command and command[-1].endswith(".mp4")
     ]
-    assert len(video_commands) == 1
-    assert video_commands[0][video_commands[0].index("-t") + 1] == "1.000000"
-    assert "-r" not in video_commands[0]
-    assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
+    assert len(video_commands) == 9
+    assert all(
+        command[command.index("-t") + 1] == "1.000000"
+        for command in video_commands
+    )
+    assert all("-r" not in command for command in video_commands)
+    assert all(
+        command[command.index("-fps_mode") + 1] == "passthrough"
+        for command in video_commands
+    )
+    # The first stream is attached cover art, so every sample must map the
+    # second (playable) video stream selected from FFprobe metadata.
+    assert all(
+        command[command.index("-map") + 1] == "0:1"
+        for command in video_commands
+    )
     assert record["video_metadata"]["preview_mode"] == "sampled_montage"
     montage_commands = [
         command for command in commands
