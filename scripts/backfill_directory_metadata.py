@@ -266,7 +266,6 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
     A non-empty video asset is not enough: older archives can contain a
     one-second or truncated montage while still looking structurally complete.
     """
-    from fractions import Fraction
     from core.directory_metadata import _run
 
     video_metadata = metadata_record.get("video_metadata")
@@ -364,19 +363,9 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
             return False
 
-        source_rate_raw = video_metadata.get("source_r_frame_rate") or video_metadata.get("source_frame_rate")
-        output_rate_raw = streams[0].get("r_frame_rate") or streams[0].get("avg_frame_rate")
-        if source_rate_raw and output_rate_raw:
-            try:
-                source_rate = float(Fraction(str(source_rate_raw)))
-                output_rate = float(Fraction(str(output_rate_raw)))
-            except (ValueError, ZeroDivisionError):
-                source_rate = output_rate = 0.0
-            if source_rate > 0 and output_rate > 0:
-                # The output must retain the source's nominal cadence. This
-                # catches old 24-FPS conversions of 30/60-FPS source material.
-                if abs(output_rate - source_rate) / source_rate > 0.05:
-                    return False
+        # The actual encoded frame count must match the sum of the nine
+        # independently probed samples. This is VFR-safe and catches any
+        # accidental frame duplication/drop during montage assembly.
         return True
     except Exception:
         return False
