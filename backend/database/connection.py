@@ -27,6 +27,7 @@ else:
     POOL: ConnectionPool[Connection[dict[str, int | str | datetime | None]]] = ConnectionPool(
         DATABASE_URL,
         kwargs={"row_factory": dict_row, "connect_timeout": 10},
+        open=False,
     )
 
 def _schema_ready(connection) -> bool:
