@@ -390,6 +390,31 @@ def test_discord_range_source_requires_explicit_byte_ranges():
     asyncio.run(run())
 
 
+def test_discord_range_source_preserves_mp4_extension_and_mime_type(monkeypatch):
+    import asyncio
+    from aiohttp import ClientSession
+    from core.discord_storage import Discord
+    from core.directory_metadata import DiscordRangeVideoSource
+
+    monkeypatch.setattr(Discord, "MAX_SIZE", 1024)
+
+    class FakeFile:
+        name = "sample.mp4"
+        type = "video/mp4"
+        size = 16
+
+    async def run():
+        source = DiscordRangeVideoSource(FakeFile())
+        async with source:
+            assert source.url.endswith("/source.mp4")
+            async with ClientSession() as session:
+                async with session.head(source.url) as response:
+                    assert response.status == 200
+                    assert response.headers["Content-Type"].startswith("video/mp4")
+                    assert response.headers["Accept-Ranges"] == "bytes"
+
+    asyncio.run(run())
+
 def test_discord_range_source_downloads_each_storage_part_once(monkeypatch):
     import asyncio
     from core.discord_storage import Discord
