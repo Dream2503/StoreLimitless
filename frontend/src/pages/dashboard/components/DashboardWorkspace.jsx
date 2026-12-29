@@ -78,6 +78,59 @@ export default function DashboardWorkspace(props) {
         }
     });
     const [hoveredPreviewId, setHoveredPreviewId] = useState(null);
+    const [mobileVisiblePreviewIds, setMobileVisiblePreviewIds] = useState(() => new Set());
+    const mobilePreviewObserverRef = useRef(null);
+    const mobilePreviewNodesRef = useRef(new Map());
+    const mobilePreviewVisibleIdsRef = useRef(new Set());
+    const isTouchLayout = typeof window !== "undefined"
+        && window.matchMedia("(max-width: 767px), (pointer: coarse)").matches;
+
+    const observeMobilePreviewCard = useCallback((fileId, node) => {
+        const key = String(fileId);
+        const previous = mobilePreviewNodesRef.current.get(key);
+        if (previous && previous !== node) mobilePreviewObserverRef.current?.unobserve(previous);
+        if (!node) {
+            if (previous) mobilePreviewObserverRef.current?.unobserve(previous);
+            mobilePreviewNodesRef.current.delete(key);
+            mobilePreviewVisibleIdsRef.current.delete(key);
+            setMobileVisiblePreviewIds(current => {
+                if (!current.has(key)) return current;
+                const next = new Set(current);
+                next.delete(key);
+                return next;
+            });
+            return;
+        }
+
+        mobilePreviewNodesRef.current.set(key, node);
+        if (!isTouchLayout || typeof IntersectionObserver === "undefined") return;
+        if (!mobilePreviewObserverRef.current) {
+            mobilePreviewObserverRef.current = new IntersectionObserver(entries => {
+                setMobileVisiblePreviewIds(current => {
+                    const next = new Set(current);
+                    let changed = false;
+                    for (const entry of entries) {
+                        const id = String(entry.target.dataset.mobilePreviewId || "");
+                        if (!id) continue;
+                        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) {
+                            if (!next.has(id)) { next.add(id); changed = true; }
+                        } else if (next.delete(id)) changed = true;
+                    }
+                    mobilePreviewVisibleIdsRef.current = next;
+                    return changed ? next : current;
+                });
+            }, {root: null, threshold: [0, 0.25, 0.5]});
+        }
+        node.dataset.mobilePreviewId = key;
+        mobilePreviewObserverRef.current.observe(node);
+    }, [isTouchLayout]);
+
+    useEffect(() => () => {
+        mobilePreviewObserverRef.current?.disconnect();
+        mobilePreviewObserverRef.current = null;
+        mobilePreviewNodesRef.current.clear();
+        mobilePreviewVisibleIdsRef.current.clear();
+    }, []);
 
     const fileListScrollRef = useRef(null);
     const resetFavoriteFileListScroll = useCallback(node => {
@@ -629,12 +682,14 @@ export default function DashboardWorkspace(props) {
                                 const preview = file.preview || {};
                                 const assets = file.preview_assets || {};
                                 const isHovered = String(hoveredPreviewId) === String(file.id);
-                                const isPreviewActive = isHovered;
+                                const isMobilePreviewVisible = isTouchLayout && mobileVisiblePreviewIds.has(String(file.id));
+                                const isPreviewActive = isMobilePreviewVisible || (!isTouchLayout && isHovered);
                                 const thumbnail = assets.thumbnail;
                                 const videoPreview = assets.video_preview;
                                 const textPreview = preview.text_preview_content;
                                 const descriptionLabel = formatFileDescription(file.description);
                                 return <div key={file.id}
+                                    ref={node => observeMobilePreviewCard(file.id, node)}
                                     data-selection-id={itemKey}
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
@@ -647,14 +702,14 @@ export default function DashboardWorkspace(props) {
                                         openSelectedItem(selectionItem);
                                     }}
                                     onPointerEnter={(event) => {
-                                        if (event.pointerType !== "mouse") return;
+                                        if (event.pointerType !== "mouse" || isTouchLayout) return;
                                         setHoveredPreviewId(file.id);
                                         if (assets.video_preview_url && !videoPreview) {
                                             void onLoadVideoPreview?.(file);
                                         }
                                     }}
                                     onPointerLeave={(event) => {
-                                        if (event.pointerType === "mouse") setHoveredPreviewId(null);
+                                        if (event.pointerType === "mouse" && !isTouchLayout) setHoveredPreviewId(null);
                                     }}
                                     className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
@@ -666,8 +721,8 @@ export default function DashboardWorkspace(props) {
                                         {videoPreview && (!thumbnail || isPreviewActive) && <video key={videoPreview} src={videoPreview}
                                             ref={(node) => {
                                                 if (!node) return;
-                                                // Each visible card owns an independent looping preview.
-                                                // The element is mounted only while its card is active.
+                                                // Only an on-screen mobile card or the desktop-hovered card plays.
+                                                // Off-screen cards remain paused to avoid competing streams.
                                                 node.loop = true;
                                                 node.muted = true;
                                                 node.playsInline = true;
