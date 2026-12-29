@@ -595,7 +595,7 @@ async def generate_range_video_preview(
                                 try:
                                     validation = await asyncio.to_thread(_run, [
                                         "ffprobe", "-v", "error", "-select_streams", "v:0",
-                                        "-show_entries", "stream=codec_type,width,height:format=duration",
+                                        "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:format=duration",
                                         "-of", "json", str(clip),
                                     ], timeout=30)
                                     validation_data = json.loads(
@@ -604,6 +604,13 @@ async def generate_range_video_preview(
                                     video_streams = validation_data.get("streams") or []
                                     if not video_streams or not video_streams[0].get("width") or not video_streams[0].get("height"):
                                         raise RuntimeError("sample contains no valid video stream")
+                                    encoded_duration = float(
+                                        (validation_data.get("format") or {}).get("duration") or 0
+                                    )
+                                    if preview_mode == "sampled_montage" and abs(encoded_duration - 1.0) > 0.12:
+                                        raise RuntimeError(
+                                            f"sample duration is {encoded_duration:.3f}s; expected 1.000s"
+                                        )
                                 except Exception as validation_error:
                                     clip.unlink(missing_ok=True)
                                     if not retry:
@@ -679,6 +686,13 @@ async def generate_range_video_preview(
                     clips.sort(key=lambda item: int(item.stem))
                     if not clips:
                         raise RuntimeError("FFmpeg could not produce any preview clips after retrying failed samples")
+                    if preview_mode == "sampled_montage" and (
+                        len(clips) != 9 or failed_samples or len(preview_segments) != 9
+                    ):
+                        raise RuntimeError(
+                            "Incomplete video montage: expected 9 validated one-second samples, "
+                            f"got {len(clips)} clips and {len(failed_samples)} failed samples"
+                        )
                     record["video_metadata"]["requested_samples"] = len(preview_segments)
                     record["video_metadata"]["completed_samples"] = len(clips)
                     record["video_metadata"]["failed_samples"] = [item[0] for item in failed_samples]
@@ -702,15 +716,33 @@ async def generate_range_video_preview(
                         await asyncio.to_thread(_run, [
                             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                             "-f", "concat", "-safe", "0", "-i", str(concat),
-                            # Re-encode the joined montage onto one continuous,
-                            # constant-frame-rate timeline. Stream-copying independently
-                            # encoded one-second MP4s can preserve mismatched timestamps
-                            # and make browsers repeat/freeze on the first segment.
-                            "-an", "-vf", "fps=24,setpts=N/(24*TB)",
+                            # Preserve the source frame cadence. The individual
+                            # clips were encoded with passthrough timestamps; VFR output
+                            # avoids silently forcing 24 FPS during concatenation.
+                            "-an", "-fps_mode", "vfr",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
                             "-pix_fmt", "yuv420p", "-threads", "1",
                             "-movflags", "+faststart", str(preview),
                         ], timeout=180)
+                        final_probe = await asyncio.to_thread(_run, [
+                            "ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=avg_frame_rate,r_frame_rate:format=duration",
+                            "-of", "json", str(preview),
+                        ], timeout=30)
+                        final_data = json.loads(final_probe.stdout.decode("utf-8", "replace"))
+                        final_duration = float((final_data.get("format") or {}).get("duration") or 0)
+                        expected_duration = float(len(clips))
+                        if preview_mode == "sampled_montage" and abs(final_duration - expected_duration) > 0.2:
+                            preview.unlink(missing_ok=True)
+                            raise RuntimeError(
+                                f"Montage duration is {final_duration:.3f}s; "
+                                f"expected approximately {expected_duration:.3f}s"
+                            )
+                        record["video_metadata"]["preview_duration_seconds"] = final_duration
+                        record["video_metadata"]["preview_frame_rate"] = (
+                            (final_data.get("streams") or [{}])[0].get("avg_frame_rate")
+                            or (final_data.get("streams") or [{}])[0].get("r_frame_rate")
+                        )
                     report("thumbnail_started")
                     thumbnail = root / "thumbnail.webp"
                     # The preview samples are already local. Extracting embedded
