@@ -645,6 +645,18 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
         monkeypatch, tmp_path, streams, 999, "generated_frame",
     )
     assert thumbnail_command[thumbnail_command.index("-i") + 1].endswith("00.mp4")
+    sample_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and "-t" in command and "1.000000" in command
+    ]
+    assert len(sample_commands) == 9
+    assert all(command[command.index("-fps_mode") + 1] == "passthrough" for command in sample_commands)
+    concat_command = next(
+        command for command in commands
+        if command[0] == "ffmpeg" and "-f" in command and command[command.index("-f") + 1] == "concat"
+    )
+    assert concat_command[concat_command.index("-fps_mode") + 1] == "vfr"
+    assert not any("fps=24" in argument for argument in concat_command)
     assert not any(
         "-map" in command and command[command.index("-map") + 1] == "0:0"
         for command in commands if command[0] == "ffmpeg"
