@@ -21,7 +21,7 @@ def test_cloud_mode_keeps_python_listeners_private_behind_caddy():
     assert 'frontend_bind_host = "127.0.0.1"' in source
     assert "frontend_bind_port = 5174" in source
     assert "Caddy HTTPS :8000 -> loopback :8001" in source
-    assert "Caddy HTTP :5173 -> loopback :5174" in source
+    assert "Caddy HTTPS :5173 -> loopback :5174" in source
 
 
 def test_cloud_mode_builds_and_serves_the_react_frontend_on_the_vm():
