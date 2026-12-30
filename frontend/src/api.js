@@ -57,8 +57,8 @@ const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGI
 let lastDiscoveryAttemptAt = null;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
+let candidateTunnelPending = false;
 let recoveryPromise = null;
-let nativeFetchForRecovery = null;
 const RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS;
 
 /**
@@ -148,29 +148,24 @@ export async function initializeApiUrl({force = false} = {}) {
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
-            const candidateOrigin = validateTunnelUrl(payload?.api_url);
+            // The backend is the sole authority for public tunnel health. It
+            // publishes active_api_url only after its public /health check passes.
+            // api_url may be an unpublished candidate, so never connect to it.
             const activeOrigin = payload?.active_api_url
                 ? validateTunnelUrl(payload.active_api_url)
-                : "";
-            const probeFetch = nativeFetchForRecovery || window.fetch.bind(window);
+                : payload?.candidate === true
+                    ? ""
+                    : validateTunnelUrl(payload?.api_url);
 
-            // The registry publishes a candidate immediately, but clients only
-            // switch after the candidate's public health endpoint is reachable.
-            if (await probeTunnelHealth(candidateOrigin, probeFetch)) {
-                API_URL = candidateOrigin;
-                activeTunnelOrigin = candidateOrigin;
+            candidateTunnelPending = payload?.candidate === true;
+            if (!activeOrigin) {
+                activeTunnelOrigin = "";
+                API_URL = FALLBACK_API_URL;
                 return API_URL;
             }
 
-            // During Cloudflare edge propagation, retain the last known healthy
-            // endpoint instead of routing requests to an unready candidate.
-            if (activeOrigin && activeOrigin !== candidateOrigin
-                && await probeTunnelHealth(activeOrigin, probeFetch)) {
-                API_URL = activeOrigin;
-                activeTunnelOrigin = activeOrigin;
-                return API_URL;
-            }
-
+            API_URL = activeOrigin;
+            activeTunnelOrigin = activeOrigin;
             return API_URL;
         } catch (error) {
             const message = error?.name === "AbortError"
@@ -197,14 +192,10 @@ export async function initializeApiUrl({force = false} = {}) {
  * @returns {Promise<string>}
  */
 export async function getDirectUploadApiUrl(options = {}) {
-    // Transfer retry code may request forced rediscovery. Verify the selected
-    // backend first, so an isolated upload-status failure does not hit the registry
-    // while the rest of the API remains healthy.
-    if (options.force === true && activeTunnelOrigin) {
-        const currentOrigin = activeTunnelOrigin;
-        if (await probeTunnelHealth(currentOrigin, window.fetch.bind(window))) {
-            return activeTunnelOrigin;
-        }
+    // Reuse the selected, backend-confirmed tunnel unless the caller explicitly
+    // requests rediscovery after a failed transfer request.
+    if (usesDynamicTunnel && activeTunnelOrigin && options.force !== true) {
+        return activeTunnelOrigin;
     }
 
     const resolvedUrl = await initializeApiUrl(options);
@@ -238,54 +229,30 @@ function isTunnelUnavailableResponse(response) {
  * @param {string} failedOrigin
  * @returns {Promise<string>}
  */
-async function probeTunnelHealth(origin, nativeFetch) {
-    if (!origin || origin === STABLE_API_PROXY_ORIGIN) return false;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
-    try {
-        const response = await nativeFetch(new URL("/health", origin).href, {
-            headers: {Accept: "application/json"},
-            credentials: "omit", cache: "no-store", redirect: "error",
-            signal: controller.signal,
-        });
-        const health = response.ok ? await response.json() : null;
-        return health?.service === "StoreLimitless" && health?.status === "ok";
-    } catch {
-        return false;
-    } finally {
-        window.clearTimeout(timeout);
-    }
-}
 
-async function recoverTunnel(failedOrigin, nativeFetch) {
+async function recoverTunnel(failedOrigin) {
     if (!usesDynamicTunnel) return "";
     if (recoveryPromise) return recoveryPromise;
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
 
     recoveryPromise = (async () => {
         while (true) {
-            if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin
-                && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
-                return activeTunnelOrigin;
-            }
-
-            const previousOrigin = activeTunnelOrigin || failedOrigin;
+            // The Worker exposes active_api_url only after the backend's public
+            // health check succeeds. One registry read replaces all browser-side
+            // /health probes, including duplicate candidate/active checks.
             await initializeApiUrl({force: true});
 
-            // initializeApiUrl promotes a candidate only after its public /health
-            // endpoint succeeds, so activeTunnelOrigin is the only valid target.
-            if (activeTunnelOrigin
-                && activeTunnelOrigin !== previousOrigin
-                && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
-                return activeTunnelOrigin;
+            const currentOrigin = activeTunnelOrigin;
+            if (currentOrigin && currentOrigin !== failedOrigin) {
+                return currentOrigin;
             }
 
-            // During first boot the registry may return 503 until the backend
-            // registers its random candidate. During DNS propagation it may return
-            // a candidate that is not healthy yet. Keep retrying without rotating
-            // the backend tunnel or routing API traffic through the Worker.
-            if (activeTunnelOrigin && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
-                return activeTunnelOrigin;
+            // If there is no pending candidate and the registry still names the
+            // same active tunnel, allow one replay against that origin for a
+            // transient gateway failure. If a candidate is pending, wait until
+            // the backend promotes it instead of retrying the old tunnel.
+            if (currentOrigin && !candidateTunnelPending) {
+                return currentOrigin;
             }
 
             await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
@@ -295,7 +262,6 @@ async function recoverTunnel(failedOrigin, nativeFetch) {
     try { return await recoveryPromise; }
     finally { recoveryPromise = null; }
 }
-
 /**
  * Install one transparent fetch recovery layer before React mounts.
  *
@@ -310,7 +276,6 @@ export function installApiFetchRecovery() {
     window.__storeLimitlessFetchRecoveryInstalled = true;
 
     const nativeFetch = window.fetch.bind(window);
-    nativeFetchForRecovery = nativeFetch;
 
     window.fetch = async (input, init) => {
         let request;
@@ -337,7 +302,7 @@ export function installApiFetchRecovery() {
         }
 
         if (!activeTunnelOrigin) {
-            await recoverTunnel("", nativeFetch);
+            await recoverTunnel("");
         }
         if (!activeTunnelOrigin) {
             throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless is still waiting for its random Quick Tunnel.");
@@ -362,7 +327,7 @@ export function installApiFetchRecovery() {
         } catch (error) {
             if (request.signal.aborted || !(error instanceof TypeError)) throw error;
 
-            const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
+            const replacementOrigin = await recoverTunnel(requestOrigin);
             const methodCanBeReplayed = canReplay(request);
             if (request.signal.aborted || !methodCanBeReplayed || !replacementOrigin) throw error;
 
@@ -375,7 +340,7 @@ export function installApiFetchRecovery() {
 
         if (!isTunnelUnavailableResponse(firstResponse)) return firstResponse;
 
-        const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
+        const replacementOrigin = await recoverTunnel(requestOrigin);
         const methodCanBeReplayed = canReplay(request);
         if (request.signal.aborted || !replacementOrigin || !methodCanBeReplayed) return firstResponse;
 
