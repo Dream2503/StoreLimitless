@@ -443,43 +443,19 @@ def _export_table(
 
 
 def create_backup() -> Path:
-    """Compact non-reserved IDs, export all public tables, and overwrite the CSV backup set."""
+    """Export public tables to CSV without changing the live database.
 
+    This is an inspection/export convenience, not a PostgreSQL recovery archive.
+    It deliberately does not compact IDs, rewrite references, reset sequences,
+    or include authentication session rows.
+    """
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    print(
-        "IMPORTANT: Stop the StoreLimitless API and background workers before running this maintenance backup. "
-        "Directory IDs 1..100 and file IDs 1..999 are reserved; only IDs above those ranges may be reassigned."
-    )
     staging_directory = Path(tempfile.mkdtemp(prefix=".backup_staging_", dir=BACKUP_DIR))
-    database_committed = False
 
     try:
         with psycopg.connect(DATABASE_URL) as connection:
             with connection.transaction():
                 connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                connection.execute(
-                    """
-                    LOCK TABLE
-                        public.users,
-                        public.directories,
-                        public.files,
-                        public.file_links
-                    IN ACCESS EXCLUSIVE MODE
-                    """
-                )
-
-                print("Checking and compacting database IDs before backup...")
-                directory_changes = _compact_directory_ids(connection)
-                file_changes = _compact_file_ids(connection)
-
-                if directory_changes or file_changes:
-                    print(
-                        "ID compaction completed. Restart StoreLimitless before serving requests "
-                        "so process-local metadata caches are rebuilt from PostgreSQL."
-                    )
-                else:
-                    print("No non-reserved ID gaps found. Existing IDs were left unchanged.")
-
                 tables = connection.execute(
                     """
                     SELECT table_name
@@ -490,9 +466,7 @@ def create_backup() -> Path:
                     ORDER BY table_name
                     """
                 ).fetchall()
-                # Session credential digests are authentication state, not file
-                # metadata. Never publish them into the repository CSV backups.
-                print(f"Found {len(tables)} non-session public table(s) to export.")
+                print(f"Exporting {len(tables)} non-session public table(s) without modifying PostgreSQL.")
 
                 for index, row in enumerate(tables):
                     _export_table(
@@ -502,33 +476,16 @@ def create_backup() -> Path:
                         index,
                     )
 
-        # Sequence updates happen after the data transaction because PostgreSQL
-        # sequence changes are not rolled back with ordinary table updates.
-        database_committed = True
-        with psycopg.connect(DATABASE_URL) as sequence_connection:
-            with sequence_connection.transaction():
-                _reset_identity_sequence(sequence_connection, DIRECTORY_TABLE)
-                _reset_identity_sequence(sequence_connection, FILE_TABLE)
-
-        # Keep the original single-backup layout: users.csv, directories.csv,
-        # files.csv, etc. Replace each old CSV only after every new export succeeds.
+        # Publish only after every table has been exported successfully.
+        # Existing CSVs are replaced individually; database rows are never changed.
         for staged_file in staging_directory.iterdir():
             if staged_file.is_file():
                 staged_file.replace(BACKUP_DIR / staged_file.name)
 
-        shutil.rmtree(staging_directory, ignore_errors=True)
-        print(f"Backup completed. CSV files saved directly in {BACKUP_DIR}")
+        print(f"Read-only CSV export completed: {BACKUP_DIR}")
         return BACKUP_DIR
-
-    except Exception as error:
-        if database_committed:
-            raise RuntimeError(
-                "Database ID compaction and CSV export were committed, but publishing the single backup set "
-                f"failed. Preserve/check the staged files at {staging_directory}. Original error: {error}"
-            ) from error
-
+    finally:
         shutil.rmtree(staging_directory, ignore_errors=True)
-        raise
 
 
 def main() -> int:
