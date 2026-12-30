@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-"""Build an installable StoreLimitless Android APK from the local env.py.
+"""Build an Android APK that sends all application requests to the VM API.
 
-The environment file is parsed as Python source. Only literal assignments are
-accepted, so expressions and imported values are never executed on the host.
+The APK contains no PostgreSQL URL, signing key, or database CA material.
 Generated Android build files are kept in the repository-level build directory.
 """
 
 from __future__ import annotations
 
-import ast
 import filecmp
 import hashlib
-import ipaddress
 import json
 import os
 import shutil
-import socket
-import ssl
-import struct
 import subprocess
 import sys
 import time
@@ -25,11 +19,9 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
-ENV_FILE = ROOT / "core" / "utils" / "env.py"
 # Keep generated metadata and incremental Gradle outputs in a persistent,
 # isolated workspace that normal builds never clean.
 BUILD_DIR = ROOT / "build" / "android"
@@ -51,149 +43,9 @@ GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
 APK_OUTPUT_DIR = ROOT / "build" / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
-STRING_KEYS = ("DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY", "DISCORD_TOKEN")
-LIST_KEYS = ("DISCORD_FILE_DUMP_IDS",)
-ALL_KEYS = STRING_KEYS + LIST_KEYS
-
-
-class EnvLiteralVisitor(ast.NodeVisitor):
-    """Collect supported module constants without executing env.py."""
-
-    def __init__(self) -> None:
-        self.values: dict[str, Any] = {}
-
-    def _record(self, target: ast.expr, value_node: ast.expr | None) -> None:
-        if not isinstance(target, ast.Name) or target.id not in ALL_KEYS or value_node is None:
-            return
-        try:
-            value = ast.literal_eval(value_node)
-        except (ValueError, TypeError, SyntaxError):
-            return
-        if isinstance(value, (str, list, int)) and not isinstance(value, bool):
-            self.values[target.id] = value
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._record(node.target, node.value)
-        self.generic_visit(node)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            self._record(target, node.value)
-        self.generic_visit(node)
-
-
-def load_environment() -> dict[str, str | list[int]]:
-    """Read the literal settings required by the embedded Android runtime."""
-    if not ENV_FILE.is_file():
-        raise SystemExit(f"Environment file not found: {ENV_FILE}")
-    try:
-        tree = ast.parse(ENV_FILE.read_text(encoding="utf-8"), filename=str(ENV_FILE))
-    except (OSError, SyntaxError) as error:
-        raise SystemExit(f"Could not parse {ENV_FILE}: {error}") from error
-    visitor = EnvLiteralVisitor()
-    visitor.visit(tree)
-    found = visitor.values
-    config: dict[str, str | list[int]] = {
-        "DATABASE_URL": "",
-        "SECRET_KEY": "",
-        "GOOGLE_API_KEY": "",
-        "DISCORD_TOKEN": "",
-        "DISCORD_FILE_DUMP_IDS": [],
-    }
-    for key in STRING_KEYS:
-        if key in found:
-            if not isinstance(found[key], str):
-                raise SystemExit(f"{key} must be assigned a quoted string in {ENV_FILE}.")
-            config[key] = found[key].strip()
-    if "DISCORD_FILE_DUMP_IDS" in found:
-        ids = found["DISCORD_FILE_DUMP_IDS"]
-        if (not isinstance(ids, list) or not ids
-                or any(type(cid) is not int or cid <= 0 for cid in ids)
-                or len(set(ids)) != len(ids)):
-            raise SystemExit(f"DISCORD_FILE_DUMP_IDS must be a nonempty list of unique positive integers in {ENV_FILE}.")
-        config["DISCORD_FILE_DUMP_IDS"] = ids
-    if not config["DATABASE_URL"].startswith(("postgresql://", "postgres://")):
-        raise SystemExit("Configure DATABASE_URL as a PostgreSQL URL in core/utils/env.py for the embedded Android fallback.")
-    if len(config["SECRET_KEY"]) < 32:
-        raise SystemExit("Configure SECRET_KEY with at least 32 characters in core/utils/env.py for the embedded Android fallback.")
-    if not config["DISCORD_TOKEN"] or not config["DISCORD_FILE_DUMP_IDS"]:
-        raise SystemExit("Configure DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS for the embedded Android fallback.")
-    return config
-
-
-
-
-
-def validate_android_database_url(database_url: str) -> tuple[str, int]:
-    """Require the one shared DATABASE_URL to name a host reachable off-device."""
-    try:
-        parsed = urlsplit(database_url.strip())
-        host = parsed.hostname or ""
-        port = parsed.port or 5432
-    except ValueError as error:
-        raise SystemExit("DATABASE_URL contains an invalid PostgreSQL host or port.") from error
-
-    if parsed.scheme not in {"postgres", "postgresql"} or not host:
-        raise SystemExit("DATABASE_URL must be a PostgreSQL URL with a hostname.")
-
-    normalized_host = host.rstrip(".").lower()
-    is_loopback = (
-        normalized_host in {"localhost", "localhost.localdomain"}
-        or normalized_host.endswith(".localhost")
-    )
-    if not is_loopback:
-        try:
-            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
-        except ValueError:
-            pass
-    if is_loopback:
-        raise SystemExit(
-            f"DATABASE_URL points to {host}:{port}. On Android, 127.0.0.1/localhost "
-            "means the phone itself, not your VM. Set the single shared DATABASE_URL "
-            "to the VM's PostgreSQL hostname/IP reachable from both the VM and phone. "
-            "PostgreSQL must listen on that interface and the network firewall must "
-            "allow the phone to reach its port."
-        )
-
-    ssl_mode = str(parse_qs(parsed.query).get("sslmode", ["require"])[0]).lower()
-    if ssl_mode in {"disable", "allow", "prefer"}:
-        raise SystemExit(
-            "Android PostgreSQL connections require verified TLS. Use a trusted "
-            "certificate valid for the DATABASE_URL hostname."
-        )
-    return host, port
-
-
-def verify_android_postgres_tls(database_url: str) -> None:
-    """Verify PostgreSQL TCP reachability and the TLS certificate before Gradle runs."""
-    host, port = validate_android_database_url(database_url)
-    try:
-        try:
-            import certifi
-            context = ssl.create_default_context(cafile=certifi.where())
-        except ImportError:
-            context = ssl.create_default_context()
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
-
-        with socket.create_connection((host, port), timeout=10) as raw_socket:
-            raw_socket.settimeout(10)
-            # PostgreSQL uses its SSLRequest packet before the TLS handshake.
-            raw_socket.sendall(struct.pack("!II", 8, 80877103))
-            if raw_socket.recv(1) != b"S":
-                raise ssl.SSLError("PostgreSQL did not accept an SSL connection")
-            with context.wrap_socket(raw_socket, server_hostname=host) as secure_socket:
-                if not secure_socket.getpeercert(binary_form=True):
-                    raise ssl.SSLError("PostgreSQL did not present a TLS certificate")
-    except (OSError, ssl.SSLError, TimeoutError) as error:
-        raise SystemExit(
-            f"Could not verify PostgreSQL TLS at {host}:{port}. Ensure PostgreSQL "
-            "listens on a network interface reachable from both this build machine "
-            "and the Android phone, the firewall permits TCP access, and the server "
-            "certificate is trusted and valid for this hostname. "
-            f"Connection check: {error}"
-        ) from error
-
+def load_environment() -> dict[str, Any]:
+    """Android delegates database and storage operations to the VM HTTPS API."""
+    return {}
 
 
 def resolve_android_version() -> tuple[int, str]:
@@ -483,22 +335,18 @@ def validate_bundled_android_config(
     bundled_config: dict[str, Any],
     asset_names: set[str],
 ) -> None:
-    """Validate the credentials and assets required by the embedded Android runtime."""
+    """Ensure the APK contains no VM database credentials or server signing key."""
     forbidden_keys = {
+        "DATABASE_URL",
         "ANDROID_DATABASE_URL",
+        "SECRET_KEY",
         "POSTGRES_CA_CERT_FILE",
         "POSTGRES_CA_CERT_FILE_PATH",
     }
     if forbidden_keys.intersection(bundled_config):
         raise SystemExit(
-            "The Android APK contains an unsupported legacy database setting or CA path."
+            "The Android APK must not contain VM database credentials or server signing secrets."
         )
-
-    database_url = str(bundled_config.get("DATABASE_URL", "")).strip()
-    if not database_url.startswith(("postgresql://", "postgres://")):
-        raise SystemExit("The Android APK is missing its bundled PostgreSQL DATABASE_URL.")
-    if len(str(bundled_config.get("SECRET_KEY", ""))) < 32:
-        raise SystemExit("The Android APK is missing its bundled SECRET_KEY.")
     if "assets/runtime/postgres-ca.crt" in asset_names:
         raise SystemExit("The Android APK must not contain PostgreSQL CA material.")
 
@@ -515,11 +363,6 @@ def main() -> int:
         )
 
     config = load_environment()
-    # The Android embedded API connects directly to PostgreSQL. Never package a
-    # desktop loopback URL that resolves to the Android device itself.
-    verify_android_postgres_tls(str(config["DATABASE_URL"]))
-    database_host, database_port = validate_android_database_url(str(config["DATABASE_URL"]))
-    print(f"==> Verified shared PostgreSQL endpoint for Android: {database_host}:{database_port} (TLS)")
 
     GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
     prepare_directory_preview_migration_asset()
@@ -535,8 +378,7 @@ def main() -> int:
     except OSError:
         pass
 
-    print("==> Read Android configuration from core/utils/env.py")
-    print("==> Bundling keys: " + ", ".join(sorted(config.keys())))
+    print("==> Android uses the VM HTTPS API; no database credentials are bundled.")
     version_code, version_name = resolve_android_version()
     build_info = write_build_info(version_code, version_name)
     print(f"==> Android version: {version_name} (versionCode {version_code})")

@@ -1646,74 +1646,41 @@ lifecycle in the Android app process.
 
 ### Android startup configuration
 
-The Android app probes the VM's direct HTTPS API origin. When healthy, the
-APK-owned React frontend runs in WebView and all authentication, API, file,
-upload, download, share, preview, and media requests go directly to the VM
-FastAPI service. Normal hosted requests do not connect to PostgreSQL from the
-phone.
+Android always uses the VM's direct HTTPS FastAPI service. The APK-owned React
+frontend, authentication, file operations, uploads, downloads, shares, previews,
+ZIP requests, and Media3 streams all use that one VM origin. The VM FastAPI
+process owns the only PostgreSQL connection and reads the single server-side
+DATABASE_URL from its private environment.
 
-The VM owns the single `DATABASE_URL` used by server-side processes. Keep
-the same canonical URL in the VM's private `core/utils/env.py` and the Android
-build machine's local-only `core/utils/env.py`. Do not create a separate
-Android database setting.
+The Android app does not connect directly to PostgreSQL and does not start an
+embedded FastAPI/database backend. The APK never contains DATABASE_URL,
+ANDROID_DATABASE_URL, SECRET_KEY, or PostgreSQL certificates. The Android
+build does not need the developer's local core/utils/env.py.
 
-Because Android's embedded local API connects directly to PostgreSQL, that
-single URL must use a VM PostgreSQL hostname/IP reachable from both the VM and
-the phone. A URL containing `127.0.0.1` or `localhost` is invalid in the APK:
-on the phone it points back to the phone. PostgreSQL must listen on the
-reachable interface, the firewall must permit the phone to connect, and
-PostgreSQL must present a trusted TLS certificate valid for that hostname.
-The Android builder checks the actual PostgreSQL TLS endpoint before running
-Gradle and stops immediately with an explanation if it is unreachable or uses
-loopback. A private VPN address is preferable to exposing PostgreSQL publicly.
+The Android interface is backed by the same VM database at all times. There is
+no separate Android-local database or local backend mode. If the VM API is
+unavailable, the app displays a retry screen rather than silently starting a
+second backend with a different database. Full offline operation would require
+a genuine on-device database replica and synchronization/conflict handling;
+that subsystem does not exist.
 
-When the VM API process is unavailable, Android can start its embedded
-FastAPI fallback. This is an API-process fallback, not a database replica or
-full offline mode: it still connects from the phone to the same VM PostgreSQL
-database and uses Discord storage. The APK includes both `DATABASE_URL` and
-`SECRET_KEY` so the fallback can start without external runtime injection.
-These values are extractable from the APK; keep the APK private and do not
-distribute it to untrusted devices.
+The Android WebView serves APK-owned frontend assets under the VM HTTPS origin,
+so native bridges and same-origin API requests continue to work. Canonical
+public folder/file share URLs on storelimitless.vercel.app are also accepted
+as Android app links and converted to in-app paths; the Activity never loads
+external website HTML into the WebView that owns native bridges.
 
+### Android VM backend and database
 
-The Android WebView enables JavaScript and DOM storage; IndexedDB remains the
-frontend's local directory/clipboard cache and is separate from backend
-process memory. The embedded FastAPI entry point initializes the same Python
-MemoryManager as Windows and Linux. Local transfer progress is valid only
-for the process that owns its upload queue and browser file handles; after a
-local app-process restart, stale native progress is cleared and reported as
-interrupted. Hosted transfers remain independently reconciled against the
-hosted backend.
+On every launch, MainActivity checks
+https://129-203-43-21.sslip.io:8000/health. The app starts only when the VM
+FastAPI service is healthy. All app API and native requests use that service;
+the VM process uses its private PostgreSQL DATABASE_URL. Android never opens
+port 5432 and never attempts to connect to 127.0.0.1:5432.
 
-### Android VM preference and localhost fallback
-
-On every app launch, `MainActivity` probes the direct VM origin at
-`https://129-203-43-21.sslip.io:8000/health`. When the VM API is healthy,
-the APK-owned React interface uses that hosted origin and native API, upload,
-download, ZIP, and Media3 requests use the VM directly. If the health check
-fails, Android starts the embedded Chaquopy runtime and serves its bundled
-React interface and FastAPI API locally at `127.0.0.1:5173` and
-`127.0.0.1:8000`. A running local transfer keeps the app on its original
-local backend until that transfer is finished. The app does not route either
-mode through Vercel or a Cloudflare Worker.
-
-**The localhost fallback is a local application server, not a complete
-device-only copy of the cloud service.** The embedded runtime still reads the
-configured `DATABASE_URL` and verifies PostgreSQL connectivity before its API
-becomes ready; files' bytes also remain in Discord storage. Therefore it can
-keep working when the VM's FastAPI service is unavailable but the configured
-PostgreSQL database and Discord are still reachable. If the entire VM is
-offline and it hosts PostgreSQL too, local startup cannot provide account,
-directory, or file data. Full offline operation would require a separate
-on-device data replica/cache and a synchronization/conflict strategy; the APK
-does not currently contain that subsystem. The Android builder verifies the
-PostgreSQL TLS endpoint before producing an APK so the localhost fallback is
-not silently built with an untrusted database connection.
-
-Canonical public folder/file share URLs on `storelimitless.vercel.app` are
-also accepted as Android app links. The Activity converts them to in-app paths
-and loads them using the currently selected VM or localhost frontend origin;
-it never loads external website HTML into the WebView that owns native bridges.
+If the VM API is unavailable, the app shows its retry screen. Start or restore
+the VM service and retry. Do not add a local database URL, expose PostgreSQL
+directly to the phone, or re-enable an embedded API fallback.
 
 ### Android-specific backend adaptations
 
