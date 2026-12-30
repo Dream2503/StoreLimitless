@@ -15,7 +15,73 @@ ANDROID_BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ANDROID_BUILD)
 
 
+
+
+
+class _FakeRawPostgresSocket:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+    def settimeout(self, _timeout):
+        pass
+
+    def sendall(self, _payload):
+        pass
+
+    def recv(self, _size):
+        return b"S"
+
+
+class _FakeTlsSocket:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+    def getpeercert(self, binary_form=False):
+        return b"certificate"
+
+
+class _FakeSslContext:
+    def __init__(self):
+        self.check_hostname = None
+        self.verify_mode = None
+
+    def wrap_socket(self, _sock, server_hostname=None):
+        self.server_hostname = server_hostname
+        return _FakeTlsSocket()
+
+
 class AndroidVmDatabaseTests(unittest.TestCase):
+    def test_sslmode_require_accepts_vm_public_ip_without_hostname_match(self) -> None:
+        context = _FakeSslContext()
+        with (
+            patch.object(ANDROID_BUILD.socket, "create_connection", return_value=_FakeRawPostgresSocket()),
+            patch.object(ANDROID_BUILD.ssl, "create_default_context", return_value=context),
+        ):
+            ANDROID_BUILD.verify_android_postgres_tls(
+                "postgresql://app:secret@129.203.43.21:5432/storelimitless?sslmode=require"
+            )
+        self.assertFalse(context.check_hostname)
+        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_REQUIRED)
+        self.assertEqual(context.server_hostname, "129.203.43.21")
+
+    def test_sslmode_verify_full_keeps_hostname_validation(self) -> None:
+        context = _FakeSslContext()
+        with (
+            patch.object(ANDROID_BUILD.socket, "create_connection", return_value=_FakeRawPostgresSocket()),
+            patch.object(ANDROID_BUILD.ssl, "create_default_context", return_value=context),
+        ):
+            ANDROID_BUILD.verify_android_postgres_tls(
+                "postgresql://app:secret@db.example.test:5432/storelimitless?sslmode=verify-full"
+            )
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_REQUIRED)
+
     def test_android_mobile_config_includes_vm_database_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             env_file = Path(temporary) / "env.py"
