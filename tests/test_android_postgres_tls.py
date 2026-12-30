@@ -39,6 +39,18 @@ class AndroidVmDatabaseTests(unittest.TestCase):
                 {"assets/runtime/mobile-env.json", "assets/runtime/postgres-ca.crt"},
             )
 
+    def test_android_fingerprint_ignores_local_env_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            local_env = root / "core" / "utils" / "env.py"
+            local_env.parent.mkdir(parents=True)
+            local_env.write_text('DATABASE_URL = "postgresql://first-secret@localhost/db"\n', encoding="utf-8")
+            with patch.object(ANDROID_BUILD, "ROOT", root):
+                first = ANDROID_BUILD.fingerprint_sources([root / "core"])
+                local_env.write_text('DATABASE_URL = "postgresql://second-secret@localhost/db"\n', encoding="utf-8")
+                second = ANDROID_BUILD.fingerprint_sources([root / "core"])
+            self.assertEqual(first, second)
+
     def test_apk_config_accepts_empty_mobile_config(self) -> None:
         ANDROID_BUILD.validate_bundled_android_config(
             {},
