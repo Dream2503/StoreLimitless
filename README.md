@@ -1691,6 +1691,36 @@ your private testing builds. Do not publish or share these APKs. Keep the
 credential-bearing local `env.py` out of commits and back it up before pulling
 changes that touch that file.
 
+### Android VM preference and localhost fallback
+
+On every app launch, `MainActivity` probes the direct VM origin at
+`https://129-203-43-21.sslip.io:8000/health`. When the VM API is healthy,
+the APK-owned React interface uses that hosted origin and native API, upload,
+download, ZIP, and Media3 requests use the VM directly. If the health check
+fails, Android starts the embedded Chaquopy runtime and serves its bundled
+React interface and FastAPI API locally at `127.0.0.1:5173` and
+`127.0.0.1:8000`. A running local transfer keeps the app on its original
+local backend until that transfer is finished. The app does not route either
+mode through Vercel or a Cloudflare Worker.
+
+**The localhost fallback is a local application server, not a complete
+device-only copy of the cloud service.** The embedded runtime still reads the
+configured `DATABASE_URL` and verifies PostgreSQL connectivity before its API
+becomes ready; files' bytes also remain in Discord storage. Therefore it can
+keep working when the VM's FastAPI service is unavailable but the configured
+PostgreSQL database and Discord are still reachable. If the entire VM is
+offline and it hosts PostgreSQL too, local startup cannot provide account,
+directory, or file data. Full offline operation would require a separate
+on-device data replica/cache and a synchronization/conflict strategy; the APK
+does not currently contain that subsystem. The Android builder verifies the
+PostgreSQL TLS endpoint before producing an APK so the localhost fallback is
+not silently built with an untrusted database connection.
+
+Canonical public folder/file share URLs on `storelimitless.vercel.app` are
+also accepted as Android app links. The Activity converts them to in-app paths
+and loads them using the currently selected VM or localhost frontend origin;
+it never loads external website HTML into the WebView that owns native bridges.
+
 ### Android-specific backend adaptations
 
 - The existing PostgreSQL model layer uses the pure-Python `pg8000` adapter
