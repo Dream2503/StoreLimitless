@@ -16,22 +16,26 @@ import java.net.URL
 internal object BackendSelection {
     private const val HOSTED_FRONTEND = "https://129-203-43-21.sslip.io:8000"
     private const val HEALTH = "$HOSTED_FRONTEND/health"
+    private const val PREFS = "storelimitless_backend"
+    private const val REMOTE = "remote"
     @Volatile var apiBase: String = HOSTED_FRONTEND
         private set
 
     val isRemote: Boolean get() = true
     val frontendOrigin: String get() = HOSTED_FRONTEND
 
-    /** Compatibility with transfer state saved by older APKs. */
-    @Suppress("UNUSED_PARAMETER")
-    fun wasRemote(context: Context): Boolean = true
+    /** Read the previous APK mode once so obsolete local jobs are marked interrupted. */
+    fun wasRemote(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REMOTE, true)
 
-    @Suppress("UNUSED_PARAMETER")
     fun select(context: Context, origin: String) {
         require(validatedHostedOrigin(origin) == origin) {
             "StoreLimitless Android must use the VM HTTPS backend."
         }
         apiBase = origin
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(REMOTE, true)
+            .commit()
     }
 
     private fun validatedHostedOrigin(value: String): String? {

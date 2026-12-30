@@ -162,7 +162,8 @@ def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
     assert "EmbeddedPythonRuntime.start" not in startup
     assert "BackendSelection.LOCAL_API" not in activity
     assert "val isRemote: Boolean get() = true" in backend
-    assert "fun wasRemote(context: Context): Boolean = true" in backend
+    assert '.getBoolean(REMOTE, true)' in backend
+    assert '.putBoolean(REMOTE, true)' in backend
     assert "Android always uses the VM HTTPS API" in runtime
     assert "EmbeddedPythonRuntime.start" not in foreground
     assert "EmbeddedPythonRuntime.start" not in job
