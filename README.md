@@ -167,15 +167,14 @@ There is no Worker registry lookup, tunnel polling, Vercel API origin, or retry 
 a third-party proxy. If the VM is offline, the direct origin is unavailable; Android
 can use its existing embedded localhost fallback.
 
-**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. The Cloudflare Worker is only a request router; all durable metadata and process-local job state remain on the single VM backend. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
+**Backend process constraint:** the hosted VM must run exactly one FastAPI process with one Uvicorn worker and one active backend instance. FastAPI serves both the static React frontend and API in that same process; Caddy only terminates TLS and proxies to loopback. FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend uses the fixed workers.dev origin for all hosted API, upload, clipboard, media,
-and share requests. `GET /api/current-upstream` remains as a compatibility endpoint and returns
-the same stable Worker origin; it does not discover or change an upstream URL. There are no
-tunnel polling timers, DNS propagation retries, or automatic host switching. When the VM is
-offline, the gateway returns an upstream error and Android can use its existing embedded
-localhost fallback. Browser requests stay on the same Worker origin and are never replayed
-against a second, unknown backend.
+The frontend uses the same direct VM HTTPS origin for hosted API, upload, clipboard,
+media, and share requests. It does not call `/api/current-upstream`, a Cloudflare Worker,
+or a Vercel deployment. There are no tunnel polling timers, DNS propagation retries, or
+automatic host switching. When the VM is offline, the direct origin is unavailable and
+Android can use its existing embedded localhost fallback. Requests are never replayed
+against a different backend.
 
 ### Responsibility boundaries
 
@@ -540,9 +539,7 @@ transfer layer.
 3. The backend validates the file name, target directory, batch ownership, and batch status. A child job ID is created. The backend stores the child's
    owner, display name, destination directory, type, batch ID, and progress metadata in process-local state, adds the job to the per-user index, and associates it
    with the parent batch. Pending file/session data also uses a time-to-live.
-4. Browser-file uploads and all API requests use the configured API origin. In `CLOUD` mode this is the fixed
-   `https://cdn.storelimitless.workers.dev` gateway; the Worker forwards requests to the VM FastAPI service.
-   Local and custom API configurations continue using their explicitly configured API URL.
+4. Browser-file uploads and all API requests use the configured API origin. In `CLOUD` mode this is the VM's direct HTTPS origin; Caddy forwards requests to the single FastAPI process. No Worker or Vercel proxy is involved.
 5. The frontend divides each local file into **1 MiB browser-to-backend chunks**, sends up to **8 chunks concurrently**
    (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller
    browser chunks make incoming transfer progress more granular; they do not change the separate **10 MiB Discord
@@ -802,26 +799,35 @@ original content, then stores only the checksum in process-local state/process m
 cache may still hold Discord chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
 
 The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
-`text/event-stream` transport media type for streamed delivery through the Cloudflare Worker without buffering; browsers save it with the requested `.zip`
+`text/event-stream` transport media type for streamed delivery through Caddy and FastAPI without assembling the archive on disk; browsers save it with the requested `.zip`
 filename. Public folder links also expose `GET/HEAD /public/download-zip/folder/{share_id}`, so unregistered visitors can download a shared folder
 without an account.
 
 ---
 
-## Cloudflare gateway migration
+## Direct VM deployment
 
-FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Android application for file access. To retire the old WebDAV hostname in an existing deployment, disable the `webdav` Worker's workers.dev endpoint in the Cloudflare dashboard. The `cdn` Worker is now a fixed VM reverse proxy; it no longer uses the old tunnel registry or shared registry KV namespace. `./build.sh proxy` deploys the CDN Worker.
+FTP, FTPS, WebDAV and Rclone mounts have been retired. For CLOUD hosting, the
+public HTTPS origin is the VM itself:
+`https://129-203-43-21.sslip.io:8000` (or the configured public origin).
 
-- Public entry point: `https://cdn.storelimitless.workers.dev`. It proxies FastAPI, including authenticated writes, uploads, public streams, ZIP downloads, and HTTP byte ranges, to the VM. Browser pages and static assets are proxied to the existing Vercel frontend at `https://storelimitless.vercel.app`.
-- Browser routes such as `/home`, `/view/{id}`, `/s/{share_id}`, and `/f/{share_id}` are served by Vercel; media/share byte-range requests are routed to FastAPI.
-- API routes under `/auth`, `/public`, `/health`, `/docs`, and `/openapi.json` are proxied to VM FastAPI on port `8000`.
-- On the VM, Caddy terminates HTTPS for `https://129-203-43-21.sslip.io:8000` and proxies to the private FastAPI listener on `127.0.0.1:8001`. The VM has no frontend listener or port `5173`.
-- The Worker validates the configured VM API origin, sends a derived secret header to FastAPI, preserves request bodies and range headers, and routes SPA pages/assets to Vercel without caching private API or media responses. The legacy `POST /api/register` endpoint returns HTTP 410; `GET /api/current-upstream` remains for old clients and returns the fixed Worker origin.
-- The VM hostname is an IP-derived `sslip.io` DNS name. It resolves to the configured public IP without a DNS record in the user's Cloudflare zone. `sslip.io` documents that its service is intended for development, not production; use a hostname on a domain you control for a long-lived production deployment.
+Run `sudo bash scripts/internal/setup-vm-origin.sh` on the VM. It installs
+Caddy and configures one HTTPS site on port `8000`, reverse-proxying to
+FastAPI on `127.0.0.1:8001`. The same FastAPI process serves the bundled
+React UI, authentication, API routes, upload chunks, public shares, ZIPs,
+and media byte ranges. The executable contains the static frontend files,
+but does not launch a second frontend server or run Vite/Node at startup.
 
-Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
+The normal client request path does not use Vercel or Cloudflare Workers.
+No `CLOUDFLARE_API_KEY`, Worker binding, origin token, registry lookup, or
+`./build.sh proxy` deployment is required. The `proxy` and `web` targets
+are legacy/manual tooling only.
 
-The Worker origin token `ORIGIN_AUTH_TOKEN` is derived from the local `SECRET_KEY` using HMAC-SHA256 with the context string `storelimitless-vm-origin-v1`. Never upload the raw `SECRET_KEY`. The local environment also requires `CLOUDFLARE_API_KEY`, `DATABASE_URL`, `GOOGLE_API_KEY`, `DISCORD_TOKEN`, and `DISCORD_FILE_DUMP_IDS`. The deploy script reads the literal `CLOUDFLARE_API_KEY` and `SECRET_KEY` values directly from `core/utils/env.py` without executing that module, so no shell export is needed. When `CLOUDFLARE_API_KEY` is a Global API Key, also define `CLOUDFLARE_EMAIL` in `env.py`; the script then uses the required `X-Auth-Email` and `X-Auth-Key` headers. With no email setting, the key is sent as a Bearer API token. Stop the old CLOUD server so it releases public API port `8000`. Run `sudo bash scripts/internal/setup-vm-origin.sh` on the VM to install Caddy and the matching private origin token, then run `./build.sh proxy` from the repository checkout to deploy the Worker. The VM setup requires inbound TCP ports 80 and 443 for ACME certificate issuance, plus 8000 for the HTTPS API gateway. Allow only those ports in the VM provider firewall; remove the old 5173 rule if it was previously opened.
+Allow inbound TCP ports 80 and 443 for Caddy certificate issuance and 8000
+for application traffic. Remove the old 5173 firewall rule from both UFW and
+the VM provider firewall. The IP-derived `sslip.io` hostname resolves to the
+VM's public IP; for a long-lived production deployment, use a hostname you
+control and set `STORELIMITLESS_PUBLIC_ORIGIN` to its HTTPS origin.
 
 ## Database model
 
@@ -1427,11 +1433,11 @@ python -m core.main
 (when
 `package-lock.json` exists) or `npm install` (when it does not) if Vite is missing. Node.js and npm must be installed on the machine for this recovery
 to
-work. CLOUD mode does not run this frontend recovery because the hosted UI is already deployed on Vercel.
+work. CLOUD mode does not install frontend dependencies at runtime; the static frontend is built and embedded during packaging.
 
 The LOCAL launcher starts Vite itself, so do **not** start a second Vite instance on port `5173` at the same time. LOCAL frozen/packaged execution serves the
 bundled
-frontend and does not run npm at startup. CLOUD starts only the API and does not open a frontend listener.
+frontend and does not run npm at startup. CLOUD serves the embedded frontend through FastAPI and does not start a second frontend listener.
 
 The startup summary prints the API and website addresses. For another device on the same LAN, use the machine's reachable LAN address
 rather than `127.0.0.1`. CLOUD mode uses the direct HTTPS origin that served the frontend.
@@ -1510,7 +1516,7 @@ The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Wi
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
-Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared only when a LOCAL desktop variant is selected, so CLOUD-only builds do not install or build React; Linux/Windows LOCAL workers share an installed dependency tree instead of racing npm installs. Android builds from its own copied frontend workspace.
+Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared when either LOCAL or CLOUD desktop variants are selected, because both executables embed the built static UI. Linux/Windows workers share an installed dependency tree instead of racing npm installs. Android builds from its own copied frontend workspace.
 
 ### Release asset names
 
@@ -1619,7 +1625,7 @@ This is a **standalone Android build** of StoreLimitless. The APK contains the
 React frontend, a Chaquopy Python 3.12 runtime, the FastAPI backend, its
 Android-compatible dependencies, and the Android native shell.
 
-At startup it checks the fixed workers.dev gateway and probes the VM FastAPI health endpoint. When the gateway is reachable it uses the bundled React assets inside WebView and sends API, native download/ZIP, and Media3 requests through the Worker to the VM. If the VM is unavailable, it launches its embedded local runtime.
+At startup it probes the direct VM health endpoint. When the VM is reachable it serves the APK-owned React assets inside WebView and sends API, native download/ZIP, and Media3 requests directly to the VM. If the VM is unavailable, it launches its embedded local runtime.
 
 The LOCAL APK also bundles the directory-preview database migration required by older PostgreSQL schemas. The Android shell installs that SQL asset into app-private storage before the embedded Python backend starts and passes the installed path explicitly to the database layer. This is intentional: the Chaquopy runtime does not contain the repository's `supabase/migrations` directory. The Android builder verifies that the packaged SQL matches the checked-in migration, and includes it in the backend fingerprint so a migration change produces a new APK version. Do not work around a startup failure by skipping the schema migration or by editing the database manually.
 
