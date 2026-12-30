@@ -5,14 +5,13 @@ import worker from "./worker.mjs";
 const WORKER = "https://cdn.storelimitless.workers.dev";
 const VM_HOST = "129-203-43-21.sslip.io";
 const API_ORIGIN = `https://${VM_HOST}:8000`;
-const FRONTEND_ORIGIN = `https://${VM_HOST}:5173`;
+const FRONTEND_ORIGIN = "https://storelimitless.vercel.app";
 const ORIGIN_TOKEN = "a".repeat(64);
 
 function environment(overrides = {}) {
   return {
     ROLE: "cdn",
     VM_API_ORIGIN: API_ORIGIN,
-    VM_FRONTEND_ORIGIN: FRONTEND_ORIGIN,
     ORIGIN_AUTH_TOKEN: ORIGIN_TOKEN,
     ...overrides,
   };
@@ -66,11 +65,11 @@ test("API requests are proxied to VM FastAPI with the origin key and forwarding 
   });
 });
 
-test("frontend document routes are proxied to VM port 5173 without the API origin key", async () => {
+test("frontend document routes are proxied to the existing Vercel deployment without the API origin key", async () => {
   await withFetch(async upstream => {
     assert.equal(upstream.url, `${FRONTEND_ORIGIN}/view/282?tab=details`);
     assert.equal(upstream.headers.get("X-StoreLimitless-Origin-Key"), null);
-    return new Response("<html>VM frontend</html>", {
+    return new Response("<html>Vercel frontend</html>", {
       headers: {"Content-Type": "text/html"},
     });
   }, async () => {
@@ -79,11 +78,11 @@ test("frontend document routes are proxied to VM port 5173 without the API origi
     }), environment());
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Cache-Control"), "private, no-store, max-age=0");
-    assert.match(await response.text(), /VM frontend/);
+    assert.match(await response.text(), /Vercel frontend/);
   });
 });
 
-test("root and static frontend assets use VM port 5173", async () => {
+test("root and static frontend assets use the Vercel deployment", async () => {
   const calls = [];
   await withFetch(async upstream => {
     calls.push(upstream.url);
@@ -124,7 +123,7 @@ test("VLC and ranged share requests are streamed through FastAPI without a redir
   });
 });
 
-test("browser share navigation stays on the VM-hosted frontend", async () => {
+test("browser share navigation stays on the Vercel frontend", async () => {
   await withFetch(async upstream => {
     assert.equal(upstream.url, `${FRONTEND_ORIGIN}/s/0123456789abcdef`);
     return new Response("<html>share page</html>", {
@@ -139,7 +138,7 @@ test("browser share navigation stays on the VM-hosted frontend", async () => {
   });
 });
 
-test("folder share and view routes stay on the VM-hosted frontend", async () => {
+test("folder share and view routes stay on the Vercel frontend", async () => {
   const calls = [];
   await withFetch(async upstream => {
     calls.push(upstream.url);
