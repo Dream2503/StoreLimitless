@@ -153,10 +153,16 @@ class AndroidPostgresPool:
         # supplied database CA certificate. This supports providers which use
         # a private/self-signed CA without disabling TLS verification.
         ssl_context = ssl.create_default_context(cafile=certifi.where())
-        # sslmode=require authenticates the CA chain but does not require an
-        # IP-SAN match for the VM's public numeric address. verify-full does.
-        ssl_context.check_hostname = ssl_mode == "verify-full"
-        ssl_context.verify_mode = ssl.CERT_REQUIRED
+        # Match PostgreSQL sslmode semantics. "require" encrypts traffic but
+        # accepts the VM's self-signed certificate without authenticating its
+        # identity. "verify-ca" validates the CA chain; "verify-full" also
+        # validates the certificate hostname/IP.
+        if ssl_mode == "require":
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+        else:
+            ssl_context.check_hostname = ssl_mode == "verify-full"
+            ssl_context.verify_mode = ssl.CERT_REQUIRED
         ca_file = os.environ.get("STORELIMITLESS_POSTGRES_CA_FILE", "").strip()
         if ca_file and Path(ca_file).is_file():
             ssl_context.load_verify_locations(cafile=ca_file)
