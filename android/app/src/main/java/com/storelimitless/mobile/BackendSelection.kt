@@ -12,11 +12,11 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-/** Choose one backend at startup. Native calls and the bundled UI share this origin. */
+/** Choose one backend at startup. Native calls and the bundled UI share the fixed VM gateway. */
 internal object BackendSelection {
     const val LOCAL_API = "http://127.0.0.1:8000"
     private const val LOCAL_FRONTEND = "http://127.0.0.1:5173"
-    private const val HOSTED_FRONTEND = "https://storelimitless.vercel.app"
+    private const val HOSTED_FRONTEND = "https://cdn.storelimitless.workers.dev"
     private const val REGISTRY = "https://cdn.storelimitless.workers.dev/api/current-upstream"
     private const val PREFS = "storelimitless_backend"
     private const val REMOTE = "remote"
@@ -30,19 +30,22 @@ internal object BackendSelection {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REMOTE, false)
 
     fun select(context: Context, origin: String) {
-        require(origin == LOCAL_API || validatedTunnel(origin) == origin)
+        require(origin == LOCAL_API || validatedGateway(origin) == origin)
         apiBase = origin
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(REMOTE, isRemote).commit()
     }
 
-    private fun validatedTunnel(value: String): String? {
+    private fun validatedGateway(value: String): String? {
         val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase() ?: return null
-        if (uri.scheme != "https" || !Regex("[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.trycloudflare\\.com").matches(host) ||
-            uri.userInfo != null || uri.port != -1 || uri.rawQuery != null ||
-            uri.rawFragment != null || uri.rawPath !in listOf("", "/")) return null
-        return "https://$host"
+        if (uri.scheme != "https"
+            || !uri.host.equals("cdn.storelimitless.workers.dev", ignoreCase = true)
+            || uri.userInfo != null
+            || uri.port != -1
+            || uri.rawQuery != null
+            || uri.rawFragment != null
+            || uri.rawPath !in listOf("", "/")) return null
+        return "https://cdn.storelimitless.workers.dev"
     }
 
     private fun readJson(url: String, timeout: Int): Pair<Int, JSONObject?> {
@@ -67,7 +70,7 @@ internal object BackendSelection {
         return try {
             val (registryStatus, registry) = readJson(REGISTRY, 3500)
             if (registryStatus != 200) return null
-            val origin = validatedTunnel(registry?.optString("api_url").orEmpty()) ?: return null
+            val origin = validatedGateway(registry?.optString("api_url").orEmpty()) ?: return null
             val (status, health) = readJson("$origin/health", 3500)
             if (status == 200 && health?.optString("service") == "StoreLimitless" &&
                 health.optString("status") == "ok") {
@@ -80,7 +83,7 @@ internal object BackendSelection {
                     routes.has("/auth/tree")) origin else null
             } else null
         } catch (error: Exception) {
-            Log.i("StoreLimitlessMobile", "Hosted backend unavailable: ${error.javaClass.simpleName}")
+            Log.i("StoreLimitlessMobile", "VM gateway unavailable: ${error.javaClass.simpleName}")
             null
         }
     }
