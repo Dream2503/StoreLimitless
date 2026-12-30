@@ -177,7 +177,6 @@ def android_source_fingerprint() -> str:
         ROOT / "android" / "gradle.properties",
         ROOT / "android" / "gradle",
         ROOT / "android" / "build_android.py",
-        ROOT / "core" / "utils" / "env.py",
         ROOT / "scripts" / "internal" / "build-android.sh",
         ANDROID_DIR / "requirements-mobile.txt",
         ROOT / "frontend" / "src",

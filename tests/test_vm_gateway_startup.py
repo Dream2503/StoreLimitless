@@ -130,7 +130,7 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     assert "return null" in source
 
 
-def test_android_prefers_the_vm_and_starts_the_embedded_local_servers_when_unavailable():
+def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
     activity = (
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
@@ -139,26 +139,37 @@ def test_android_prefers_the_vm_and_starts_the_embedded_local_servers_when_unava
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "BackendSelection.kt"
     ).read_text(encoding="utf-8")
-    runtime = (ROOT / "android" / "app" / "src" / "main" / "python" / "mobile_runtime.py").read_text(encoding="utf-8")
-    gradle = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-    requirements = (ROOT / "android" / "requirements-mobile.txt").read_text(encoding="utf-8")
+    runtime = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "EmbeddedPythonRuntime.kt"
+    ).read_text(encoding="utf-8")
+    foreground = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "MobileTransferForegroundService.kt"
+    ).read_text(encoding="utf-8")
+    job = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "MobileTransferJobService.kt"
+    ).read_text(encoding="utf-8")
 
-    startup = activity[activity.index("private fun startPreferredBackend()"):activity.index("private fun configureSystemBars()")]
+    startup = activity[
+        activity.index("private fun startPreferredBackend()"):
+        activity.index("private fun configureSystemBars()")
+    ]
     assert "BackendSelection.discoverHosted()" in startup
-    assert "if (selected != null)" in startup
     assert "BackendSelection.select(this, selected)" in startup
-    assert "EmbeddedPythonRuntime.start(this)" in startup
-    assert "BackendSelection.select(this, BackendSelection.LOCAL_API)" in startup
-    assert 'status.startsWith("running:")' in startup
-    assert "launchApp()" in startup
-    assert "HOSTED_FRONTEND" in backend and "HEALTH" in backend
-    assert '"HOST": "LOCAL"' in runtime
-    assert '"http://127.0.0.1:8000"' in runtime
-    assert '"http://127.0.0.1:5173"' in runtime
-    assert 'port=8000' in runtime and 'port=5173' in runtime
-    assert "DATABASE_URL" in runtime and "_verify_database" in runtime
-    assert 'pip {\n            install("-r", rootProject.file("requirements-mobile.txt").absolutePath)' in gradle
-    assert "pg8000==1.31.2" in requirements
+    assert "showStartupFailure" in startup and "VM backend is unavailable" in startup
+    assert "EmbeddedPythonRuntime.start" not in startup
+    assert "BackendSelection.LOCAL_API" not in activity
+    assert "val isRemote: Boolean get() = true" in backend
+    assert "fun wasRemote(context: Context): Boolean = true" in backend
+    assert "Android always uses the VM HTTPS API" in runtime
+    assert "EmbeddedPythonRuntime.start" not in foreground
+    assert "EmbeddedPythonRuntime.start" not in job
+    assert "requestBackendSwitch" not in activity
+    assert "127.0.0.1:5432" not in activity
+
+
 
 def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
     source = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")

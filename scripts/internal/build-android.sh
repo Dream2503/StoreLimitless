@@ -2,9 +2,8 @@
 #
 # StoreLimitless Android release builder for Ubuntu/Debian Linux.
 # Installs/downloads missing build tools, installs Android SDK packages,
-# builds from local core/utils/env.py, and writes build/releases/android/StoreLimitless.apk.
-#
-# core/utils/env.py is parsed by android/build_android.py; this script never sources it.
+# and writes build/releases/android/StoreLimitless.apk. Android talks to the VM API;
+# no local database configuration or server credential is required.
 
 set -Eeuo pipefail
 
@@ -32,7 +31,6 @@ on_error() {
 trap on_error ERR
 
 [[ "$(uname -s)" == "Linux" ]] || die "This script currently supports Linux (Ubuntu/Debian)."
-[[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py. Run this from a complete StoreLimitless checkout."
 [[ -f "$ROOT/android/build_android.py" ]] || die "Missing android/build_android.py. Pull the latest main branch."
 mkdir -p "$LOCAL_OPT" "$DOWNLOAD_CACHE"
 

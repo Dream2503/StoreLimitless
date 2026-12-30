@@ -160,13 +160,11 @@ React files and all API routes, including authentication, uploads, streaming, pu
 shares, and byte ranges. Vercel may serve the optional static web-app shell, but it does not proxy API or media traffic. API calls, upload bytes, media ranges, shares, and downloads from the installed app connect directly to the VM. Cloudflare Workers are not in this request path. The `sslip.io` hostname resolves the VM's public IP;
 it does not route application traffic through a Cloudflare account.
 
-The frontend resolves its API/media origin separately from the page origin: the Vercel shell uses the direct VM API URL from its runtime/build configuration, while the VM-hosted bundle uses its same-origin API. Human-facing public share URLs always use `https://storelimitless.vercel.app/f/{share_id}` for folders and `https://storelimitless.vercel.app/s/{share_id}` for files, even when the share link is created from the VM-hosted UI. When a recipient opens one of those website URLs, the Vercel static shell loads and makes folder/file/download/media requests directly to the VM. The VM IP origin is an internal backend target and is never shown in a copied public share link. There is no Worker registry lookup, tunnel polling, Vercel API proxy, or retry against a third-party proxy. If the VM is offline, the direct origin is unavailable; Android
-can use its existing embedded localhost fallback.
+The frontend resolves its API/media origin separately from the page origin: the Vercel shell uses the direct VM API URL from its runtime/build configuration, while the VM-hosted bundle uses its same-origin API. Human-facing public share URLs always use `https://storelimitless.vercel.app/f/{share_id}` for folders and `https://storelimitless.vercel.app/s/{share_id}` for files, even when the share link is created from the VM-hosted UI. When a recipient opens one of those website URLs, the Vercel static shell loads and makes folder/file/download/media requests directly to the VM. The VM IP origin is an internal backend target and is never shown in a copied public share link. There is no Worker registry lookup, tunnel polling, Vercel API proxy, or retry against a third-party proxy. If the VM is offline, Android shows its retry screen and does not start a second local backend.
 
 **Backend process constraint:** the hosted VM must run exactly one FastAPI process with one Uvicorn worker and one active backend instance. FastAPI serves both the static React frontend and API in that same process; Caddy only terminates TLS and proxies to loopback. FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend uses the direct VM HTTPS origin for hosted API, upload, clipboard, media, and share requests. It does not call `/api/current-upstream`, a Cloudflare Worker, or Vercel API routes. Vercel may serve the installable static shell, but all feature/data requests bypass it and go directly to the VM. There are no tunnel polling timers, DNS propagation retries, or automatic host switching. When the VM is offline, the direct origin is unavailable and
-Android can use its existing embedded localhost fallback. Requests are never replayed
+The frontend uses the direct VM HTTPS origin for hosted API, upload, clipboard, media, and share requests. It does not call `/api/current-upstream`, a Cloudflare Worker, or Vercel API routes. Vercel may serve the installable static shell, but all feature/data requests bypass it and go directly to the VM. There are no tunnel polling timers, DNS propagation retries, or automatic host switching. When the VM is offline, Android shows its retry screen. Requests are never replayed
 against a different backend.
 
 ### Responsibility boundaries
@@ -1961,9 +1959,9 @@ their parent folder or dashboard; shared folder subpaths also move up.
 Only when in-app navigation is exhausted does the activity exit or minimize
 while native transfers continue. Ordinary browser directory navigation resumes when no overlay is open.
 
-### Automatic hosted/local startup
+### VM-only Android startup
 
-The APK first checks the hosted registry and backend health. If the hosted backend is healthy, the app uses its bundled React assets and connects directly to that backend. If discovery or health verification fails, the app immediately starts the embedded local backend and frontend on loopback, with the existing 120-second readiness check. An active local transfer retains its local backend. No browser redirect, Google Colab prompt, or additional hosted polling is performed.
+The APK checks the VM health endpoint at startup. When healthy, it serves its bundled React assets under the VM HTTPS origin and sends all application and native requests directly to the VM FastAPI service. If the health check fails, it displays a retry screen. Android does not start an embedded API or connect directly to PostgreSQL. No browser redirect, Google Colab prompt, or additional hosted polling is performed.
 
 Validate Android startup manually or with disposable local checks; test files are not tracked.
 

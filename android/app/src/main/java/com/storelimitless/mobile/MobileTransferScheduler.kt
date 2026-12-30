@@ -128,10 +128,9 @@ internal object MobileTransferScheduler {
     }
 
     /**
-     * A local upload queue and its browser File handles live only in the current
-     * app process. A new process cannot resume them, so never restore an old
-     * persistent "active" flag as if the transfer were still progressing.
-     * Hosted transfers may continue independently and are reconciled by polling.
+     * Android transfers always belong to the VM backend. The VM owns their
+     * durable transfer state, so a newly created app process can resume monitoring
+     * an active transfer by polling the same hosted API.
      */
     @Synchronized
     fun reconcileProcessSession(context: Context): Boolean {

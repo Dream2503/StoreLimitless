@@ -986,7 +986,7 @@ class MainActivity : Activity() {
             var connection: HttpURLConnection? = null
             try {
                 if (BackendSelection.isRemote) return@Thread
-                connection = (URL("${BackendSelection.LOCAL_API}/auth/cache").openConnection() as HttpURLConnection).apply {
+                connection = (URL("${BackendSelection.apiBase}/auth/cache").openConnection() as HttpURLConnection).apply {
                     requestMethod = "DELETE"
                     connectTimeout = 10_000
                     readTimeout = 30_000
@@ -1338,7 +1338,7 @@ class MainActivity : Activity() {
                     .setTitle("Clear transfer cache?")
                     .setMessage(
                         "This removes reusable downloaded storage chunks from transfer/cached. " +
-                            "This affects only the local server on this phone. " +
+                            "This affects only the VM transfer cache. " +
                             "Backups, active transfer files, upload/download sessions, and stored files are kept while the local backend remains running."
                     )
                     .setNegativeButton("Cancel", null)
