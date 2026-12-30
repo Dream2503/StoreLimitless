@@ -308,7 +308,7 @@ export default function useUploadJobs(refreshDirectory, enabled = true) {
             const token = getToken();
             if (!token) return null;
 
-            // A stalled tunnel/proxy response must not leave the single-flight
+            // A stalled gateway/proxy response must not leave the single-flight
             // polling guard locked forever. This is only the status request, not
             // the underlying upload, so aborting it never cancels the transfer.
             const controller = new AbortController();
