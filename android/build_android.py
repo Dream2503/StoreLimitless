@@ -457,6 +457,9 @@ def resolve_postgres_ca_certificate(config: dict[str, str | list[int]]) -> Path 
             ROOT / "core" / "utils" / "postgres-ca.crt",
             ROOT / "core" / "utils" / "postgres-ca.pem",
             ROOT / "certs" / "postgres-ca.crt",
+            ROOT / "postgres-ca.crt",
+            ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "postgres-ca.crt",
+            ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "postgres_ca.crt",
         )
         candidate = next((item for item in candidates if item.is_file()), None)
         if candidate is None:
