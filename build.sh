@@ -538,7 +538,6 @@ try:
         required = {
             "AndroidManifest.xml",
             "assets/runtime/mobile-env.json",
-            "assets/runtime/postgres-ca.crt",
             "assets/runtime/build-info.json",
             "assets/index.html",
             "assets/config.js",
@@ -548,10 +547,15 @@ try:
         missing = required - names
         if missing:
             raise SystemExit(f"APK is missing required entries: {', '.join(sorted(missing))}")
-        certificate = apk.read("assets/runtime/postgres-ca.crt")
-        if not certificate.startswith(b"-----BEGIN CERTIFICATE-----") or b"-----END CERTIFICATE-----" not in certificate:
-            raise SystemExit("APK contains an invalid Supabase root CA certificate.")
+        certificate_asset = "assets/runtime/postgres-ca.crt"
+        if certificate_asset in names:
+            certificate = apk.read(certificate_asset)
+            if not certificate.startswith(b"-----BEGIN CERTIFICATE-----") or b"-----END CERTIFICATE-----" not in certificate:
+                raise SystemExit("APK contains an invalid VM PostgreSQL CA certificate.")
         import json
+        mobile_config = json.loads(apk.read("assets/runtime/mobile-env.json"))
+        if "POSTGRES_CA_CERT_FILE" in mobile_config:
+            raise SystemExit("APK leaks the build machine's PostgreSQL CA file path.")
         build_info = json.loads(apk.read("assets/runtime/build-info.json"))
         from datetime import datetime
         for key in ("backendFingerprint", "frontendFingerprint"):
@@ -567,7 +571,7 @@ try:
 except zipfile.BadZipFile as error:
     raise SystemExit(f"Android APK is not a valid ZIP/APK archive: {error}") from error
 
-print("Android APK, runtime configuration, Supabase CA, and ARM64 runtime verified.")
+print("Android APK, runtime configuration, PostgreSQL TLS configuration, and ARM64 runtime verified.")
 PY
 }
 
