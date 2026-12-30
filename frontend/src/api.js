@@ -10,7 +10,7 @@ const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
 
-const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL || window.location.origin;
+const configuredApiUrl = runtimeApiUrl || localApiUrl || window.location.origin;
 export const API_URL = String(configuredApiUrl).replace(/\/+$/, "");
 
 /** Browser-facing share pages use the same direct VM origin as the dashboard. */
