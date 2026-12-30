@@ -142,6 +142,9 @@ export async function initializeApiUrl({force = false} = {}) {
             const payload = await response.json().catch(() => null);
 
             if (!response.ok) {
+                // Startup may race the backend's first random Quick Tunnel registration.
+                // Keep the stable discovery origin and let the recovery loop retry.
+                if (response.status === 503) return API_URL;
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
@@ -185,6 +188,30 @@ export async function initializeApiUrl({force = false} = {}) {
     } finally {
         discoveryPromise = null;
     }
+}
+
+
+/**
+ * Keep hosted startup usable while the backend is generating/publishing its first
+ * anonymous Quick Tunnel. Retry discovery without sending ordinary API requests
+ * to the stable Worker as though it were the backend.
+ */
+export async function initializeApiUrlUntilReady({signal} = {}) {
+    if (!usesDynamicTunnel) return API_URL;
+    let delayMs = 1000;
+    while (!signal?.aborted) {
+        await initializeApiUrl({force: true});
+        if (activeTunnelOrigin) return activeTunnelOrigin;
+        await new Promise(resolve => {
+            const timeout = window.setTimeout(resolve, delayMs);
+            signal?.addEventListener("abort", () => {
+                window.clearTimeout(timeout);
+                resolve();
+            }, {once: true});
+        });
+        delayMs = Math.min(delayMs * 1.5, 5000);
+    }
+    return API_URL;
 }
 
 /**
