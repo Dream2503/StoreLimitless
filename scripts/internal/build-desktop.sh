@@ -298,7 +298,9 @@ ensure_build_prerequisites
 [[ -f "$SPEC" ]] || die "Missing PyInstaller spec: $SPEC"
 [[ -f "$REQUIREMENTS" ]] || die "Missing requirements.txt: $REQUIREMENTS"
 [[ -f "$CONFIG" ]] || die "Missing host configuration: $CONFIG"
-[[ -f "$FRONTEND/package.json" ]] || die "Missing frontend/package.json"
+if [[ " ${SELECTED_HOSTS[*]} " == *" LOCAL "* ]]; then
+    [[ -f "$FRONTEND/package.json" ]] || die "Missing frontend/package.json"
+fi
 
 # Validate the source HOST declaration, then make isolated per-variant source overlays.
 # Each PyInstaller process gets a private copy of core/ with its own HOST literal.
@@ -469,8 +471,8 @@ mkdir -p \
     "$SDK_BIN_ROOT/windows"
 
 # --------------------------------------------------
-# Build the frontend once. Both HOST variants share the same browser assets;
-# HOST changes server-side startup/hosting behavior in core/config.py.
+# Build frontend assets only for LOCAL executables. CLOUD serves the existing
+# Vercel deployment, so its server binary must contain backend code only.
 # --------------------------------------------------
 
 frontend_source_fingerprint() {
@@ -501,7 +503,7 @@ PY
 }
 
 echo
-if [[ "${#SELECTED_HOSTS[@]}" -gt 0 ]]; then
+if [[ " ${SELECTED_HOSTS[*]} " == *" LOCAL "* ]]; then
     echo "==> Checking React frontend build cache"
 FRONTEND_BUILD_MARKER="$ROOT/build/frontend-desktop.sha256"
 FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
@@ -778,7 +780,8 @@ build_linux_variant() {
     local distpath="$ROOT/build/dist-linux-$host"
     local binary="$distpath/StoreLimitlessServer"
     local output="$LINUX_RELEASE_DIR/$(linux_artifact_name "$host")"
-    local include_frontend=1
+    local include_frontend=0
+    [[ "$host" == "LOCAL" ]] && include_frontend=1
     echo
     echo "==> [Linux/$host] Checking cached executable (worker PID $BASHPID)"
     mkdir -p "$workpath" "$distpath"
@@ -815,7 +818,8 @@ build_windows_variant() {
     local distpath
     local binary="$distpath_unix/StoreLimitlessServer.exe"
     local output="$WINDOWS_RELEASE_DIR/$(windows_artifact_name "$host")"
-    local include_frontend=1
+    local include_frontend=0
+    [[ "$host" == "LOCAL" ]] && include_frontend=1
     overlay_windows="$(winepath -w "$overlay_root")"
     workpath="$(winepath -w "$workpath_unix")"
     distpath="$(winepath -w "$distpath_unix")"
