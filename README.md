@@ -157,7 +157,7 @@ The CDN Worker at `https://cdn.storelimitless.workers.dev` is the permanent reve
 entry point. It forwards API, authentication, upload, download, stream, and health requests
 to the VM FastAPI listener, and forwards browser pages, `/view/{id}`, share pages, and static
 React assets to the VM frontend. The VM uses Caddy to terminate HTTPS on public port `8000`
-and forward to FastAPI on loopback port `8001`; it serves the React frontend on public port
+and forward to FastAPI on loopback port `8001`; it terminates HTTPS for the React frontend on public port
 `5173` and forwards it to loopback port `5174`. The Worker adds a derived origin-authentication
 header to API requests, which Caddy validates before proxying them to FastAPI. There is no
 random hostname, tunnel provisioning, registration loop, Workers KV lookup, or Vercel
@@ -812,7 +812,7 @@ FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Androi
 - Public entry point: `https://cdn.storelimitless.workers.dev`. It serves the React frontend and reverse-proxies FastAPI, including authenticated writes, uploads, public streams, ZIP downloads, and HTTP byte ranges.
 - Browser routes such as `/home`, `/view/{id}`, `/s/{share_id}`, and `/f/{share_id}` are served by the VM frontend on port `5173`.
 - API routes under `/auth`, `/public`, `/health`, `/docs`, and `/openapi.json` are proxied to VM FastAPI on port `8000`.
-- On the VM, Caddy terminates HTTPS for `https://129-203-43-21.sslip.io:8000` and proxies to the private FastAPI listener on `127.0.0.1:8001`. It serves `http://129-203-43-21.sslip.io:5173` from the private frontend listener on `127.0.0.1:5174`.
+- On the VM, Caddy terminates HTTPS for `https://129-203-43-21.sslip.io:8000` and proxies to the private FastAPI listener on `127.0.0.1:8001`. It serves `https://129-203-43-21.sslip.io:5173` from the private frontend listener on `127.0.0.1:5174`.
 - The Worker validates the configured origins, sends a derived secret header to FastAPI, preserves request bodies and range headers, and streams response bodies without caching. The legacy `POST /api/register` endpoint returns HTTP 410; `GET /api/current-upstream` remains for old clients and returns the fixed Worker origin.
 - The VM hostname is an IP-derived `sslip.io` DNS name. It resolves to the configured public IP without a DNS record in the user's Cloudflare zone. `sslip.io` documents that its service is intended for development, not production; use a hostname on a domain you control for a long-lived production deployment.
 
@@ -1609,7 +1609,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
 - **CLOUD executable:** frontend assets are included by setting `INCLUDE_FRONTEND=1`. The application serves the React bundle on loopback port `5174`
-  and FastAPI on loopback port `8001`; Caddy exposes the frontend on public port `5173` and HTTPS API on public port `8000`.
+  and FastAPI on loopback port `8001`; Caddy terminates HTTPS on public ports `5173` (frontend) and `8000` (FastAPI).
   The CDN Worker proxies requests to the fixed VM origin. No `cloudflared` process, Workers KV registry, or Vercel frontend is used at runtime.
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
