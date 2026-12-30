@@ -344,39 +344,55 @@ async def main() -> None:
                 raise
             cloudflare_processes.append(api_tunnel)
 
-            # A Quick Tunnel URL can appear before its Cloudflare edge can reach
-            # the local API. Do not fail all backend startup for that propagation
-            # delay; retry health and publish only after the public API is healthy.
+            # Publish the new URL as a candidate immediately. The Worker keeps
+            # the previous healthy URL active for media redirects until this tunnel
+            # passes its public /health check and is explicitly promoted.
             api_url = public_api_url
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
 
             async def publish_healthy_tunnel() -> None:
+                candidate_registered = False
                 while True:
                     if server_task is None or server_task.done():
                         if server_task is not None:
                             await server_task
                         return
 
+                    if not candidate_registered:
+                        candidate_registered = await to_thread(
+                            register_cloudflare_backend_tunnel, api_url, healthy=False,
+                        )
+                        if not candidate_registered:
+                            await sleep(1)
+                            continue
+                        write_log(
+                            "INFO", Database, "LIFECYCLE", "server",
+                            "New Cloudflare tunnel candidate published immediately; public health verification continues",
+                        )
+
                     if await to_thread(_http_ready, f"{api_url}/health"):
-                        if await to_thread(register_cloudflare_backend_tunnel, api_url):
+                        if await to_thread(
+                            register_cloudflare_backend_tunnel, api_url, healthy=True,
+                        ):
                             write_log(
                                 "INFO", Database, "LIFECYCLE", "server",
-                                "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint",
+                                "Healthy Cloudflare tunnel activated; hosted clients can switch to the new endpoint",
                             )
                             return
-                        # Health is ready, but Worker registration can fail independently.
-                        await sleep(5)
-                    else:
-                        await sleep(1)
+
+                    # Health propagation and Worker promotion both retry quickly.
+                    await sleep(1)
 
             registration_task = create_task(
                 publish_healthy_tunnel(),
-                name="storelimitless-healthy-tunnel-registration",
+                name="storelimitless-tunnel-registration",
             )
+            # Let candidate publication begin before unrelated startup work continues.
+            await sleep(0)
             write_log(
                 "INFO", Database, "LIFECYCLE", "server",
-                "Quick Tunnel provisioned; public health and registry publication are retrying in the background",
+                "Quick Tunnel provisioned; immediate candidate publication and public health verification are running in the background",
             )
 
         if HOST == "LOCAL":
