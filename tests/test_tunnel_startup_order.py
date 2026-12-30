@@ -108,3 +108,11 @@ def test_cloud_and_local_host_configuration_branches_are_mutually_exclusive():
     unsupported = source.index('raise ValueError(f"Unsupported HOST configuration:', local_branch)
     assert cloud_start < local_branch < unsupported
     assert source.count('        elif HOST == "LOCAL":') == 1
+
+
+
+def test_main_imports_quick_tunnel_registry_reader():
+    main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    runtime = (ROOT / "core" / "runtime" / "__init__.py").read_text(encoding="utf-8")
+    assert "def read_cloudflare_backend_tunnel_registry" in runtime
+    assert "read_cloudflare_backend_tunnel_registry" in main.splitlines()[0:60][:]
