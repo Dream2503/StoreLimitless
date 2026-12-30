@@ -91,7 +91,8 @@ def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
     )[0]
     assert "while (true)" in recovery
     assert "initializeApiUrl({force: true})" in recovery
-    assert "RECOVERY_INTERVAL_MS" in recovery
+    assert "RECOVERY_INITIAL_DELAY_MS" in recovery
+    assert "RECOVERY_MAX_DELAY_MS" in recovery
     assert "response.status === 503" in api
 
 
