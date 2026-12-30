@@ -1560,7 +1560,7 @@ INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
 
 `build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when `INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
 
-All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Android APK build. The default full build no longer deploys the legacy Vercel frontend.
+All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Android APK build. The default full build does not deploy Vercel.
 
 `LOCAL` serves the bundled frontend directly. `CLOUD` serves the bundled frontend and API behind the VM's Caddy listeners and the permanent workers.dev gateway.
 
@@ -1605,7 +1605,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
 
 - **LOCAL frozen executable:** PyInstaller includes `frontend/dist`; index.html loads `/config.js` before the app module, and
   `backend/server/frontend.py` injects the API address at runtime. The API host follows the hostname used to open the app, so opening
-  `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than the Cloudflare/Vercel gateway. For machines with
+  `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than the public workers.dev gateway. For machines with
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
 - **CLOUD executable:** frontend assets are included by setting `INCLUDE_FRONTEND=1`. The application serves the React bundle on loopback port `5174`
@@ -2296,9 +2296,9 @@ For licensing terms, see the repository's `LICENSE` file.
 - The custom raw-stream video player exposes playback speed from 0.25x to 2x, progress/volume/fullscreen controls, keyboard shortcuts, and mobile double-tap seeking by 10 seconds in the left or right screen zones. Media stays in the original byte-range stream rather than being transcoded on the server.
 - Google Drive file imports use the growing-file transfer path. A Google Drive folder is one top-level transfer and processes selected files sequentially, retaining per-file progress and reservations while all other top-level work waits in the global FIFO queue.
 - Public file, stream, and ZIP responses include production-origin CORS headers so browser downloads can follow the stable Cloudflare gateway to the current
-  Cloudflare tunnel. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
+  fixed VM gateway. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
 - The backend process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
-  gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.
+  gateway messages can flow through the application's file logger. There is no Cloudflare Tunnel subprocess or tunnel-disconnect log noise.
 - Running `./build.sh` without arguments builds all four desktop variants, builds Android and produces all five local artifacts. It does not deploy Vercel. The internal desktop builder retains its platform flags.
 
 ### Fullscreen and dashboard navigation
