@@ -101,16 +101,16 @@ def _load_supabase_connection(
     # deliberately not accepted from the settings file; libpq reads the
     # password from the separately protected .pgpass file.
     env_aliases = {
-        "host": ("STORELIMITLESS_SUPABASE_DB_HOST", "SUPABASE_DB_HOST"),
-        "port": ("STORELIMITLESS_SUPABASE_DB_PORT", "SUPABASE_DB_PORT"),
-        "dbname": ("STORELIMITLESS_SUPABASE_DB_NAME", "SUPABASE_DB_NAME"),
-        "user": ("STORELIMITLESS_SUPABASE_DB_USER", "SUPABASE_DB_USER"),
-        "sslmode": ("STORELIMITLESS_SUPABASE_SSLMODE", "SUPABASE_DB_SSLMODE"),
+        "SUPABASE_DB_HOST": ("STORELIMITLESS_SUPABASE_DB_HOST", "SUPABASE_DB_HOST"),
+        "SUPABASE_DB_PORT": ("STORELIMITLESS_SUPABASE_DB_PORT", "SUPABASE_DB_PORT"),
+        "SUPABASE_DB_NAME": ("STORELIMITLESS_SUPABASE_DB_NAME", "SUPABASE_DB_NAME"),
+        "SUPABASE_DB_USER": ("STORELIMITLESS_SUPABASE_DB_USER", "SUPABASE_DB_USER"),
+        "SUPABASE_DB_SSLMODE": ("STORELIMITLESS_SUPABASE_SSLMODE", "SUPABASE_DB_SSLMODE"),
     }
-    for aliases in env_aliases.values():
+    for canonical, aliases in env_aliases.items():
         for alias in aliases:
             if os.environ.get(alias):
-                values[alias] = os.environ[alias]
+                values[canonical] = os.environ[alias]
                 break
 
     host = _pick(values, "SUPABASE_DB_HOST", "SUPABASE_HOST", "PGHOST", "host")
@@ -367,6 +367,12 @@ def _list_backups(connection: psycopg.Connection[Any]) -> None:
 def _download_backup(
     connection: psycopg.Connection[Any], backup_id: int, output_path: Path
 ) -> None:
+    output_path = output_path.expanduser().resolve()
+    if output_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing file: {output_path}")
+    if not output_path.parent.is_dir():
+        raise FileNotFoundError(f"Output directory does not exist: {output_path.parent}")
+
     metadata = connection.execute(
         f"""
         SELECT archive_size, archive_sha256, chunk_count
@@ -379,16 +385,15 @@ def _download_backup(
         raise ValueError(f"Supabase backup ID {backup_id} does not exist.")
 
     expected_size, expected_sha256, expected_chunks = metadata
-    output_path = output_path.expanduser().resolve()
-    if not output_path.parent.is_dir():
-        raise FileNotFoundError(f"Output directory does not exist: {output_path.parent}")
-
     digest = hashlib.sha256()
     written = 0
     seen_chunks = 0
+    created_output = False
     try:
         # Exclusive creation prevents accidentally overwriting another backup.
-        with output_path.open("xb") as output:
+        output_file = output_path.open("xb")
+        created_output = True
+        with output_file as output:
             os.chmod(output_path, 0o600)
             with connection.cursor(name=f"backup_download_{os.getpid()}") as cursor:
                 cursor.execute(
@@ -427,10 +432,11 @@ def _download_backup(
                 f"Backup {backup_id} failed SHA-256 verification; the output was removed."
             )
     except Exception:
-        try:
-            output_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if created_output:
+            try:
+                output_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     print(
