@@ -1659,17 +1659,6 @@ Replace the placeholders with the existing VM database credentials and a hostnam
 
 
 
-Android supports two selectable API-host modes:
-
-- **Cloud mode:** the bundled React UI and all API/media requests use the VM's direct HTTPS FastAPI service.
-- **Local mode:** the app starts its embedded FastAPI backend and frontend on the Android device, and the WebView uses the local loopback API.
-
-Both modes use the same VM PostgreSQL database configured by the single DATABASE_URL. Local mode changes where FastAPI runs; it does not create an on-device database or a separate data store. The Android builder validates that DATABASE_URL is not localhost/loopback and checks PostgreSQL TLS reachability before packaging the local backend configuration.
-
-The APK includes the DATABASE_URL and SECRET_KEY needed by the embedded local API. Treat the APK as a private credential-bearing artifact and do not distribute it publicly. The app does not switch database endpoints when switching API modes.
-
-The selected mode is saved across app restarts. If Cloud mode is selected and the VM is unavailable, Android shows a retry screen. If Local mode is selected, Android starts the embedded API and verifies that it can connect to the same VM PostgreSQL database before exposing the UI.
-
 ### Android-specific backend adaptations
 
 - The existing PostgreSQL model layer uses the pure-Python `pg8000` adapter
