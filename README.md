@@ -1282,15 +1282,17 @@ instance.
 
 ---
 
-## Cloudflare Worker and optional legacy Vercel deployment
+## Cloudflare Worker and Vercel frontend
 
-The CDN Worker is the production entry point for the website and API. It serves the VM's
-frontend and reverse-proxies all FastAPI traffic to the configured VM origin. The former
-Vercel frontend can remain deployed for manual rollback or legacy URLs, but it is not used
-by the Worker or the CLOUD runtime. The `web` / `frontend` build target remains an
-explicit legacy Vercel deployment command; normal full builds and automatic build planning
-do not deploy it. Use `https://cdn.storelimitless.workers.dev/_worker/health` to inspect
-Worker configuration and `https://cdn.storelimitless.workers.dev/health` to check the VM API.
+The existing Vercel deployment at `https://storelimitless.vercel.app` is the production
+React frontend. The CDN Worker at `https://cdn.storelimitless.workers.dev` is the stable
+API gateway and also proxies browser-facing SPA routes and static assets to Vercel. It
+routes FastAPI requests and media byte ranges to the VM. The VM CLOUD process is
+backend-only; it neither builds nor serves the frontend. The explicit `web` /
+`frontend` build target can update the Vercel deployment, but normal full builds and
+automatic build planning do not redeploy it. Use
+`https://cdn.storelimitless.workers.dev/_worker/health` to inspect Worker configuration
+and `https://cdn.storelimitless.workers.dev/health` to check the VM API.
 
 ## Configuration
 
@@ -1313,12 +1315,12 @@ Worker configuration and `https://cdn.storelimitless.workers.dev/health` to chec
 
 - **`LOCAL`**: use the detected LAN address for the API and website URLs. The API listens on `0.0.0.0:8000`, Vite or the packaged frontend on
   `0.0.0.0:5173`. Source-mode startup installs frontend dependencies if Vite is missing, then launches the Vite dev server.
-- **`CLOUD`**: serve the bundled React frontend and FastAPI from the VM. The desktop process listens privately on
-  `127.0.0.1:5174` (frontend) and `127.0.0.1:8001` (FastAPI). Caddy exposes the
-  frontend on public `:5173` and HTTPS FastAPI on public `:8000`. The permanent
-  `https://cdn.storelimitless.workers.dev` Worker proxies to those VM endpoints.
-  CLOUD executables include the frontend bundle; no `cloudflared` process or
-  external frontend host is started.
+- **`CLOUD`**: run FastAPI only on private loopback `127.0.0.1:8001`, with Caddy
+  exposing HTTPS on public `:8000`. The existing Vercel deployment serves the
+  React frontend; the permanent `https://cdn.storelimitless.workers.dev` Worker
+  routes browser pages/assets to Vercel and API/media traffic to the VM. CLOUD
+  executables exclude the frontend bundle and do not start a frontend listener,
+  Node.js, or a Vite process.
 
 The Worker requires only the `VM_API_ORIGIN` and `ORIGIN_AUTH_TOKEN`
 bindings. The deploy script derives the token from `SECRET_KEY`; the VM
@@ -1438,7 +1440,7 @@ bundled
 frontend and does not run npm at startup.
 
 The startup summary prints the API and website addresses. For another device on the same LAN, use the machine's reachable LAN address
-rather than `127.0.0.1`. Cloud mode sets the runtime API URL from the public API tunnel.
+rather than `127.0.0.1`. CLOUD mode sets the runtime API URL to the fixed workers.dev API gateway.
 
 ### Individual frontend commands
 
@@ -1461,8 +1463,10 @@ directory.
 
 | Service                  | Default address                 | Notes                                                                 |
 |--------------------------|---------------------------------|-----------------------------------------------------------------------|
-| Internal FastAPI service | `0.0.0.0:8000`                  | Browser HTTP requests, account actions, upload routes, stream routes. |
-| Website                  | `0.0.0.0:5173`                  | Vite in source mode; bundled frontend server in frozen mode.          |
+| LOCAL FastAPI service    | `0.0.0.0:8000`                  | Browser HTTP requests, account actions, upload routes, stream routes. |
+| LOCAL website             | `0.0.0.0:5173`                  | Vite in source mode; bundled frontend server in frozen mode.          |
+| CLOUD FastAPI service    | `127.0.0.1:8001`                | Private VM listener behind Caddy HTTPS on public port `8000`.       |
+| CLOUD website            | Vercel                            | Existing `storelimitless.vercel.app` deployment; not started on VM.  |
 | PostgreSQL               | From database connection config | The app connects using `DATABASE_URL` from its configuration module.  |
 
 The API and website listeners accept connections through available local interfaces; firewall, router, tunnel, and host rules still determine
@@ -1476,7 +1480,7 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 
 ### Build modes
 
-Use `./build.sh web` only when deliberately deploying the optional legacy Vercel frontend; the production CLOUD runtime is served by the VM through the CDN Worker. If Vercel reports `TEAM_ACCESS_REQUIRED`, verify the actual Git commit author's GitHub login is connected to the authorized Vercel account and that the account has access to the project. See https://vercel.com/docs/deployments/troubleshoot-project-collaboration. This is a deployment authorization error, not a compiler error.
+Use `./build.sh web` only when intentionally updating the existing Vercel frontend deployment; ordinary CLOUD backend builds do not rebuild or redeploy the UI. If Vercel reports `TEAM_ACCESS_REQUIRED`, verify the actual Git commit author's GitHub login is connected to the authorized Vercel account and that the account has access to the project. See https://vercel.com/docs/deployments/troubleshoot-project-collaboration. This is a deployment authorization error, not a compiler error.
 
 **Full build without GitHub release uploads:** Run `./build.sh false` to perform the complete `all` build while retaining every generated artifact locally under `build/releases/`. This is equivalent to `./build.sh all false`. The lowercase `false` argument sets `BUILD_PUBLISH=0`, so the script does not create or update a GitHub release and does not upload any release assets. The legacy Vercel frontend is not deployed by the `all` build. The same trailing argument can be appended to another supported mode, such as `./build.sh backend false`, to keep that mode's artifacts local.
 
@@ -1549,21 +1553,21 @@ HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 
 The desktop builder never edits this tracked source file. Before packaging, it creates a separate copy of the `core/` package for each OS/HOST combination under `build/host-configs/`, with the required HOST literal written into that copy. The PyInstaller spec places the selected overlay first in its import search path. This keeps Linux LOCAL, Linux CLOUD, Windows LOCAL, and Windows CLOUD isolated, so they can be packaged concurrently without racing over `core/config.py`.
 
-The frontend is built once before packaging and bundled into **both `LOCAL` and `CLOUD` executables**. The PyInstaller spec reads the `INCLUDE_FRONTEND` environment variable:
+The frontend is built once before packaging and bundled only into **`LOCAL` executables**. CLOUD packages the backend without frontend assets. The PyInstaller spec reads the `INCLUDE_FRONTEND` environment variable:
 
 ```bash
 # LOCAL executable: include frontend assets
 INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
 
-# CLOUD executable: include the VM-served frontend assets
-INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
+# CLOUD executable: backend only; frontend is already hosted on Vercel
+INCLUDE_FRONTEND=0 python -m PyInstaller storelimitless-backend.spec
 ```
 
-`build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when `INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
+`build.sh` sets this variable automatically for every Linux and Windows build. The spec defaults to including the frontend for `LOCAL` and excluding it for `CLOUD` when `INCLUDE_FRONTEND` is unset. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
 
 All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Android APK build. The default full build does not deploy Vercel.
 
-`LOCAL` serves the bundled frontend directly. `CLOUD` serves the bundled frontend and API behind the VM's Caddy listeners and the permanent workers.dev gateway.
+`LOCAL` serves the bundled frontend directly. `CLOUD` runs only FastAPI behind the VM's Caddy listener; the permanent workers.dev gateway routes the website to Vercel and API/media traffic to the VM.
 
 ### SDK binary copies
 
@@ -1609,9 +1613,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
   `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than the public workers.dev gateway. For machines with
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
-- **CLOUD executable:** frontend assets are included by setting `INCLUDE_FRONTEND=1`. The application serves the React bundle on loopback port `5174`
-  and FastAPI on loopback port `8001`; Caddy terminates HTTPS on public ports `5173` (frontend) and `8000` (FastAPI).
-  The CDN Worker proxies requests to the fixed VM origin. No `cloudflared` process, Workers KV registry, or Vercel frontend is used at runtime.
+- **CLOUD executable:** frontend assets are excluded (`INCLUDE_FRONTEND=0`). The application serves FastAPI only on loopback port `8001`; Caddy terminates HTTPS on public port `8000`. The CDN Worker routes API/media traffic to the VM and browser pages/assets to the existing Vercel frontend. No frontend process, Node.js, Vite, or `cloudflared` process is started on the VM.
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
 and smoke-test each target on its intended operating system where possible. A successful PyInstaller build alone does not prove that credentials,
@@ -2264,7 +2266,7 @@ public-token expiry.
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
 - The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
-- Cloud mode serves the VM frontend and API through the fixed workers.dev reverse proxy. Cross-device upload-tray synchronization requires all clients to share the same API backend and process-local state data store.
+- Cloud mode serves the existing Vercel frontend and the VM FastAPI backend through the fixed workers.dev reverse proxy. Cross-device upload-tray synchronization requires all clients to share the same API backend and process-local state data store.
 - The database backup helper exports data; a matching tested restore/migration process is not established by the supplied code.
 - The README describes the supplied source and repository tree, including the single-request full-tree endpoint (`GET /auth/tree`), targeted directory
   refreshes, current landing/authentication routes, dashboard cache/refresh behavior, move dialog, and mobile touch gestures. Gesture descriptions
