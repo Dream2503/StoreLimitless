@@ -21,7 +21,7 @@ die() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == "Linux" ]] || die "This setup script supports Linux VMs."
 [[ -f "$ENV_FILE" ]] || die "Missing $ENV_FILE. Run this from the StoreLimitless repository with its local env.py."
-[[ "$(id -u)" -eq 0 ]] || die "Run with sudo: sudo ./scripts/internal/setup-vm-origin.sh"
+[[ "$(id -u)" -eq 0 ]] || die "Run with sudo: sudo bash scripts/internal/setup-vm-origin.sh"
 
 # Reject an old CLOUD process that still owns public :8000/:5173. Caddy's
 # own listeners are safe on reruns; any other process must be stopped first.
