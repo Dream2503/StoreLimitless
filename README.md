@@ -153,33 +153,28 @@ The application provides these user-facing capabilities:
 
 ```
 
-The Cloudflare CDN Worker stores the active Quick Tunnel and any pending candidate in a
-strongly consistent Durable Object registry, with Workers KV retained as a legacy bootstrap source.
-The Python process first waits for local FastAPI health, then provisions the Quick Tunnel and
-publishes its candidate immediately. It is the sole owner of the public tunnel health check and
-promotes the candidate only after the public /health endpoint responds. While a candidate is
-propagating, public media redirects continue using the last active tunnel. Browser sessions read
-GET /api/current-upstream and immediately try its preferred api_url, which is the pending candidate
-when one exists. They do not add a separate browser /health probe; the backend remains responsible
-for public health verification and candidate promotion. On a network or gateway failure, clients
-share one recovery lookup and exponentially back off registry retries from one to eight seconds.
-No periodic discovery runs while the API is healthy. The permanent CDN redirects anonymous public media reads to the
-active healthy tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts the static
-React application. No private API response is cached.
+The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
+The Python process first waits for local FastAPI health, then provisions the Quick Tunnel. Public
+health checks and Worker registration retry in the background, so Cloudflare edge propagation
+delays do not abort backend startup and an unhealthy tunnel is never published. Browser sessions
+resolve the registered URL through GET /api/current-upstream and send API, upload, download, and
+streaming requests directly to the tunnel. The permanent CDN redirects anonymous public media
+reads to the current tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts
+the static React application. No private API response is cached.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend queries GET /api/current-upstream at application startup and does not perform
-periodic, visibility-change, or page-resume discovery while the API is healthy. A discovered
-candidate is checked through its public /health endpoint before the browser switches to it; the
-last active endpoint remains selected while a candidate is propagating. If an API request fails
-at the network layer or returns a recognized Cloudflare tunnel-gateway error, recovery queries
-the registry immediately before checking the previous endpoint. If no candidate is reachable,
-the client retries discovery at most once per second until a healthy endpoint is found. Concurrent
-failures share recovery work; normal API traffic continues directly to the selected tunnel.
-Non-idempotent requests are replayed only when discovery confirms that the tunnel origin changed,
-avoiding duplicate side effects when the original backend may have received the request. Browser
-chunk uploads use the same bounded recovery policy after an XHR network/gateway failure.
+The frontend queries GET /api/current-upstream once when the app starts, then makes no
+periodic, visibility-change, or page-resume discovery requests while the API is healthy. If an
+API request fails at the network layer or returns a recognized Cloudflare tunnel-gateway error,
+the recovery layer probes the selected backend's /health first and leaves the registry untouched
+when that health check succeeds. Only an unhealthy backend activates registry polling, at most
+once per second, until the same or a replacement tunnel is healthy. Forced upload rediscovery
+uses this same health-first rule. Concurrent failures share recovery work; normal API traffic
+continues directly to the selected tunnel. Non-idempotent requests are replayed only when
+discovery confirms that the tunnel origin changed, avoiding duplicate side effects when the
+original backend may have received the request. Browser chunk uploads use the same bounded
+recovery policy after an XHR network/gateway failure.
 
 ### Responsibility boundaries
 
