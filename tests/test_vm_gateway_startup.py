@@ -22,7 +22,7 @@ def test_cloud_mode_exposes_only_the_private_fastapi_listener():
     setup = (ROOT / "scripts" / "internal" / "setup-vm-origin.sh").read_text(encoding="utf-8")
     assert 'api_bind_host = "127.0.0.1"' in source
     assert "api_bind_port = 8001" in source
-    assert "Caddy HTTPS :8000 -> loopback :8001" in source
+    assert 'direct HTTPS :8000 -> Caddy -> loopback :8001' in source
     assert "frontend_bind_port = 5174" not in source
     assert ":5173" not in setup
     assert "ufw allow 5173/tcp" not in setup
