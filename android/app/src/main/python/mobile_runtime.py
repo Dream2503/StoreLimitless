@@ -44,6 +44,69 @@ def get_android_directory_renderer() -> Any:
     return _ANDROID_DIRECTORY_RENDERER
 
 
+
+def _configure_local_cors(application: Any) -> None:
+    """Add Android localhost origins to the app's existing CORS middleware."""
+    from fastapi.middleware.cors import CORSMiddleware
+
+    local_origins = [
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ]
+    local_origin_regex = (
+        r"^http://(?:localhost|127\\.0\\.0\\.1|"
+        r"10(?:\\.\\d{1,3}){3}|"
+        r"192\\.168(?:\\.\\d{1,3}){2}|"
+        r"172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|"
+        r"(?:\\d{1,3}\\.){3}\\d{1,3}):5173$"
+    )
+    exposed_headers = [
+        "Content-Range",
+        "Accept-Ranges",
+        "Content-Length",
+        "Content-Disposition",
+        "ETag",
+        "X-Request-ID",
+    ]
+
+    existing = next(
+        (item for item in application.user_middleware if item.cls is CORSMiddleware),
+        None,
+    )
+    if existing is None:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=local_origins,
+            allow_origin_regex=local_origin_regex,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=exposed_headers,
+        )
+        return
+
+    # backend.server.app already installs CORS for the hosted Vercel origin.
+    # Extend that middleware instead of skipping local origins or stacking
+    # competing CORS layers around the same FastAPI app.
+    options = existing.options
+    options["allow_origins"] = list(dict.fromkeys([
+        *options.get("allow_origins", []),
+        *local_origins,
+    ]))
+    previous_regex = options.get("allow_origin_regex")
+    if previous_regex and previous_regex != local_origin_regex:
+        previous_pattern = getattr(previous_regex, "pattern", previous_regex)
+        options["allow_origin_regex"] = f"(?:{previous_pattern})|(?:{local_origin_regex})"
+    else:
+        options["allow_origin_regex"] = local_origin_regex
+    options["allow_credentials"] = True
+    options["allow_methods"] = ["*"]
+    options["allow_headers"] = ["*"]
+    options["expose_headers"] = list(dict.fromkeys([
+        *options.get("expose_headers", []),
+        *exposed_headers,
+    ]))
+
 def _write_startup_log(data_dir: str, message: str, logs_dir: str | None = None) -> None:
     """Persist startup diagnostics in the visible Android/media log directory."""
     try:
@@ -201,7 +264,6 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
         _load_environment(data_dir, frontend_dir, config_json, logs_dir)
 
         import asyncio
-        from fastapi.middleware.cors import CORSMiddleware
         from uvicorn import Config, Server
 
         from backend.database.state_store import MemoryManager
@@ -213,28 +275,7 @@ def _serve(data_dir: str, frontend_dir: str, config_json: str, logs_dir: str) ->
             DISCORD_TOKEN,
         )
 
-        if not any(middleware.cls is CORSMiddleware for middleware in app.user_middleware):
-            app.add_middleware(
-                CORSMiddleware,
-                allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-                allow_origin_regex=(
-                    r"^http://(?:localhost|127\.0\.0\.1|"
-                    r"10(?:\.\d{1,3}){3}|"
-                    r"192\.168(?:\.\d{1,3}){2}|"
-                    r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}):5173$"
-                ),
-                allow_credentials=True,
-                allow_methods=["*"],
-                allow_headers=["*"],
-                expose_headers=[
-                    "Content-Range",
-                    "Accept-Ranges",
-                    "Content-Length",
-                    "Content-Disposition",
-                    "ETag",
-                    "X-Request-ID",
-                ],
-            )
+        _configure_local_cors(app)
 
         async def run_servers() -> None:
             global _STATE, _API_SERVER, _FRONTEND_SERVER
