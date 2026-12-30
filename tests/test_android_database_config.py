@@ -41,7 +41,6 @@ def test_android_build_rewrites_loopback_to_vm_public_ip_and_preserves_credentia
         encoding="utf-8",
     )
     monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
-    monkeypatch.delenv("STORELIMITLESS_ANDROID_DATABASE_URL", raising=False)
 
     config = BUILDER.load_environment()
 
