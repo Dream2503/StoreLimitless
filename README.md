@@ -1036,9 +1036,14 @@ serves its own React assets inside WebView without launching embedded Python and
 routes API requests, native downloads/ZIPs and Media3 to the selected tunnel. The
 bundled UI uses the production frontend origin for existing CORS compatibility;
 private runtime assets are never exposed. If the probe fails, the existing embedded
-FastAPI/frontend runtime starts on loopback. Hosted and local tokens are separate;
-backend selection stays fixed for the app startup session. An existing local
-transfer keeps its backend. The ordinary video player retains its control layout and folder return navigation.
+FastAPI/frontend runtime starts on loopback and connects directly to the VM's
+PostgreSQL endpoint using the TLS settings from `DATABASE_URL`. Android uses
+Certifi's public roots and, when configured, the bundled VM issuing CA; TLS
+verification and hostname checks remain enabled. The Android builder verifies
+that the database TLS endpoint is reachable and trusted before producing the
+APK. Hosted and local tokens are separate; backend selection stays fixed for
+the app startup session. An existing local transfer keeps its backend. The
+ordinary video player retains its control layout and folder return navigation.
 
 ### Live server status
 
@@ -1649,12 +1654,25 @@ The local build script reads these values from `core/utils/env.py`:
 - `SECRET_KEY`
 - `GOOGLE_API_KEY`
 - `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS`
+- optional `POSTGRES_CA_CERT_FILE` when the VM PostgreSQL server uses a private CA
 
 Values must be literal Python assignments, for example
 `DATABASE_URL: str = "postgresql://..."` or
 `DISCORD_FILE_DUMP_IDS: list[int] = [123456789, 987654321]`. The build script parses the Python
 syntax without executing the file. Dynamic expressions such as
-`os.environ.get(...)` are not extracted.
+`os.environ.get(...)` are not extracted. Set `POSTGRES_CA_CERT_FILE` to the
+path of the VM PostgreSQL issuing CA certificate (root or intermediate PEM)
+when it is not already trusted by Mozilla Certifi. The path can be absolute or
+relative to the repository root; alternatively set
+`STORELIMITLESS_POSTGRES_CA_FILE` in the build environment. The builder copies
+only the certificate contents into the APK, never the build machine's path.
+Without a custom CA, the builder uses Certifi's public roots.
+
+Before Gradle runs, the builder performs PostgreSQL's native SSL negotiation
+and verifies the database certificate chain and hostname. A failed TLS check
+stops the build and explains how to configure the VM CA, instead of producing an
+APK whose LOCAL fallback cannot connect. Never configure a private key here;
+only the public CA certificate belongs in the APK.
 
 At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, `DISCORD_TOKEN`, and a nonempty list of unique positive `DISCORD_FILE_DUMP_IDS` are required. The Google API key is optional. No separate proxy token is required.
 
