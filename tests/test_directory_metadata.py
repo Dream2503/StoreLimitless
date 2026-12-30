@@ -823,7 +823,7 @@ def _run_video_thumbnail_preview_test(
             FakeFile(),
             {"id": file_id, "name": "test.mkv", "type": "video/x-matroska", "size": 1000},
             tmp_path,
-            source_url="https://unit-test.trycloudflare.com/public/stream/" + "a" * 32 + "?external=1",
+            source_url="https://cdn.storelimitless.workers.dev/public/stream/" + "a" * 32 + "?external=1",
         )
 
     record = asyncio.run(run())
