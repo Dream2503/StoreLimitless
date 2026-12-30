@@ -400,6 +400,31 @@ def prepare_android_frontend_workspace() -> Path:
 
 
 
+
+def validate_bundled_android_config(
+    bundled_config: dict[str, Any],
+    asset_names: set[str],
+) -> None:
+    """Validate the credentials and assets required by the embedded Android runtime."""
+    forbidden_keys = {
+        "ANDROID_DATABASE_URL",
+        "POSTGRES_CA_CERT_FILE",
+        "POSTGRES_CA_CERT_FILE_PATH",
+    }
+    if forbidden_keys.intersection(bundled_config):
+        raise SystemExit(
+            "The Android APK contains an unsupported legacy database setting or CA path."
+        )
+
+    database_url = str(bundled_config.get("DATABASE_URL", "")).strip()
+    if not database_url.startswith(("postgresql://", "postgres://")):
+        raise SystemExit("The Android APK is missing its bundled PostgreSQL DATABASE_URL.")
+    if len(str(bundled_config.get("SECRET_KEY", ""))) < 32:
+        raise SystemExit("The Android APK is missing its bundled SECRET_KEY.")
+    if "assets/runtime/postgres-ca.crt" in asset_names:
+        raise SystemExit("The Android APK must not contain PostgreSQL CA material.")
+
+
 def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit("Python 3.10 or newer is required.")
@@ -488,14 +513,7 @@ def main() -> int:
         if packaged_build_info != build_info:
             raise SystemExit("The APK runtime build identity does not match the source fingerprints.")
         bundled_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
-        forbidden_keys = {
-            "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
-            "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
-        }
-        if forbidden_keys.intersection(bundled_config):
-            raise SystemExit("The Android APK contains server-only database credentials.")
-        if "assets/runtime/postgres-ca.crt" in names:
-            raise SystemExit("The Android APK must not contain PostgreSQL CA material.")
+        validate_bundled_android_config(bundled_config, names)
         migration_asset = (
             "assets/runtime/migrations/"
             "20261225030000_directory_preview_schema_cleanup.sql"

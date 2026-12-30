@@ -57,6 +57,45 @@ DISCORD_FILE_DUMP_IDS = [123456789]
                     with self.assertRaises(SystemExit):
                         ANDROID_BUILD.load_environment()
 
+    def test_bundled_android_config_accepts_database_url_and_secret_key(self) -> None:
+        config = {
+            "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless",
+            "SECRET_KEY": "s" * 48,
+            "DISCORD_TOKEN": "discord-token",
+            "DISCORD_FILE_DUMP_IDS": [123456789],
+        }
+        assets = {
+            "AndroidManifest.xml",
+            "assets/runtime/mobile-env.json",
+            "assets/runtime/build-info.json",
+        }
+        ANDROID_BUILD.validate_bundled_android_config(config, assets)
+
+    def test_bundled_android_config_rejects_missing_credentials_and_legacy_settings(self) -> None:
+        assets = {"assets/runtime/mobile-env.json"}
+        with self.assertRaises(SystemExit):
+            ANDROID_BUILD.validate_bundled_android_config(
+                {"SECRET_KEY": "s" * 48}, assets
+            )
+        with self.assertRaises(SystemExit):
+            ANDROID_BUILD.validate_bundled_android_config(
+                {"DATABASE_URL": "postgresql://db/app", "SECRET_KEY": "short"}, assets
+            )
+        with self.assertRaises(SystemExit):
+            ANDROID_BUILD.validate_bundled_android_config(
+                {
+                    "DATABASE_URL": "postgresql://db/app",
+                    "SECRET_KEY": "s" * 48,
+                    "ANDROID_DATABASE_URL": "postgresql://legacy/db",
+                },
+                assets,
+            )
+        with self.assertRaises(SystemExit):
+            ANDROID_BUILD.validate_bundled_android_config(
+                {"DATABASE_URL": "postgresql://db/app", "SECRET_KEY": "s" * 48},
+                assets | {"assets/runtime/postgres-ca.crt"},
+            )
+
     def test_write_build_info_does_not_reference_removed_postgres_ca_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
