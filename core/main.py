@@ -12,7 +12,6 @@ from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
-from time import monotonic
 from threading import Event, Thread
 from typing import cast
 from urllib.error import HTTPError, URLError
@@ -396,36 +395,17 @@ async def main() -> None:
                 """Replace an exited cloudflared child and publish its new Quick Tunnel."""
                 nonlocal api_url, registration_task
                 current_tunnel_process = api_tunnel
-                current_tunnel_url = api_url
-                unhealthy_since: float | None = None
 
                 while tunnel_stop is None or not tunnel_stop.is_set():
                     if server_task is None or server_task.done():
                         return
 
                     if current_tunnel_process.poll() is None:
-                        # A Quick Tunnel can remain as a live process while its
-                        # public hostname or edge connection stops working. Do not
-                        # churn tunnels for a local API failure; only recycle after
-                        # the local API is healthy and the public endpoint has been
-                        # unreachable continuously for one minute.
-                        local_api_ready = await to_thread(
-                            _http_ready, "http://127.0.0.1:8000/health",
-                        )
-                        if not local_api_ready:
-                            unhealthy_since = None
-                        elif await to_thread(_http_ready, f"{current_tunnel_url}/health"):
-                            unhealthy_since = None
-                        elif unhealthy_since is None:
-                            unhealthy_since = monotonic()
-                        elif monotonic() - unhealthy_since >= 60:
-                            write_log(
-                                "WARNING", Database, "LIFECYCLE", "server",
-                                "Cloudflare Quick Tunnel has been unreachable for 60 seconds while the local API is healthy; restarting its process",
-                            )
-                            await to_thread(stop_process, current_tunnel_process, timeout=2)
-                            unhealthy_since = None
-
+                        # Quick Tunnel hostnames can remain NXDOMAIN for several
+                        # minutes after Cloudflare assigns them. Keep this process
+                        # and its published candidate alive while DNS propagates;
+                        # restarting here would generate another hostname and reset
+                        # the DNS-publication delay. Only an exited child is replaced.
                         await sleep(5)
                         continue
 
@@ -454,8 +434,6 @@ async def main() -> None:
 
                     cloudflare_processes.append(replacement_process)
                     current_tunnel_process = replacement_process
-                    current_tunnel_url = replacement_url
-                    unhealthy_since = None
                     api_url = replacement_url
                     environ["STORELIMITLESS_API_URL"] = api_url
                     environ["VITE_API_URL"] = api_url
