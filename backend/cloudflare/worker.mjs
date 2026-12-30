@@ -1,5 +1,6 @@
-// Stable workers.dev gateway for the VM-hosted StoreLimitless frontend and API.
+// Stable workers.dev gateway for the VM FastAPI backend and Vercel-hosted frontend.
 const WORKER_ORIGIN = "https://cdn.storelimitless.workers.dev";
+const VERCEL_FRONTEND_ORIGIN = "https://storelimitless.vercel.app";
 const FRONTEND_API_PREFIXES = ["/auth", "/public", "/health", "/openapi.json", "/docs", "/redoc"];
 const noStore = {
   "Cache-Control": "private, no-store, max-age=0",
@@ -41,11 +42,9 @@ function validatedOrigin(value, scheme, port) {
 
 function getOrigins(env) {
   const api = validatedOrigin(env.VM_API_ORIGIN, "https:", 8000);
-  const frontend = validatedOrigin(env.VM_FRONTEND_ORIGIN, "https:", 5173);
   const token = String(env.ORIGIN_AUTH_TOKEN || "");
-  if (!api || !frontend || !/^[a-f0-9]{64}$/.test(token)) return null;
-  if (new URL(api).hostname !== new URL(frontend).hostname) return null;
-  return {api, frontend, token};
+  if (!api || !/^[a-f0-9]{64}$/.test(token)) return null;
+  return {api, frontend: VERCEL_FRONTEND_ORIGIN, token};
 }
 
 function isApiRequest(request, url) {
@@ -141,7 +140,7 @@ export default {
     const origins = getOrigins(env);
     if (!origins) return json({error: "StoreLimitless VM origin is not configured"}, 503, request);
 
-    // Browser share navigation stays on the VM-hosted React application.
+    // Browser share navigation stays on the existing Vercel React application.
     // VLC, HEAD, Range and non-HTML share requests are routed to FastAPI.
     const sharePath = ["GET", "HEAD"].includes(request.method)
       ? /^\/s\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname)
@@ -152,7 +151,7 @@ export default {
       return proxy(request, target, origins.token, origins, true);
     }
 
-    // Keep all browser-facing SPA routes, including /view/{id}, on port 5173.
+    // Keep browser-facing SPA routes, including /view/{id}, on Vercel.
     if (sharePath || (["GET", "HEAD"].includes(request.method)
       && /^\/(f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname))) {
       return proxy(
