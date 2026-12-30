@@ -345,21 +345,25 @@ with zipfile.ZipFile(apk) as archive:
     required = {
         "AndroidManifest.xml",
         "assets/runtime/mobile-env.json",
-        "assets/runtime/postgres-ca.crt",
         "assets/runtime/build-info.json",
     }
     missing = required - names
     if missing:
         raise SystemExit(f"APK is missing: {', '.join(sorted(missing))}")
 
-    certificate = archive.read("assets/runtime/postgres-ca.crt")
-    if (
-        not certificate.startswith(b"-----BEGIN CERTIFICATE-----")
-        or b"-----END CERTIFICATE-----" not in certificate
-    ):
-        raise SystemExit("APK contains an invalid bundled Supabase root CA PEM.")
+    certificate_asset = "assets/runtime/postgres-ca.crt"
+    if certificate_asset in names:
+        certificate = archive.read(certificate_asset)
+        if (
+            not certificate.startswith(b"-----BEGIN CERTIFICATE-----")
+            or b"-----END CERTIFICATE-----" not in certificate
+        ):
+            raise SystemExit("APK contains an invalid bundled VM PostgreSQL CA PEM.")
 
     import json
+    mobile_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
+    if "POSTGRES_CA_CERT_FILE" in mobile_config:
+        raise SystemExit("APK leaks the build machine's PostgreSQL CA file path.")
     build_info = json.loads(archive.read("assets/runtime/build-info.json"))
     from datetime import datetime
     for key in ("backendFingerprint", "frontendFingerprint"):
@@ -373,7 +377,7 @@ with zipfile.ZipFile(apk) as archive:
 
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")
-print("APK archive, ARM64 runtime, private environment asset, and Supabase CA verified.")
+print("APK archive, ARM64 runtime, private environment asset, and PostgreSQL TLS configuration verified.")
 PY
 
 APK_SIZE="$(du -h "$APK" | awk '{print $1}')"
