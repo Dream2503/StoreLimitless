@@ -268,7 +268,8 @@ async def main() -> None:
                 allow_headers=["*"],
                 expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
             )
-if HOST == "LOCAL":
+
+        if HOST == "LOCAL":
             api_url = f"http://{ip}:8000"
             website_url = f"http://{ip}:5173"
             environ["STORELIMITLESS_API_URL"] = api_url
