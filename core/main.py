@@ -32,7 +32,7 @@ from core.runtime.binaries import start_cloudflare_tunnel
 from core.discord_storage import Discord
 from core.ingestion.queue import disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
-from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
+from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel, read_cloudflare_backend_tunnel_registry
 
 
 def _release_port(port: int) -> None:
