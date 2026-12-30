@@ -5,14 +5,14 @@ from __future__ import annotations
 import subprocess
 import sys
 from ipaddress import IPv4Address
-from asyncio import CancelledError, Task, create_task, gather, run, shield, sleep, to_thread, wait_for
+from asyncio import CancelledError, Task, create_task, gather, run, sleep, to_thread, wait_for
 from os import environ, execv, kill, replace
 from pathlib import Path
 from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
-from threading import Event, Thread
+from threading import Thread
 from typing import cast
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
@@ -27,11 +27,10 @@ from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
-from core.runtime.binaries import start_cloudflare_tunnel
 from core.discord_storage import Discord
 from core.ingestion.queue import disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
-from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies, register_cloudflare_backend_tunnel
+from core.runtime import get_local_ip, stop_process, ensure_frontend_dependencies
 
 
 def _release_port(port: int) -> None:
@@ -205,7 +204,7 @@ async def main() -> None:
     frontend_dir: Path | None = None
     frontend_process: Popen[bytes] | None = None
 
-    if not frozen and HOST != "CLOUD":
+    if not frozen:
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
@@ -214,10 +213,6 @@ async def main() -> None:
     frontend_task: Task[None] | None = None
     server: Server | None = None
     server_task: Task[None] | None = None
-    registration_task: Task[None] | None = None
-    tunnel_task: Task[tuple[Popen[str], str]] | None = None
-    tunnel_stop: Event | None = None
-    cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
     discord_started: bool = False
@@ -246,19 +241,22 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # Bind Uvicorn before starting cloudflared; never publish a URL whose
-            # local upstream is still waiting for port 8000 to start.
-            api_url = "http://127.0.0.1:8000"
-            website_url = "https://storelimitless.vercel.app"
+            # The Worker is the stable public gateway. Caddy on the VM terminates
+            # HTTPS on :8000 and forwards to this loopback-only FastAPI listener.
+            # The Worker separately proxies browser pages to the VM frontend on :5173.
+            api_url = "https://cdn.storelimitless.workers.dev"
+            website_url = api_url
+            api_bind_host = "127.0.0.1"
+            api_bind_port = 8001
+            frontend_bind_host = "127.0.0.1"
+            frontend_bind_port = 5174
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
             app.add_middleware(
                 CORSMiddleware,
-                # The hosted frontend sends authenticated file chunks directly to this
-                # Quick Tunnel, so its production origin must be allowed here. The stable
-                # CDN Worker also redirects public byte-range streams to this tunnel;
-                # browsers can send Origin: null on those preflights, so keep null allowed too.
-                # Protected endpoints still enforce their bearer/share-token authorization.
+                # Browser, Android WebView, and raw media clients arrive through
+                # the same HTTPS workers.dev origin. Keep Origin: null for media
+                # clients that issue byte-range CORS preflights.
                 allow_origins=[website_url, "null"],
                 allow_credentials=True,
                 allow_methods=["*"],
@@ -269,12 +267,14 @@ async def main() -> None:
         elif HOST == "LOCAL":
             api_url = f"http://{ip}:8000"
             website_url = f"http://{ip}:5173"
+            api_bind_host = "0.0.0.0"
+            api_bind_port = 8000
+            frontend_bind_host = "0.0.0.0"
+            frontend_bind_port = 5173
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
 
-            # The frontend is served on port 5173 and the API on port 8000.
-            # Trust only loopback and private-network origins plus the actual
-            # host's public/private addresses, rather than every internet origin.
+            # Local browser and LAN requests retain their direct HTTP origins.
             app.add_middleware(
                 CORSMiddleware,
                 allow_origins=[
@@ -298,17 +298,33 @@ async def main() -> None:
         else:
             raise ValueError(f"Unsupported HOST configuration: {HOST!r}")
 
-        # Clear a stale process left behind by a previously interrupted launch.
-        _release_port(8000)
-        # FastAPI lifespan owns the state manager and disk scheduler lifecycle.
+        # Source-mode CLOUD builds need the same static React assets as frozen
+        # executables. Vercel and random tunnel hosts are no longer part of startup.
+        if HOST == "CLOUD" and not frozen:
+            if frontend_dir is None:
+                raise RuntimeError("Frontend source directory was not initialized.")
+            frontend_env = host_process_env()
+            frontend_env["VITE_API_URL"] = api_url
+            frontend_env["STORELIMITLESS_API_URL"] = api_url
+            await to_thread(
+                subprocess_run,
+                ["npm", "run", "build"],
+                cwd=str(frontend_dir),
+                env=frontend_env,
+                check=True,
+            )
+
+        # Clear stale listeners from an interrupted previous launch. In CLOUD
+        # mode Caddy owns public :8000/:5173; Python listens only on loopback
+        # :8001/:5174 so the origin gateway remains the sole public entry point.
+        _release_port(api_bind_port)
         server = Server(Config(
             app,
             lifespan="on",
-            host="0.0.0.0",
-            port=8000,
+            host=api_bind_host,
+            port=api_bind_port,
             workers=1,
             log_level="warning",
-            # Long-lived video streams must not block an intentional shutdown forever.
             timeout_graceful_shutdown=2,
         ))
         server_task = create_task(server.serve(), name="storelimitless-api")
@@ -330,61 +346,34 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            tunnel_stop = Event()
-            tunnel_task = create_task(to_thread(
-                start_cloudflare_tunnel, api_url, "API", stop_event=tunnel_stop,
+            # Serve the prebuilt React bundle through the same VM gateway as the
+            # API. Caddy exposes :5173 and forwards it to this loopback listener.
+            frontend_server = Server(Config(
+                frontend_app,
+                host=frontend_bind_host,
+                port=frontend_bind_port,
+                log_level="warning",
+                timeout_graceful_shutdown=2,
             ))
-            try:
-                api_tunnel, public_api_url = await shield(tunnel_task)
-            except CancelledError:
-                tunnel_stop.set()
-                result = await gather(tunnel_task, return_exceptions=True)
-                if result and isinstance(result[0], tuple):
-                    stop_process(result[0][0], timeout=2)
-                raise
-            cloudflare_processes.append(api_tunnel)
-
-            # A Quick Tunnel URL can appear before its Cloudflare edge can reach
-            # the local API. Do not fail all backend startup for that propagation
-            # delay; retry health and publish only after the public API is healthy.
-            api_url = public_api_url
-            environ["STORELIMITLESS_API_URL"] = api_url
-            environ["VITE_API_URL"] = api_url
-
-            async def publish_healthy_tunnel() -> None:
-                while True:
-                    if server_task is None or server_task.done():
-                        if server_task is not None:
-                            await server_task
-                        return
-
-                    if await to_thread(_http_ready, f"{api_url}/health"):
-                        if await to_thread(register_cloudflare_backend_tunnel, api_url):
-                            write_log(
-                                "INFO", Database, "LIFECYCLE", "server",
-                                "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint",
-                            )
-                            return
-                        # Health is ready, but Worker registration can fail independently.
-                        await sleep(5)
-                    else:
-                        await sleep(1)
-
-            registration_task = create_task(
-                publish_healthy_tunnel(),
-                name="storelimitless-healthy-tunnel-registration",
-            )
-            write_log(
-                "INFO", Database, "LIFECYCLE", "server",
-                "Quick Tunnel provisioned; public health and registry publication are retrying in the background",
-            )
+            frontend_task = create_task(frontend_server.serve(), name="storelimitless-cloud-frontend")
+            for _ in range(120):
+                if frontend_task.done():
+                    await frontend_task
+                    raise RuntimeError("Cloud frontend server exited before becoming ready.")
+                if frontend_server.started and await to_thread(
+                    _http_ready, f"http://127.0.0.1:{frontend_bind_port}/"
+                ):
+                    break
+                await sleep(0.25)
+            else:
+                raise RuntimeError("Cloud frontend did not become ready on loopback port 5174.")
 
         if HOST == "LOCAL":
             if frozen:
                 frontend_server = Server(Config(
                     frontend_app,
-                    host="0.0.0.0",
-                    port=5173,
+                    host=frontend_bind_host,
+                    port=frontend_bind_port,
                     log_level="warning",
                     timeout_graceful_shutdown=2,
                 ))
@@ -396,7 +385,7 @@ async def main() -> None:
 
                 # The main Python entry point owns the Vite process. Remove an orphaned
                 # Vite instance so it cannot serve stale code or bind an unexpected port.
-                _release_port(5173)
+                _release_port(frontend_bind_port)
 
                 frontend_env: dict[str, str] = host_process_env()
                 frontend_env["VITE_API_URL"] = api_url
@@ -407,8 +396,8 @@ async def main() -> None:
                     frontend_process = Popen(
                         [
                             "npm", "run", "dev", "--",
-                            "--host", "0.0.0.0",
-                            "--port", "5173",
+                            "--host", frontend_bind_host,
+                            "--port", str(frontend_bind_port),
                             "--strictPort",
                         ],
                         cwd=str(frontend_dir),
@@ -425,7 +414,7 @@ async def main() -> None:
                             + _read_startup_log(frontend_log_path)
                         )
 
-                    if await to_thread(_http_ready, "http://127.0.0.1:5173/"):
+                    if await to_thread(_http_ready, f"http://127.0.0.1:{frontend_bind_port}/"):
                         break
 
                     await sleep(0.25)
@@ -460,7 +449,8 @@ async def main() -> None:
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             if HOST == "CLOUD":
-                endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
+                endpoints.append(("VM FastAPI", "Caddy HTTPS :8000 -> loopback :8001"))
+                endpoints.append(("VM frontend", "Caddy HTTP :5173 -> loopback :5174"))
 
             endpoints.append(("Website", website_url))
 
@@ -516,17 +506,6 @@ async def main() -> None:
         if frontend_server is not None:
             frontend_server.should_exit = True
 
-        if registration_task is not None:
-            registration_task.cancel()
-            await gather(registration_task, return_exceptions=True)
-
-        if tunnel_task is not None and not tunnel_task.done():
-            if tunnel_stop is not None:
-                tunnel_stop.set()
-            result = await gather(tunnel_task, return_exceptions=True)
-            if result and isinstance(result[0], tuple):
-                stop_process(result[0][0], timeout=2)
-
         background_tasks: list[Task[None]] = [task for task in (server_task, frontend_task) if task is not None]
 
         if background_tasks:
@@ -580,9 +559,6 @@ async def main() -> None:
             except Exception as error:
                 write_log("WARNING", Database, "LIFECYCLE", "server",
                           f"Database pool close failed: {type(error).__name__}")
-
-        for process in cloudflare_processes:
-            stop_process(process, timeout=2)
 
         if frontend_process is not None:
             stop_process(frontend_process, timeout=2)
