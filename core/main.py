@@ -12,6 +12,7 @@ from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
+from time import monotonic
 from threading import Event, Thread
 from typing import cast
 from urllib.error import HTTPError, URLError
@@ -247,13 +248,16 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # Production always uses a persistent, remotely-managed Named Tunnel.
-            # Quick Tunnels are intentionally not used as they have non-deterministic
-            # DNS publication and cannot guarantee website availability at startup.
+            # Production requires a fixed, remotely-managed Cloudflare Named Tunnel.
             from core.utils.env import CLOUDFLARE_TUNNEL_TOKEN, CLOUDFLARE_API_PUBLIC_URL
+
             api_url = "http://127.0.0.1:8000"
             website_url = "https://storelimitless.vercel.app"
             public_api_url = CLOUDFLARE_API_PUBLIC_URL.strip().rstrip("/")
+            if not CLOUDFLARE_TUNNEL_TOKEN.strip():
+                raise RuntimeError("CLOUDFLARE_TUNNEL_TOKEN is required in core/utils/env.py for CLOUD mode.")
+            if not public_api_url.startswith("https://"):
+                raise RuntimeError("CLOUDFLARE_API_PUBLIC_URL must be the persistent HTTPS hostname configured in Cloudflare.")
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
             app.add_middleware(
@@ -264,8 +268,7 @@ async def main() -> None:
                 allow_headers=["*"],
                 expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
             )
-
-        elif HOST == "LOCAL":
+if HOST == "LOCAL":
             api_url = f"http://{ip}:8000"
             website_url = f"http://{ip}:5173"
             environ["STORELIMITLESS_API_URL"] = api_url
@@ -330,6 +333,7 @@ async def main() -> None:
 
         if HOST == "CLOUD":
             tunnel_stop = Event()
+            tunnel_stop = Event()
             tunnel_task = create_task(to_thread(
                 start_named_cloudflare_tunnel,
                 api_url,
@@ -339,7 +343,7 @@ async def main() -> None:
                 stop_event=tunnel_stop,
             ))
             try:
-                api_tunnel, public_api_url = await shield(tunnel_task)
+                api_tunnel, _ = await shield(tunnel_task)
             except CancelledError:
                 tunnel_stop.set()
                 result = await gather(tunnel_task, return_exceptions=True)
@@ -348,78 +352,33 @@ async def main() -> None:
                 raise
             cloudflare_processes.append(api_tunnel)
 
-            # Publish the new URL as a candidate immediately. The Worker keeps
-            # the previous healthy URL active for media redirects until this tunnel
-            # passes its public /health check and is explicitly promoted.
-            api_url = public_api_url
-            environ["STORELIMITLESS_API_URL"] = api_url
-            environ["VITE_API_URL"] = api_url
+            # The fixed hostname must return healthy before startup is announced.
+            deadline = monotonic() + 30
+            while not await to_thread(_http_ready, f"{public_api_url}/health"):
+                if api_tunnel.poll() is not None:
+                    raise RuntimeError(f"Named Cloudflare Tunnel exited before public health verification (code {api_tunnel.returncode}).")
+                if monotonic() >= deadline:
+                    raise TimeoutError("Named Cloudflare Tunnel connected, but its configured public /health endpoint did not become ready within 30 seconds.")
+                await sleep(0.5)
 
-            async def publish_healthy_tunnel(tunnel_url: str) -> None:
-                """Publish this process's candidate, then promote it after public health succeeds."""
-                candidate_registered = False
-                while True:
-                    if server_task is None or server_task.done():
-                        if server_task is not None:
-                            await server_task
-                        return
-
-                    if not candidate_registered:
-                        candidate_registered = await to_thread(
-                            register_cloudflare_backend_tunnel, tunnel_url, healthy=False,
-                        )
-                        if not candidate_registered:
-                            await sleep(1)
-                            continue
-                        write_log(
-                            "INFO", Database, "LIFECYCLE", "server",
-                            "New Cloudflare tunnel candidate published immediately; public health verification continues",
-                        )
-
-                    if await to_thread(_http_ready, f"{tunnel_url}/health"):
-                        if await to_thread(
-                            register_cloudflare_backend_tunnel, tunnel_url, healthy=True,
-                        ):
-                            write_log(
-                                "INFO", Database, "LIFECYCLE", "server",
-                                "Healthy Cloudflare tunnel activated; hosted clients can switch to the new endpoint",
-                            )
-                            return
-
-                    # Health propagation and Worker promotion both retry quickly.
-                    await sleep(1)
-
-            registration_task = create_task(
-                publish_healthy_tunnel(api_url),
-                name="storelimitless-tunnel-registration",
-            )
+            if not await to_thread(register_cloudflare_backend_tunnel, public_api_url, healthy=True):
+                raise RuntimeError("Could not publish the healthy Named Tunnel hostname to the CDN Worker.")
 
             async def monitor_cloudflare_tunnel() -> None:
-                """Replace an exited cloudflared child and publish its new Quick Tunnel."""
-                nonlocal api_url, registration_task
-                current_tunnel_process = api_tunnel
-
+                """Reconnect the persistent Named Tunnel if its process exits."""
+                nonlocal api_tunnel
                 while tunnel_stop is None or not tunnel_stop.is_set():
                     if server_task is None or server_task.done():
                         return
-
-                    if current_tunnel_process.poll() is None:
-                        # Quick Tunnel hostnames can remain NXDOMAIN for several
-                        # minutes after Cloudflare assigns them. Keep this process
-                        # and its published candidate alive while DNS propagates;
-                        # restarting here would generate another hostname and reset
-                        # the DNS-publication delay. Only an exited child is replaced.
-                        await sleep(5)
+                    if api_tunnel.poll() is None:
+                        await sleep(2)
                         continue
-
-                    exit_code = current_tunnel_process.returncode
                     write_log(
                         "WARNING", Database, "LIFECYCLE", "server",
-                        f"Cloudflare Tunnel process exited (code={exit_code}); provisioning a replacement",
+                        f"Named Cloudflare Tunnel connector exited (code={api_tunnel.returncode}); reconnecting the persistent tunnel",
                     )
-
                     try:
-                        replacement_process, replacement_url = await to_thread(
+                        replacement_process, _ = await to_thread(
                             start_named_cloudflare_tunnel,
                             "http://127.0.0.1:8000",
                             "API",
@@ -432,39 +391,20 @@ async def main() -> None:
                     except Exception as error:
                         write_log(
                             "WARNING", Database, "LIFECYCLE", "server",
-                            f"Could not provision replacement Cloudflare Tunnel ({type(error).__name__}); retrying",
+                            f"Could not reconnect Named Tunnel ({type(error).__name__}); retrying",
                         )
-                        await sleep(1)
+                        await sleep(3)
                         continue
-
                     cloudflare_processes.append(replacement_process)
-                    current_tunnel_process = replacement_process
-                    api_url = replacement_url
-                    environ["STORELIMITLESS_API_URL"] = api_url
-                    environ["VITE_API_URL"] = api_url
-
-                    if registration_task is not None and not registration_task.done():
-                        registration_task.cancel()
-                        await gather(registration_task, return_exceptions=True)
-
-                    registration_task = create_task(
-                        publish_healthy_tunnel(replacement_url),
-                        name="storelimitless-tunnel-registration",
-                    )
-                    write_log(
-                        "INFO", Database, "LIFECYCLE", "server",
-                        "Replacement Quick Tunnel provisioned; immediate candidate publication and health verification started",
-                    )
+                    api_tunnel = replacement_process
 
             tunnel_monitor_task = create_task(
                 monitor_cloudflare_tunnel(),
                 name="storelimitless-tunnel-monitor",
             )
-            # Let candidate publication begin before unrelated startup work continues.
-            await sleep(0)
             write_log(
                 "INFO", Database, "LIFECYCLE", "server",
-                "Quick Tunnel provisioned; candidate publication, health verification, and process monitoring are running in the background",
+                "Persistent Cloudflare Named Tunnel is healthy; fixed API hostname published",
             )
 
         if HOST == "LOCAL":
