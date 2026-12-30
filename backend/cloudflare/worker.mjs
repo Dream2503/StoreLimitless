@@ -41,7 +41,7 @@ function validatedOrigin(value, scheme, port) {
 
 function getOrigins(env) {
   const api = validatedOrigin(env.VM_API_ORIGIN, "https:", 8000);
-  const frontend = validatedOrigin(env.VM_FRONTEND_ORIGIN, "http:", 5173);
+  const frontend = validatedOrigin(env.VM_FRONTEND_ORIGIN, "https:", 5173);
   const token = String(env.ORIGIN_AUTH_TOKEN || "");
   if (!api || !frontend || !/^[a-f0-9]{64}$/.test(token)) return null;
   if (new URL(api).hostname !== new URL(frontend).hostname) return null;
