@@ -60,7 +60,7 @@ export default defineConfig({
         host: "0.0.0.0",
         port: 5173,
         strictPort: true,
-        allowedHosts: [".trycloudflare.com"],
+        allowedHosts: ["cdn.storelimitless.workers.dev", "129-203-43-21.sslip.io"],
     },
     build: {
         // The PDF.js parser is a large, on-demand feature. Keep its dedicated
