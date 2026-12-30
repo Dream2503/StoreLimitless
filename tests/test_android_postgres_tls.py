@@ -21,7 +21,7 @@ class AndroidVmDatabaseTests(unittest.TestCase):
             env_file = Path(temporary) / "env.py"
             env_file.write_text(
                 'DATABASE_URL = "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full"\n'
-                'SECRET_KEY = "s" * 64\n'
+                'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\n'
                 'DISCORD_TOKEN = "discord-token"\n'
                 'DISCORD_FILE_DUMP_IDS = [123456789]\n',
                 encoding="utf-8",
@@ -35,7 +35,7 @@ class AndroidVmDatabaseTests(unittest.TestCase):
         assets = {"AndroidManifest.xml", "assets/runtime/mobile-env.json"}
         valid = {
             "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full",
-            "SECRET_KEY": "s" * 64,
+            "SECRET_KEY": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
         }
         for key, value in {
             "ANDROID_DATABASE_URL": "postgresql://host/db",
@@ -48,7 +48,7 @@ class AndroidVmDatabaseTests(unittest.TestCase):
     def test_apk_config_rejects_postgres_ca_asset(self) -> None:
         valid = {
             "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full",
-            "SECRET_KEY": "s" * 64,
+            "SECRET_KEY": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
         }
         with self.assertRaisesRegex(SystemExit, "must not contain PostgreSQL CA"):
             ANDROID_BUILD.validate_bundled_android_config(
