@@ -31,46 +31,41 @@ def test_android_builder_loads_the_single_shared_database_url(tmp_path, monkeypa
     assert len(config["SECRET_KEY"]) >= 32
 
 
-def test_android_build_database_override_replaces_vm_loopback_url(tmp_path, monkeypatch):
+def test_android_build_rewrites_loopback_to_vm_public_ip_and_preserves_credentials(tmp_path, monkeypatch):
     env_file = tmp_path / "env.py"
     env_file.write_text(
-        'DATABASE_URL = "postgresql://storelimitless:secret@127.0.0.1:5432/storelimitless"\n'
+        'DATABASE_URL = "postgresql://storelimitless_app:p%3B%27@127.0.0.1:5432/storelimitless?sslmode=require"\n'
         'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\n'
         'DISCORD_TOKEN = "discord-token"\n'
         'DISCORD_FILE_DUMP_IDS = [123456789]\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
-    android_url = (
-        "postgresql://storelimitless:secret@db.example.test:5432/"
-        "storelimitless?sslmode=verify-full"
-    )
-    monkeypatch.setenv("STORELIMITLESS_ANDROID_DATABASE_URL", android_url)
+    monkeypatch.delenv("STORELIMITLESS_ANDROID_DATABASE_URL", raising=False)
 
     config = BUILDER.load_environment()
 
-    assert config["DATABASE_URL"] == android_url
-    assert config["DATABASE_URL"] != "postgresql://storelimitless:secret@127.0.0.1:5432/storelimitless"
+    assert config["DATABASE_URL"] == (
+        "postgresql://storelimitless_app:p%3B%27@129.203.43.21:5432/"
+        "storelimitless?sslmode=require"
+    )
+    assert BUILDER.validate_android_database_url(config["DATABASE_URL"]) == ("129.203.43.21", 5432)
 
 
-def test_android_build_database_override_rejects_loopback(tmp_path, monkeypatch):
+def test_android_build_keeps_existing_non_loopback_database_host(tmp_path, monkeypatch):
     env_file = tmp_path / "env.py"
     env_file.write_text(
-        'DATABASE_URL = "postgresql://storelimitless:secret@127.0.0.1:5432/storelimitless"\n'
+        'DATABASE_URL = "postgresql://storelimitless:secret@db.example.test:5440/storelimitless?sslmode=verify-full"\n'
         'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\n'
         'DISCORD_TOKEN = "discord-token"\n'
         'DISCORD_FILE_DUMP_IDS = [123456789]\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
-    monkeypatch.setenv(
-        "STORELIMITLESS_ANDROID_DATABASE_URL",
-        "postgresql://storelimitless:secret@127.0.0.1:5432/storelimitless",
-    )
-
     config = BUILDER.load_environment()
-    with pytest.raises(SystemExit, match="means the phone itself"):
-        BUILDER.validate_android_database_url(config["DATABASE_URL"])
+    assert config["DATABASE_URL"] == (
+        "postgresql://storelimitless:secret@db.example.test:5440/storelimitless?sslmode=verify-full"
+    )
 
 
 
