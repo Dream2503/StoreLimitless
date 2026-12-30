@@ -26,15 +26,16 @@ frontend_app: FastAPI = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 async def runtime_config(request: Request) -> Response:
     """Return the API URL for the hostname the browser used to open this LOCAL app."""
 
-    if HOST == "LOCAL":
-        # Follow the incoming browser hostname instead of any stale Cloudflare
-        # URL or build-time VITE_API_URL. LAN clients therefore reach this host.
-        hostname = request.url.hostname or "127.0.0.1"
-        if ":" in hostname:
-            hostname = f"[{hostname.strip('[]')}]"
-        api_url = f"{request.url.scheme}://{hostname}:8000"
+    hostname = request.url.hostname or "127.0.0.1"
+    if ":" in hostname:
+        hostname = f"[{hostname.strip('[]')}]"
+    if HOST == "CLOUD":
+        # Caddy preserves the public Host (including :8000). Use it so
+        # runtime API URLs always point to the exact VM origin serving this UI.
+        port = request.url.port or 8000
+        api_url = f"https://{hostname}:{port}"
     else:
-        api_url = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000")
+        api_url = f"{request.url.scheme}://{hostname}:8000"
 
     return Response(
         content=f"window.STORELIMITLESS_CONFIG = {json.dumps({'API_URL': api_url, 'HOST_MODE': HOST})};",
@@ -55,13 +56,13 @@ async def shared_file(request: Request, share_id: str) -> Response:
         if not INDEX_FILE.is_file():
             raise HTTPException(status_code=500, detail="Frontend build not found")
         return FileResponse(INDEX_FILE, headers=headers)
-    if HOST == "LOCAL":
-        hostname = request.url.hostname or "127.0.0.1"
-        if ":" in hostname:
-            hostname = f"[{hostname.strip('[]')}]"
-        base = f"{request.url.scheme}://{hostname}:8000"
+    hostname = request.url.hostname or "127.0.0.1"
+    if ":" in hostname:
+        hostname = f"[{hostname.strip('[]')}]"
+    if HOST == "CLOUD":
+        base = f"https://{hostname}:{request.url.port or 8000}"
     else:
-        base = environ.get("STORELIMITLESS_API_URL", "http://127.0.0.1:8000").rstrip("/")
+        base = f"{request.url.scheme}://{hostname}:8000"
     return RedirectResponse(f"{base}/public/stream/{share_id}?external=1", status_code=307, headers=headers)
 
 
