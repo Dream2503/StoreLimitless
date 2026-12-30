@@ -1616,7 +1616,7 @@ This is a **standalone Android build** of StoreLimitless. The APK contains the
 React frontend, a Chaquopy Python 3.12 runtime, the FastAPI backend, its
 Android-compatible dependencies, and the Android native shell.
 
-At startup it probes the direct VM health endpoint. When the VM is reachable it serves the APK-owned React assets inside WebView and sends API, native download/ZIP, and Media3 requests directly to the VM. If the VM is unavailable, it launches its embedded local runtime.
+At startup it probes the direct VM health endpoint with bounded retries. For older FastAPI deployments that do not expose `/health`, it verifies the required `/auth/login` and `/auth/tree` routes from `/openapi.json` before selecting Cloud mode. An explicit HTTP 503 readiness response is not bypassed. When the VM is reachable it serves the APK-owned React assets inside WebView and sends API, native download/ZIP, and Media3 requests directly to the VM. If the VM is unavailable, it launches its embedded local runtime.
 
 The LOCAL APK also bundles the directory-preview database migration required by older PostgreSQL schemas. The Android shell installs that SQL asset into app-private storage before the embedded Python backend starts and passes the installed path explicitly to the database layer. This is intentional: the Chaquopy runtime does not contain the repository's `supabase/migrations` directory. The Android builder verifies that the packaged SQL matches the checked-in migration, and includes it in the backend fingerprint so a migration change produces a new APK version. Do not work around a startup failure by skipping the schema migration or by editing the database manually.
 
