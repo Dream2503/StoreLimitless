@@ -45,6 +45,19 @@ def get_android_directory_renderer() -> Any:
 
 
 
+def _middleware_options(middleware: Any) -> dict[str, Any]:
+    """Return mutable middleware kwargs across supported Starlette versions."""
+    # Starlette 0.27 (required by Android's FastAPI 0.103.2) calls this
+    # mapping "options". Newer Starlette releases expose it as "kwargs".
+    for attribute in ("options", "kwargs"):
+        value = getattr(middleware, attribute, None)
+        if isinstance(value, dict):
+            return value
+    raise RuntimeError(
+        "Unsupported Starlette middleware configuration; expected options or kwargs."
+    )
+
+
 def _configure_local_cors(application: Any) -> None:
     """Add Android localhost origins to the app's existing CORS middleware."""
     from fastapi.middleware.cors import CORSMiddleware
@@ -88,7 +101,7 @@ def _configure_local_cors(application: Any) -> None:
     # backend.server.app already installs CORS for the hosted Vercel origin.
     # Extend that middleware instead of skipping local origins or stacking
     # competing CORS layers around the same FastAPI app.
-    options = existing.kwargs
+    options = _middleware_options(existing)
     options["allow_origins"] = list(dict.fromkeys([
         *options.get("allow_origins", []),
         *local_origins,
