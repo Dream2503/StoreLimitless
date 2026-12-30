@@ -1,21 +1,27 @@
 /**
  * StoreLimitless clients connect directly to the selected backend.
  *
- * CLOUD serves the built React files and API from the same VM FastAPI origin.
- * There is no Vercel or Cloudflare Worker request proxy in the live path.
- * LOCAL source mode keeps its Vite-to-FastAPI port mapping.
+ * CLOUD can serve the React files and API from the VM's same HTTPS origin.
+ * The installed Vercel website remains a frontend shell, but all feature
+ * requests (including API, uploads, shares, downloads and media) go directly
+ * to the VM instead of hitting Vercel rewrites or a Cloudflare Worker.
  */
+const VM_API_URL = "https://129-203-43-21.sslip.io:8000";
 const runtimeApiUrl = window.STORELIMITLESS_CONFIG?.API_URL;
+const buildApiUrl = String(import.meta.env.VITE_API_URL || "").trim().replace(/^["']|["']$/g, "");
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
+const isVercelHost = window.location.hostname === "storelimitless.vercel.app"
+    || window.location.hostname.endsWith(".vercel.app");
+const vercelApiUrl = isVercelHost ? VM_API_URL : "";
 
-const configuredApiUrl = runtimeApiUrl || localApiUrl || window.location.origin;
+const configuredApiUrl = runtimeApiUrl || buildApiUrl || localApiUrl || vercelApiUrl || window.location.origin;
 export const API_URL = String(configuredApiUrl).replace(/\/+$/, "");
 
-/** Browser-facing share pages use the same direct VM origin as the dashboard. */
+/** Shared pages open from the VM origin, not the Vercel frontend origin. */
 export function publicShareUrl(path) {
-    return new URL(path, window.location.origin).toString();
+    return new URL(path, API_URL).toString();
 }
 
 /** Media downloads and byte-range playback go directly to the selected backend. */
@@ -25,21 +31,20 @@ export function publicMediaUrl(path) {
 
 /**
  * Compatibility entry point retained for existing app modules.
- * There is no registration lookup or dynamic origin to refresh anymore.
+ * API origin selection is deterministic and never uses a proxy registry.
  */
 export async function initializeApiUrl() {
     return API_URL;
 }
 
-/** Uploads and clipboard payloads use the same permanent API origin. */
+/** Uploads and clipboard payloads use the same direct API origin. */
 export async function getDirectUploadApiUrl() {
     return API_URL;
 }
 
 /**
  * Compatibility hook retained for the React bootstrap.
- * Direct VM requests are never retried against a third-party proxy or alternate
- * backend, which could replay a state-changing request.
+ * Requests are never replayed against a proxy or alternate backend.
  */
 export function installApiFetchRecovery() {
     // Intentionally empty: requests stay on the selected backend origin.
