@@ -57,7 +57,6 @@ const usesDynamicTunnel = getOrigin(FALLBACK_API_URL) === STABLE_API_PROXY_ORIGI
 let lastDiscoveryAttemptAt = null;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
-let candidateTunnelPending = false;
 let recoveryPromise = null;
 const RECOVERY_INITIAL_DELAY_MS = 1000;
 const RECOVERY_MAX_DELAY_MS = 8000;
@@ -149,18 +148,9 @@ export async function initializeApiUrl({force = false} = {}) {
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
-            // api_url is the registry's preferred discovery target: while a
-            // replacement is pending it is the new random candidate, not the old
-            // active tunnel. Try it with the real API request instead of adding a
-            // second browser-side /health request. The backend still owns public
-            // health verification and promotes the candidate when it is reachable.
-            const discoveredOrigin = validateTunnelUrl(payload?.api_url);
-            const activeOrigin = payload?.active_api_url
-                ? validateTunnelUrl(payload.active_api_url)
-                : discoveredOrigin;
-
-            candidateTunnelPending = payload?.candidate === true;
-            const selectedOrigin = candidateTunnelPending ? discoveredOrigin : activeOrigin;
+            // Only the last publicly verified active tunnel is discoverable.
+            // Never send traffic to an unverified candidate.
+            const selectedOrigin = validateTunnelUrl(payload?.active_api_url || payload?.api_url);
 
             API_URL = selectedOrigin;
             activeTunnelOrigin = selectedOrigin;
@@ -235,25 +225,10 @@ async function recoverTunnel(failedOrigin) {
 
     recoveryPromise = (async () => {
         let retryDelay = RECOVERY_INITIAL_DELAY_MS;
-
         while (true) {
-            // The Worker returns the new candidate as api_url immediately. Use
-            // that URL as the next API target without probing /health in-browser.
             await initializeApiUrl({force: true});
-
             const currentOrigin = activeTunnelOrigin;
-            if (currentOrigin && currentOrigin !== failedOrigin) {
-                return currentOrigin;
-            }
-
-            // If the same candidate is still pending, let the backend's public
-            // health check finish before replaying against that same origin.
-            // Back off discovery requests so a slow DNS publication cannot turn
-            // into a permanent one-request-per-second loop.
-            if (currentOrigin && !candidateTunnelPending) {
-                return currentOrigin;
-            }
-
+            if (currentOrigin && currentOrigin !== failedOrigin) return currentOrigin;
             await new Promise(resolve => window.setTimeout(resolve, retryDelay));
             retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS);
         }
@@ -262,6 +237,57 @@ async function recoverTunnel(failedOrigin) {
     try { return await recoveryPromise; }
     finally { recoveryPromise = null; }
 }
+
+/** Subscribe to active-tunnel snapshots and healthy-promotion broadcasts. */
+export function installTunnelUpdates() {
+    if (!usesDynamicTunnel || window.__storeLimitlessTunnelUpdatesInstalled) return () => {};
+    window.__storeLimitlessTunnelUpdatesInstalled = true;
+    let socket;
+    let stopped = false;
+    let retryTimer;
+    let retryDelay = RECOVERY_INITIAL_DELAY_MS;
+
+    const scheduleReconnect = () => {
+        if (stopped || retryTimer) return;
+        retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            connect();
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS);
+    };
+    const connect = () => {
+        if (stopped) return;
+        const endpoint = new URL("/api/tunnel-events", STABLE_API_PROXY_ORIGIN);
+        endpoint.protocol = "wss:";
+        socket = new WebSocket(endpoint);
+        socket.addEventListener("message", event => {
+            let message;
+            try { message = JSON.parse(event.data); } catch { return; }
+            if (!["snapshot", "promoted"].includes(message?.type)) return;
+            const value = message.record?.active_api_url || message.record?.api_url;
+            if (!value) return;
+            try {
+                const origin = validateTunnelUrl(value);
+                if (origin === activeTunnelOrigin) return;
+                activeTunnelOrigin = origin;
+                API_URL = origin;
+                window.dispatchEvent(new CustomEvent("storelimitless:tunnel-updated", {detail: {apiUrl: origin}}));
+            } catch (error) {
+                console.warn("Ignoring invalid tunnel update:", error?.message || error);
+            }
+        });
+        socket.addEventListener("open", () => { retryDelay = RECOVERY_INITIAL_DELAY_MS; });
+        socket.addEventListener("close", scheduleReconnect, {once: true});
+        socket.addEventListener("error", () => socket.close(), {once: true});
+    };
+    connect();
+    return () => {
+        stopped = true;
+        if (retryTimer) window.clearTimeout(retryTimer);
+        socket?.close();
+    };
+}
+
 /**
  * Install one transparent fetch recovery layer before React mounts.
  *

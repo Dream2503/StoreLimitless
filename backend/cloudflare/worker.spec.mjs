@@ -132,7 +132,7 @@ test("candidate registration is immediately discoverable without replacing the a
   assert.equal(record.candidate_api_url, null);
 });
 
-test("current-upstream exposes a candidate while reporting the previous active tunnel", async () => {
+test("current-upstream never exposes an unverified candidate", async () => {
   const response = await worker.fetch(new Request(
     "https://cdn.storelimitless.workers.dev/api/current-upstream"
   ), environment({
@@ -145,9 +145,9 @@ test("current-upstream exposes a candidate while reporting the previous active t
   }));
   assert.equal(response.status, 200);
   const payload = await response.json();
-  assert.equal(payload.api_url, CANDIDATE_ORIGIN);
+  assert.equal(payload.api_url, API_ORIGIN);
   assert.equal(payload.active_api_url, API_ORIGIN);
-  assert.equal(payload.candidate, true);
+  assert.equal(payload.candidate, false);
 });
 
 test("public media stays on the last healthy tunnel until candidate promotion", async () => {
@@ -175,3 +175,22 @@ test("empty current-upstream returns 503 until first Quick Tunnel is registered"
   assert.equal(response.status, 503);
 });
 
+
+test("Durable Object broadcasts healthy tunnel promotions", async () => {
+  const values = new Map();
+  const sockets = [];
+  const ctx = { storage: {
+    get: async key => values.get(key),
+    put: async (key, value) => values.set(key, value),
+  }};
+  const durable = new TunnelRegistry(ctx, {REGISTRY: {get: async () => null}});
+  durable.sessions.add({send: value => sockets.push(JSON.parse(value))});
+  await durable.fetch(new Request("https://registry.internal/", {
+    method: "POST",
+    body: JSON.stringify({api_url: CANDIDATE_ORIGIN, updated_at: "2026-12-30T08:01:05.000Z", healthy: true}),
+    headers: {"Content-Type": "application/json"},
+  }));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].type, "promoted");
+  assert.equal(sockets[0].record.active_api_url, CANDIDATE_ORIGIN);
+});
