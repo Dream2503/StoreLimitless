@@ -1655,7 +1655,8 @@ The Android WebView enables JavaScript and DOM storage; IndexedDB remains the fr
 
 The local build script reads these values from `core/utils/env.py`:
 
-- `DATABASE_URL`
+- `DATABASE_URL` (desktop/default PostgreSQL endpoint)
+- optional `ANDROID_DATABASE_URL` (separate PostgreSQL endpoint reachable from the phone)
 - `SECRET_KEY`
 - `GOOGLE_API_KEY`
 - `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS`
@@ -1665,7 +1666,7 @@ Values must be literal Python assignments, for example
 `DATABASE_URL: str = "postgresql://..."` or
 `DISCORD_FILE_DUMP_IDS: list[int] = [123456789, 987654321]`. The build script parses the Python
 syntax without executing the file. Dynamic expressions such as
-`os.environ.get(...)` are not extracted. Set `POSTGRES_CA_CERT_FILE` to the
+`os.environ.get(...)` are not extracted. If desktop `DATABASE_URL` points to `127.0.0.1` or `localhost`, add a separate literal `ANDROID_DATABASE_URL` pointing to the VM's PostgreSQL hostname/IP or a private VPN address reachable from both the build machine and the phone. The Android builder uses this mobile URL in the APK and refuses loopback addresses, since `127.0.0.1` on Android means the phone itself. You can alternatively supply `STORELIMITLESS_ANDROID_DATABASE_URL` in the build process environment; it takes priority over the literal setting and is not printed in logs. PostgreSQL must listen on the chosen interface, permit the phone in `pg_hba.conf`, be reachable through a suitably restricted firewall/VPN, and present a TLS certificate valid for that hostname. The builder checks PostgreSQL TLS from the build machine before Gradle runs. Set `POSTGRES_CA_CERT_FILE` to the
 path of the VM PostgreSQL issuing CA certificate (root or intermediate PEM)
 when it is not already trusted by Mozilla Certifi. The path can be absolute or
 relative to the repository root; alternatively set
