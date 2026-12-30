@@ -112,8 +112,16 @@ def load_environment() -> dict[str, str | list[int]]:
                 or len(set(ids)) != len(ids)):
             raise SystemExit(f"DISCORD_FILE_DUMP_IDS must be a nonempty list of unique positive integers in {ENV_FILE}.")
         config["DISCORD_FILE_DUMP_IDS"] = ids
+    # The VM can keep using its private loopback DATABASE_URL. Android runs
+    # outside the VM, so its embedded API needs a network-reachable address for
+    # that same PostgreSQL server. This build-only override changes the endpoint,
+    # not the database, credentials, or schema.
+    android_database_url = os.environ.get("STORELIMITLESS_ANDROID_DATABASE_URL", "").strip()
+    if android_database_url:
+        config["DATABASE_URL"] = android_database_url
+
     if not config["DATABASE_URL"].startswith(("postgresql://", "postgres://")):
-        raise SystemExit("Configure DATABASE_URL as a PostgreSQL URL in core/utils/env.py for the embedded Android fallback.")
+        raise SystemExit("Configure DATABASE_URL in core/utils/env.py or set STORELIMITLESS_ANDROID_DATABASE_URL for the Android build.")
     if len(config["SECRET_KEY"]) < 32:
         raise SystemExit("Configure SECRET_KEY with at least 32 characters in core/utils/env.py for the embedded Android fallback.")
     if not config["DISCORD_TOKEN"] or not config["DISCORD_FILE_DUMP_IDS"]:
