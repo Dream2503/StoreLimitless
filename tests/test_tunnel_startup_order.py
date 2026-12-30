@@ -5,29 +5,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_cloud_mode_uses_random_quick_tunnel_and_waits_for_activation():
+def test_cloud_mode_uses_random_quick_tunnel_with_background_activation():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
     candidate = source.index("async def publish_healthy_tunnel", ready)
     candidate_publish = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=False", candidate)
     health = source.index('f"{tunnel_url}/health"', candidate_publish)
     activation = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=True", health)
-    tunnel = source.index("start_cloudflare_tunnel, api_url", activation)
-    assert ready < candidate < candidate_publish < health < activation < tunnel
+    supervisor = source.index("async def supervise_cloudflare_tunnel", activation)
+    task = source.index('name="storelimitless-tunnel-supervisor"', supervisor)
+    assert ready < candidate < candidate_publish < health < activation < supervisor < task
     assert "start_named_cloudflare_tunnel" not in source
     assert "CLOUDFLARE_TUNNEL_TOKEN" not in source
     assert "CLOUDFLARE_API_PUBLIC_URL" not in source
+    assert "await wait_for(read_cloudflare_backend_tunnel_registry" not in source
 
 
-def test_quick_tunnel_waits_for_dns_instead_of_restarting_live_process():
+def test_quick_tunnel_supervisor_recreates_only_after_process_exit():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
+    monitor = source.split("async def supervise_cloudflare_tunnel", 1)[1].split(
         'if HOST == "LOCAL":', 1
     )[0]
-    assert "api_tunnel.poll() is None" in monitor
+    assert "tunnel_process.poll() is None" in monitor
     assert "start_cloudflare_tunnel" in monitor
-    assert "replacement_url" in monitor
-    assert "publish_healthy_tunnel(replacement_url)" in monitor
+    assert "replacement" not in monitor
+    assert "publish_healthy_tunnel(tunnel_url)" in monitor
     assert "start_named_cloudflare_tunnel" not in monitor
 
 
