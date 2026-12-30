@@ -101,10 +101,47 @@ def test_android_local_cors_extends_existing_hosted_cors_middleware():
         middleware for middleware in application.user_middleware
         if middleware.cls is CORSMiddleware
     )
-    cors = CORSMiddleware(application, **cors_config.kwargs)
+    cors_options = runtime._middleware_options(cors_config)
+    cors = CORSMiddleware(application, **cors_options)
 
     assert cors.is_allowed_origin("http://127.0.0.1:5173")
     assert cors.is_allowed_origin("http://localhost:5173")
     assert cors.is_allowed_origin("http://192.168.1.25:5173")
     assert cors.is_allowed_origin("https://storelimitless.vercel.app")
-    assert "Content-Range" in cors_config.kwargs["expose_headers"]
+    assert "Content-Range" in cors_options["expose_headers"]
+
+
+def test_android_local_cors_supports_starlette_027_options_attribute():
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+
+    runtime = _load_android_mobile_runtime()
+    application = FastAPI()
+    application.user_middleware.append(
+        SimpleNamespace(
+            cls=CORSMiddleware,
+            options={
+                "allow_origins": ["https://storelimitless.vercel.app"],
+                "allow_credentials": True,
+                "allow_methods": ["*"],
+                "allow_headers": ["*"],
+            },
+        )
+    )
+
+    runtime._configure_local_cors(application)
+
+    cors_config = next(
+        middleware for middleware in application.user_middleware
+        if middleware.cls is CORSMiddleware
+    )
+    cors_options = runtime._middleware_options(cors_config)
+    cors = CORSMiddleware(application, **cors_options)
+
+    assert cors.is_allowed_origin("http://127.0.0.1:5173")
+    assert cors.is_allowed_origin("http://localhost:5173")
+    assert cors.is_allowed_origin("http://192.168.1.25:5173")
+    assert cors.is_allowed_origin("https://storelimitless.vercel.app")
+    assert "Content-Range" in cors_options["expose_headers"]
