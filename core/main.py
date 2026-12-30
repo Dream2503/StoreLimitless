@@ -247,7 +247,7 @@ async def main() -> None:
         except ValueError as error:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
-                if HOST == "CLOUD":
+        if HOST == "CLOUD":
             tunnel_stop = Event()
             tunnel_task = create_task(to_thread(
                 start_named_cloudflare_tunnel,
