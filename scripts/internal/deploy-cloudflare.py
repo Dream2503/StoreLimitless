@@ -14,15 +14,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 VM_PUBLIC_IP = os.getenv("STORELIMITLESS_VM_PUBLIC_IP", "129.203.43.21").strip()
 ENV_FILE = ROOT / "core" / "utils" / "env.py"
 SOURCE = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes()
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
 
 
-def read_secret_key() -> str:
-    """Read only the literal SECRET_KEY assignment; never execute env.py."""
+def read_local_settings() -> dict[str, str]:
+    """Read literal credentials from env.py without executing the module."""
     if not ENV_FILE.is_file():
         raise SystemExit(f"Local environment file is missing: {ENV_FILE}")
     try:
@@ -30,27 +29,46 @@ def read_secret_key() -> str:
     except (OSError, SyntaxError) as error:
         raise SystemExit(f"Could not parse {ENV_FILE}: {error}") from error
 
+    settings: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             name, value_node = node.target.id, node.value
         elif isinstance(node, ast.Assign):
-            names = [target.id for target in node.targets if isinstance(target, ast.Name)]
-            name, value_node = (names[0], node.value) if names else ("", None)
+            targets = [target for target in node.targets if isinstance(target, ast.Name)]
+            if len(targets) != 1:
+                continue
+            name, value_node = targets[0].id, node.value
         else:
             continue
-        if name == "SECRET_KEY" and value_node is not None:
-            try:
-                value = ast.literal_eval(value_node)
-            except (ValueError, TypeError, SyntaxError):
-                break
-            if isinstance(value, str) and len(value) >= 32:
-                return value
-            break
-    raise SystemExit("core/utils/env.py must contain a literal SECRET_KEY string of at least 32 characters.")
+
+        if name not in {"SECRET_KEY", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL"} or value_node is None:
+            continue
+        try:
+            value = ast.literal_eval(value_node)
+        except (ValueError, TypeError, SyntaxError):
+            continue
+        if isinstance(value, str):
+            settings[name] = value
+
+    secret_key = settings.get("SECRET_KEY", "")
+    if len(secret_key) < 32:
+        raise SystemExit("core/utils/env.py must contain a literal SECRET_KEY string of at least 32 characters.")
+    if not settings.get("CLOUDFLARE_API_KEY", "").strip():
+        raise SystemExit("core/utils/env.py must contain a non-empty CLOUDFLARE_API_KEY string.")
+    return settings
 
 
-if not API_TOKEN:
-    raise SystemExit("CLOUDFLARE_API_TOKEN is required.")
+LOCAL_SETTINGS = read_local_settings()
+CLOUDFLARE_API_KEY = LOCAL_SETTINGS["CLOUDFLARE_API_KEY"].strip()
+CLOUDFLARE_EMAIL = LOCAL_SETTINGS.get("CLOUDFLARE_EMAIL", "").strip()
+secret_key = LOCAL_SETTINGS["SECRET_KEY"]
+ORIGIN_AUTH_TOKEN = hmac.new(
+    secret_key.encode("utf-8"),
+    b"storelimitless-vm-origin-v1",
+    hashlib.sha256,
+).hexdigest()
+del secret_key, LOCAL_SETTINGS
+
 try:
     VM_PUBLIC_IP = str(ipaddress.IPv4Address(VM_PUBLIC_IP))
 except ipaddress.AddressValueError:
@@ -71,14 +89,21 @@ del secret_key
 
 
 def api(method: str, path: str, body=None, content_type: str = "application/json"):
+    headers = {"Content-Type": content_type}
+    if CLOUDFLARE_EMAIL:
+        # Global API Key authentication requires both headers.
+        headers["X-Auth-Email"] = CLOUDFLARE_EMAIL
+        headers["X-Auth-Key"] = CLOUDFLARE_API_KEY
+    else:
+        # API Tokens use Bearer auth. This also supports a token stored under
+        # the requested CLOUDFLARE_API_KEY setting name in the local env.py.
+        headers["Authorization"] = "Bearer " + CLOUDFLARE_API_KEY
+
     request = urllib.request.Request(
         BASE + path,
         method=method,
         data=body,
-        headers={
-            "Authorization": "Bearer " + API_TOKEN,
-            "Content-Type": content_type,
-        },
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as result:
@@ -146,4 +171,5 @@ api(
 print("Deployed https://cdn.storelimitless.workers.dev")
 print(f"VM FastAPI origin : {VM_API_ORIGIN}")
 print(f"VM frontend origin: {VM_FRONTEND_ORIGIN}")
-print("The origin authorization token is derived from SECRET_KEY and was not printed.")
+print("Cloudflare credentials were read from core/utils/env.py and were not printed.")
+print("The VM origin authorization token was derived from SECRET_KEY and was not printed.")
