@@ -1649,13 +1649,13 @@ Android supports two selectable API-host modes:
 - **Cloud mode:** the bundled React UI and all API/media requests use the VM's direct HTTPS FastAPI service.
 - **Local mode:** the app starts its embedded FastAPI backend on the Android device, and the WebView uses the local loopback API.
 
-Both modes use the same VM PostgreSQL database. The VM can keep its private `DATABASE_URL` (including `127.0.0.1` when PostgreSQL is on the same VM). The Android build needs a network-reachable PostgreSQL address for that same database, supplied without changing the VM's environment file:
+Both modes use the same VM PostgreSQL database. The VM can keep its private `DATABASE_URL` exactly as configured, including `127.0.0.1` when PostgreSQL runs on the VM itself. During Android packaging, the builder automatically replaces only a loopback hostname with `129.203.43.21:5432`. The username, encoded password, database name, and query options (including `sslmode=require`) are preserved. No extra environment variable or second URL is required:
 
 ```bash
-STORELIMITLESS_ANDROID_DATABASE_URL='postgresql://[user]:[password]@[VM_REACHABLE_HOST]:5432/[database]?sslmode=verify-full' ./build.sh android
+./build.sh android
 ```
 
-Replace the placeholders with the existing VM database credentials and a hostname/IP reachable from the phone. The PostgreSQL TLS certificate must be valid for that hostname, and the VM firewall/PostgreSQL access rules must permit the phone to connect. The override is only used to build the Android APK; it does not change the VM backend's own `DATABASE_URL`. Both connection URLs must resolve to the **same PostgreSQL instance and database**, not separate databases. The APK includes the embedded backend's database credentials, so keep the APK private.
+The Android embedded backend connects to the VM's already exposed PostgreSQL port. The server must accept remote connections on that interface and the VM firewall/PostgreSQL access rules must allow the phone. For `sslmode=require`, TLS is encrypted and the certificate chain is checked, without requiring the certificate to contain the numeric IP as a hostname. The APK includes the embedded backend's database credentials, so keep the APK private.
 
 
 
