@@ -133,3 +133,19 @@ def test_discord_gateway_readiness_does_not_block_website_startup():
     assert "discord_thread.start()" not in startup
     assert "while not Discord.ready" not in startup
     assert "continues in background" in startup
+
+
+
+def test_cloud_website_startup_does_not_await_tunnel_dns_or_discord_gateway():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    cloud = source.split("async def publish_healthy_tunnel", 1)[1].split(
+        'if HOST == "LOCAL":', 1
+    )[0]
+    supervisor = cloud.split("async def supervise_cloudflare_tunnel", 1)[1]
+    assert "tunnel_monitor_task = create_task(" in cloud
+    assert "supervise_cloudflare_tunnel()" in cloud
+    assert "await to_thread(" in supervisor
+    assert "start_cloudflare_tunnel" in supervisor
+    assert "await read_cloudflare_backend_tunnel_registry" not in source
+    assert "while not Discord.ready" not in source
+    assert "HTTP API startup completed; Discord gateway connection continues in background" in source
