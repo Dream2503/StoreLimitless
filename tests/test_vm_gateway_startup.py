@@ -46,9 +46,11 @@ def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
 
 def test_cloud_builds_exclude_the_frontend_bundle():
     source = (ROOT / "scripts" / "internal" / "build-desktop.sh").read_text(encoding="utf-8")
+    spec = (ROOT / "storelimitless-backend.spec").read_text(encoding="utf-8")
     assert 'local include_frontend=0' in source
     assert '[[ "$host" == "LOCAL" ]] && include_frontend=1' in source
     assert "Build frontend assets only for LOCAL executables" in source
+    assert '"1" if EXPECTED_HOST == "LOCAL" else "0"' in spec
 
 
 def test_frontend_uses_worker_gateway_and_existing_vercel_deployment():
