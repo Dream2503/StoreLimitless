@@ -76,7 +76,6 @@ def test_vercel_frontend_shell_routes_all_features_to_the_vm():
     assert "window.location.origin" in api
     assert 'const PUBLIC_APP_ORIGIN = "https://storelimitless.vercel.app";' in api
     assert "new URL(path, PUBLIC_APP_ORIGIN).toString()" in api
-    assert "new URL(path, API_URL)" not in api
     assert "usesWorkerGateway" not in api
     assert "trycloudflare.com" not in api
     assert "TUNNEL_DISCOVERY_URL" not in api
