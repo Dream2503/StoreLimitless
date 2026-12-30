@@ -10,28 +10,14 @@ import runpy
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
 NAMESPACE = os.getenv("CLOUDFLARE_KV_NAMESPACE_ID", "fdfbdc22712b4cc8bf89f014126f0321")
+API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 local = ROOT / "core" / "utils" / "env.py"
-config = runpy.run_path(str(local)) if local.is_file() else {}
-
-# Accept the API token stored in the ignored local env.py. Keep the environment
-# variable names as overrides for CI/manual deployments. CLOUDFLARE_API_KEY is
-# the user's variable name; its value must be a Cloudflare API Token (Bearer).
-API_TOKEN = (
-    os.getenv("CLOUDFLARE_API_TOKEN")
-    or os.getenv("CLOUDFLARE_API_KEY")
-    or config.get("CLOUDFLARE_API_KEY")
-)
-secret_key = config.get("SECRET_KEY")
-if not isinstance(API_TOKEN, str) or not API_TOKEN.strip() or not isinstance(secret_key, str) or not secret_key:
-    raise SystemExit(
-        "A Cloudflare API Token (CLOUDFLARE_API_KEY in core/utils/env.py, "
-        "or CLOUDFLARE_API_TOKEN/CLOUDFLARE_API_KEY in the environment) "
-        "and SECRET_KEY in core/utils/env.py are required."
-    )
-API_TOKEN = API_TOKEN.strip()
+secret_key = runpy.run_path(str(local)).get("SECRET_KEY") if local.is_file() else None
+if not API_TOKEN or not isinstance(secret_key, str) or not secret_key:
+    raise SystemExit("CLOUDFLARE_API_TOKEN and SECRET_KEY in core/utils/env.py are required.")
 derive_registration_key = runpy.run_path(str(ROOT / "core" / "registration_auth.py"))["derive_registration_key"]
 REGISTER_TOKEN = derive_registration_key(secret_key)
-del secret_key, config
+del secret_key
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
 SOURCE = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_bytes()
 
