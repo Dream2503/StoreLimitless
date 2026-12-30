@@ -2,7 +2,7 @@
 
 > **Purpose:** Give every coding agent a reliable starting point for understanding, changing, testing, and documenting StoreLimitless.
 >
-> **Last reviewed:** 2026-12-13 against the repository's `main` branch.
+> **Last reviewed:** 2026-12-30 against the repository's `main` branch.
 >
 > These instructions apply to the whole repository. Read this file before making changes. Then inspect the current source code and the relevant parts of `README.md`; this file is a map and a set of rules, not a substitute for investigating the implementation.
 
@@ -336,7 +336,7 @@ Required maintenance procedure:
 - **2026-12-27:** File-description backfill treats .bat, .cmd, .inf, .md5, and .cue as text sidecars and uses the existing line-count/average-line-length description shape. Keep installer payloads and generic archives unsupported unless a dedicated metadata extractor exists.
 - **2026-12-27:** Directory preview backfill skips unsupported `kind: other` files, including DODI `.dd` parts, ISO/ZIP archives, and EXE installers, before resolving storage links or downloading bytes. It retains only a zero-byte staging marker and lightweight manifest record so file counts and retry reconciliation remain correct.
 - **2026-12-26:** Upload tray polling performs one full snapshot on page load/refresh, then continues delta polling only while queued/uploading transfers are active. Explicit paused and awaiting-selection batches do not keep the poller alive, including paused batches serialized as `queued` because of queue rank. Determine activity from the complete reconciled server snapshot plus active local browser transfers, and wake the poller after local pause/resume actions.
-- **2026-12-30:** CLOUD hosting no longer creates or discovers Quick Tunnels. The VM serves FastAPI on private loopback `127.0.0.1:8001` and the bundled frontend on `127.0.0.1:5174`; Caddy exposes them on public ports `8000` and `5173`. The CDN Worker at `cdn.storelimitless.workers.dev` proxies API/media requests to FastAPI and browser routes/assets to the VM frontend. `sslip.io` is only a development DNS bridge; production should use a hostname on a domain the operator controls.
+- **2026-12-30:** CLOUD hosting uses a backend-only VM executable. The VM starts FastAPI on private loopback `127.0.0.1:8001`, with Caddy exposing only public HTTPS port `8000`; it does not install frontend dependencies, build React, bundle frontend assets, or start a frontend listener. The existing Vercel deployment at `storelimitless.vercel.app` serves the UI, and the CDN Worker at `cdn.storelimitless.workers.dev` proxies API/media requests to FastAPI while routing browser pages/assets to Vercel. Remove the old VM firewall exposure for port `5173`. `sslip.io` is only a development DNS bridge; production should use a hostname on a domain the operator controls.
 - **2026-12-27:** Explicit directory metadata recompute must use Discord chunk-backed range reads for video previews; never probe a fixed LAN/public share URL. Reconcile existing archive manifests against current file ID/name/type/size, preserve valid per-file metadata/assets, and regenerate only missing/invalid records. Persist per-file processed/skipped counts and current stage in `metadata.recompute.progress`; the details modal polls and displays this progress. Treat a missing or non-dict cached `directory.metadata` value as an empty metadata document before archive reconciliation.
 
 
