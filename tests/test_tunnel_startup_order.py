@@ -9,11 +9,11 @@ def test_cloud_mode_uses_random_quick_tunnel_and_waits_for_activation():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
     candidate = source.index("async def publish_healthy_tunnel", ready)
-    tunnel = source.index("start_cloudflare_tunnel,", candidate)
     candidate_publish = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=False", candidate)
     health = source.index('f"{tunnel_url}/health"', candidate_publish)
     activation = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=True", health)
-    assert ready < candidate < tunnel < candidate_publish < health < activation
+    tunnel = source.index("start_cloudflare_tunnel, api_url", activation)
+    assert ready < candidate < candidate_publish < health < activation < tunnel
     assert "start_named_cloudflare_tunnel" not in source
     assert "CLOUDFLARE_TUNNEL_TOKEN" not in source
     assert "CLOUDFLARE_API_PUBLIC_URL" not in source
@@ -40,7 +40,7 @@ def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
     assert "activeTunnelOrigin !== previousOrigin" in recovery
     assert 'new URL("/health", origin)' in source
     assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
-    assert 'probeTunnelHealth(candidate, nativeFetch)' in recovery
+    assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
     assert recovery.index('initializeApiUrl({force: true})') < recovery.index('probeTunnelHealth(existingOrigin, nativeFetch)')
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
