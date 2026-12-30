@@ -67,7 +67,6 @@ rm -f /etc/storelimitless/origin.env
 install -d -m 0755 /etc/caddy/storelimitless.d
 cat > /etc/caddy/storelimitless.d/storelimitless.caddy <<EOF
 https://$ORIGIN_HOST:8000 {
-    encode zstd gzip
     reverse_proxy 127.0.0.1:8001
 }
 
