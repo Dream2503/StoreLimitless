@@ -37,6 +37,21 @@ DISCORD_FILE_DUMP_IDS = [123456789]
         forbidden = {"DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY", "POSTGRES_CA_CERT_FILE"}
         self.assertTrue(forbidden.isdisjoint(config))
 
+    def test_write_build_info_does_not_reference_removed_postgres_ca_asset(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = root / "mobile-env.json"
+            build_info_path = root / "build-info.json"
+            config_path.write_text('{"DISCORD_TOKEN": "redacted"}', encoding="utf-8")
+            with (
+                patch.object(ANDROID_BUILD, "GENERATED_CONFIG", config_path),
+                patch.object(ANDROID_BUILD, "GENERATED_BUILD_INFO", build_info_path),
+                patch.object(ANDROID_BUILD, "fingerprint_sources", return_value="a" * 64),
+            ):
+                info = ANDROID_BUILD.write_build_info(123, "0.1.0")
+            self.assertEqual(info["runtimeConfigFingerprint"], "a" * 64)
+            self.assertTrue(build_info_path.is_file())
+
     def test_android_config_requires_discord_fallback_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             env = Path(temporary) / "env.py"

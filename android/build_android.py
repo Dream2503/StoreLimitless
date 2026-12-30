@@ -276,10 +276,9 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "frontend" / "index.html",
         ROOT / "frontend" / "vite.config.js",
     ])
-    runtime_inputs = [GENERATED_CONFIG]
-    if GENERATED_CA_CERT.is_file():
-        runtime_inputs.append(GENERATED_CA_CERT)
-    runtime_config_fingerprint = fingerprint_sources(runtime_inputs)
+    # Android APK runtime configuration intentionally excludes PostgreSQL CA
+    # assets; only the non-secret mobile configuration affects this fingerprint.
+    runtime_config_fingerprint = fingerprint_sources([GENERATED_CONFIG])
     previous_info: dict[str, Any] = {}
     try:
         previous_info = json.loads(GENERATED_BUILD_INFO.read_text(encoding="utf-8"))
