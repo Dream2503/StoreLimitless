@@ -53,6 +53,7 @@ APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
 STRING_KEYS = (
     "DATABASE_URL",
+    "ANDROID_DATABASE_URL",
     "SECRET_KEY",
     "GOOGLE_API_KEY",
     "DISCORD_TOKEN",
@@ -110,6 +111,7 @@ def load_environment() -> dict[str, str | list[int]]:
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_IDS": [],
         "POSTGRES_CA_CERT_FILE": "",
+        "ANDROID_DATABASE_URL": "",
     }
 
     missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]
@@ -137,18 +139,68 @@ def load_environment() -> dict[str, str | list[int]]:
                 raise SystemExit(f"{key} must be a nonempty list of unique positive integers in {ENV_FILE}.")
             config[key] = ids
 
-    database_url = str(config["DATABASE_URL"])
+    database_url = resolve_android_database_url(config)
     secret_key = str(config["SECRET_KEY"])
     has_discord = bool(config["DISCORD_TOKEN"] and config["DISCORD_FILE_DUMP_IDS"])
 
     if not database_url.startswith(("postgresql://", "postgres://")):
-        raise SystemExit("DATABASE_URL must be a PostgreSQL connection URL.")
+        raise SystemExit("The Android PostgreSQL URL must use postgresql:// or postgres://.")
     if len(secret_key) < 32:
         raise SystemExit("SECRET_KEY must contain at least 32 characters.")
     if not has_discord:
         raise SystemExit("Configure DISCORD_TOKEN and a nonempty DISCORD_FILE_DUMP_IDS list in core/utils/env.py.")
 
     return config
+
+
+
+
+def resolve_android_database_url(config: dict[str, str | list[int]]) -> str:
+    """Select the network-reachable PostgreSQL endpoint used by Android.
+
+    Desktop DATABASE_URL may intentionally point at loopback on the developer
+    machine. That address would point back to the phone inside the APK, so
+    Android can override it with a separate ANDROID_DATABASE_URL assignment.
+    """
+    override = os.environ.get("STORELIMITLESS_ANDROID_DATABASE_URL", "").strip()
+    if not override:
+        override = str(config.get("ANDROID_DATABASE_URL", "")).strip()
+    database_url = override or str(config.get("DATABASE_URL", "")).strip()
+
+    try:
+        parsed = urlsplit(database_url)
+        host = parsed.hostname or ""
+        port = parsed.port or 5432
+    except ValueError as error:
+        raise SystemExit("The Android PostgreSQL URL contains an invalid hostname or port.") from error
+
+    if parsed.scheme not in {"postgresql", "postgres"} or not host:
+        raise SystemExit(
+            "The Android PostgreSQL URL must contain a PostgreSQL scheme and hostname. "
+            "Set ANDROID_DATABASE_URL in core/utils/env.py to the address reachable by the phone."
+        )
+
+    normalized_host = host.rstrip(".").lower()
+    is_loopback = normalized_host in {"localhost", "localhost.localdomain"} or normalized_host.endswith(".localhost")
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
+        except ValueError:
+            pass
+    if is_loopback:
+        raise SystemExit(
+            f"Android PostgreSQL is configured as {host}:{port}, which points to the Android device itself. "
+            "Set a separate literal ANDROID_DATABASE_URL in core/utils/env.py to the VM's reachable "
+            "PostgreSQL hostname/IP (or a private VPN address). Ensure PostgreSQL listens on that "
+            "interface, pg_hba.conf permits the device, the firewall restricts access appropriately, "
+            "and verified TLS is enabled. Do not use 127.0.0.1 or localhost for the Android URL."
+        )
+
+    # The runtime consumes one canonical DATABASE_URL key. Never package the
+    # build-only override separately or leave an ambiguous desktop endpoint.
+    config["DATABASE_URL"] = database_url
+    config.pop("ANDROID_DATABASE_URL", None)
+    return database_url
 
 
 
