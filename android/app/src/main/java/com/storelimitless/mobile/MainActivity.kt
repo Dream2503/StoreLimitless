@@ -131,13 +131,17 @@ class MainActivity : Activity() {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
-        val allowedHosts = setOf(
-            "129-203-43-21.sslip.io", // direct VM origin
-        )
-        val expectedPort = if (host == "129-203-43-21.sslip.io") 8000
-            else if (scheme == "https") 443 else 80
+        val vmHost = host == "129-203-43-21.sslip.io"
+        val websiteHost = host == "storelimitless.vercel.app"
+        val allowedHosts = setOf("129-203-43-21.sslip.io", "storelimitless.vercel.app")
+        val expectedPort = when {
+            vmHost -> 8000
+            scheme == "https" -> 443
+            else -> 80
+        }
         if (scheme !in setOf("https", "http") ||
             host !in allowedHosts ||
+            (websiteHost && scheme != "https") ||
             uri.userInfo != null || (uri.port != -1 && uri.port != expectedPort)) return null
         val path = uri.path.orEmpty().ifEmpty { "/" }
         val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
