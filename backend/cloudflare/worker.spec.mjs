@@ -60,6 +60,8 @@ test("API requests are proxied to VM FastAPI with the origin key and forwarding 
       body: "credentials",
     }), environment());
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store, max-age=0");
+    assert.equal(response.headers.get("CDN-Cache-Control"), "no-store");
     assert.deepEqual(await response.json(), {ok: true});
   });
 });
@@ -76,6 +78,7 @@ test("frontend document routes are proxied to VM port 5173 without the API origi
       headers: {Accept: "text/html"},
     }), environment());
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store, max-age=0");
     assert.match(await response.text(), /VM frontend/);
   });
 });
@@ -115,6 +118,8 @@ test("VLC and ranged share requests are streamed through FastAPI without a redir
     }), environment());
     assert.equal(response.status, 206);
     assert.equal(response.headers.get("Content-Range"), "bytes 0-12/100");
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store, max-age=0");
+    assert.equal(response.headers.get("CDN-Cache-Control"), "no-store");
     assert.equal(await response.text(), "partial-media");
   });
 });
