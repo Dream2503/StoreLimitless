@@ -161,12 +161,12 @@ def test_android_keeps_selectable_local_and_cloud_api_modes_on_one_vm_database()
     assert "BackendSelection.select(this, selected)" in startup
     assert "showStartupFailure" in startup and "VM backend is unavailable" in startup
     assert "EmbeddedPythonRuntime.start(this)" in startup
-    assert "BackendSelection.LOCAL_API" not in activity
+    assert "BackendSelection.LOCAL_API" in activity
     assert "val isRemote: Boolean get() = apiBase != LOCAL_API" in backend
     assert '.getBoolean(REMOTE, false)' in backend
     assert '.putBoolean(REMOTE, true)' in backend
-    assert "Android always uses the VM HTTPS API" in runtime
-    assert 'exclude("core/utils/env.py")' in gradle
+    assert "Embedded localhost server start requested" in runtime
+    assert 'include("core/**/*.py")' in gradle
     assert "EmbeddedPythonRuntime.start" in foreground
     assert "EmbeddedPythonRuntime.start" in job
     assert "requestBackendSwitch" in activity
