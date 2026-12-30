@@ -106,8 +106,8 @@ def _file_etag(file: File) -> str:
 def _public_cors_headers(request: Request) -> dict[str, str]:
     """Attach CORS headers to public token-authorized media responses.
 
-    Fetch requests can become redirect-tainted when the stable Vercel API host
-    redirects to the active Cloudflare tunnel. Browsers may then send Origin: null
+    Fetch requests can become redirect-tainted when the VM gateway returns a redirect
+    to a different origin. Browsers may then send Origin: null
     to the final host, so matching only the frontend origin omits the CORS header.
     These routes are authorized by their signed token rather than browser cookies,
     so wildcard CORS is safe and keeps direct byte-range streaming available.
