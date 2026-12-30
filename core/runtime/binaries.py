@@ -234,7 +234,6 @@ def start_cloudflare_tunnel(service_url: str, label: str, *, stop_event: Event |
                 raise InterruptedError("Tunnel startup cancelled") from error
 
 
-
 class QuickTunnelProvisioningError(RuntimeError):
     """A cloudflared attempt exited before obtaining a public URL."""
 
