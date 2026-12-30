@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import "./index.css";
 import App from "./App.jsx";
 import {restoreReloadIndicator} from "./pullToRefresh.js";
-import {installApiFetchRecovery, installTunnelUpdates} from "./api.js";
+import {initializeApiUrl, installApiFetchRecovery} from "./api.js";
 
 const rootElement = document.getElementById("root");
 
@@ -18,10 +18,13 @@ async function startApplication() {
     // Install recovery before startup discovery. The registry request itself is
     // hosted on Vercel and is deliberately excluded by the recovery layer.
     installApiFetchRecovery();
-    installTunnelUpdates();
 
-    // Mount immediately. The API recovery layer retries the stable Worker while
-    // the backend creates its first random Quick Tunnel and Cloudflare publishes DNS.
+    // Discover the current random Quick Tunnel before React issues API requests.
+    await initializeApiUrl();
+
+    // Do not poll the tunnel registry while the API is working. A failed API
+    // request activates the fetch recovery layer, which checks the registry
+    // once per second until it finds a reachable backend.
     createRoot(rootElement).render(
         <StrictMode>
             <App/>
