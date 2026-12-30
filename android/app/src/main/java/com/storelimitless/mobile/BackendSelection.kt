@@ -115,20 +115,26 @@ internal object BackendSelection {
         val path = uri.path.orEmpty().trimStart('/')
         if (path.split('/').any { it == "." || it == ".." } ||
             path.contains('\\') || path.contains('\u0000')) return denied()
+        val first = path.substringBefore('/')
+        // API and media requests must reach FastAPI on this same VM origin.
+        // Only APK-owned UI documents/config/assets are intercepted locally.
+        if (first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")) {
+            return null
+        }
+        if (request.method != "GET") return denied()
         if (path == "config.js") {
             val js = "window.STORELIMITLESS_CONFIG = { API_URL: " + JSONObject.quote(apiBase) + " };"
             return WebResourceResponse("application/javascript", "UTF-8",
                 200, "OK", mapOf("Cache-Control" to "no-store"),
                 ByteArrayInputStream(js.toByteArray(Charsets.UTF_8)))
         }
-        val first = path.substringBefore('/')
         val asset = when {
             path == "vite.svg" || path.startsWith("assets/") -> path
             path == "index.html" || path.isEmpty() || first in setOf(
                 "home", "guide", "login", "signup", "upload", "upload-tray",
                 "clipboard", "dashboard", "view", "f", "s"
             ) -> "index.html"
-            else -> return denied()
+            else -> return null
         }
         val extension = asset.substringAfterLast('.', "").lowercase()
         val mime = when (extension) {
