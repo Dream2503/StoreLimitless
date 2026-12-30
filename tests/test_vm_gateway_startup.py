@@ -122,11 +122,43 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
         / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
     ).read_text(encoding="utf-8")
     manifest = (ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert "storelimitless.vercel.app" not in main_activity
-    assert "storelimitless.vercel.app" not in manifest
+    assert 'websiteHost = host == "storelimitless.vercel.app"' in main_activity
+    assert '"storelimitless.vercel.app"' in main_activity
     assert 'android:host="129-203-43-21.sslip.io" android:port="8000"' in manifest
+    assert 'android:host="storelimitless.vercel.app"' in manifest
     assert 'android:autoVerify="true"' not in manifest
     assert "return null" in source
+
+
+def test_android_prefers_the_vm_and_starts_the_embedded_local_servers_when_unavailable():
+    activity = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
+    ).read_text(encoding="utf-8")
+    backend = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "BackendSelection.kt"
+    ).read_text(encoding="utf-8")
+    runtime = (ROOT / "android" / "app" / "src" / "main" / "python" / "mobile_runtime.py").read_text(encoding="utf-8")
+    gradle = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    requirements = (ROOT / "android" / "requirements-mobile.txt").read_text(encoding="utf-8")
+
+    startup = activity[activity.index("private fun startPreferredBackend()"):activity.index("private fun configureSystemBars()")]
+    assert "BackendSelection.discoverHosted()" in startup
+    assert "if (selected != null)" in startup
+    assert "BackendSelection.select(this, selected)" in startup
+    assert "EmbeddedPythonRuntime.start(this)" in startup
+    assert "BackendSelection.select(this, BackendSelection.LOCAL_API)" in startup
+    assert 'status.startsWith("running:")' in startup
+    assert "launchApp()" in startup
+    assert "HOSTED_FRONTEND" in backend and "HEALTH" in backend
+    assert '"HOST": "LOCAL"' in runtime
+    assert '"http://127.0.0.1:8000"' in runtime
+    assert '"http://127.0.0.1:5173"' in runtime
+    assert 'port=8000' in runtime and 'port=5173' in runtime
+    assert "DATABASE_URL" in runtime and "_verify_database" in runtime
+    assert 'pip {\n            install("-r", rootProject.file("requirements-mobile.txt").absolutePath)' in gradle
+    assert "pg8000==1.31.2" in requirements
 
 def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
     source = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")
