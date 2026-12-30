@@ -15,9 +15,9 @@ def test_cloud_mode_starts_fastapi_before_cloudflare_tunnel():
 def test_tunnel_candidate_is_published_before_public_health_verification():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     task = source.index("async def publish_healthy_tunnel")
-    candidate = source.index("register_cloudflare_backend_tunnel, api_url, healthy=False", task)
-    health = source.index('await to_thread(_http_ready, f"{api_url}/health")', candidate)
-    activation = source.index("register_cloudflare_backend_tunnel, api_url, healthy=True", health)
+    candidate = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=False", task)
+    health = source.index('await to_thread(_http_ready, f"{tunnel_url}/health")', candidate)
+    activation = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=True", health)
     scheduled = source.index("registration_task = create_task(", task)
     assert task < candidate < health < activation
     assert scheduled > activation
