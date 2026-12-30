@@ -135,7 +135,7 @@ class AndroidPostgresConnection:
 
 
 class AndroidPostgresPool:
-    """Open short-lived PostgreSQL connections using the configured Supabase URL."""
+    """Open short-lived PostgreSQL connections using the configured VM database URL."""
 
     def __init__(self, database_url: str) -> None:
         parsed = urlsplit(database_url)
@@ -153,6 +153,8 @@ class AndroidPostgresPool:
         # supplied database CA certificate. This supports providers which use
         # a private/self-signed CA without disabling TLS verification.
         ssl_context = ssl.create_default_context(cafile=certifi.where())
+        ssl_context.check_hostname = True
+        ssl_context.verify_mode = ssl.CERT_REQUIRED
         ca_file = os.environ.get("STORELIMITLESS_POSTGRES_CA_FILE", "").strip()
         if ca_file and Path(ca_file).is_file():
             ssl_context.load_verify_locations(cafile=ca_file)
