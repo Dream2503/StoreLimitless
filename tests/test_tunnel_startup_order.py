@@ -41,7 +41,7 @@ def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
     assert 'new URL("/health", origin)' in source
     assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
     assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
-    assert recovery.index('initializeApiUrl({force: true})') < recovery.index('probeTunnelHealth(existingOrigin, nativeFetch)')
+    assert recovery.index('initializeApiUrl({force: true})') < recovery.index('probeTunnelHealth(activeTunnelOrigin, nativeFetch)')
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "while (true)" in recovery
