@@ -2,7 +2,7 @@
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
 metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, globally scheduled remote imports, browsable folder-tree selection for torrent and HTTP directory files, resumable downloads, seekable HTTP
-streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable registry and public sharing endpoints in `CLOUD` mode.
+streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. A Cloudflare Worker provides the stable frontend/API gateway and public sharing endpoints in `CLOUD` mode.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
@@ -46,7 +46,7 @@ Deployment topology, single-process requirements, build inputs and provider resp
 
 ## Prebuilt release binaries
 
-The current published release is **StoreLimitless Server v0.1.0**. Download the executable that matches both your operating system and deployment mode. These are the exact uploaded asset names; the Windows `LOCAL` filename intentionally uses an underscore before the version.
+The current published release is **StoreLimitless Server v0.1.0**. Download the executable that matches both your operating system and deployment mode. These are the exact uploaded asset names; the Windows `LOCAL` filename intentionally uses an underscore before the version. The published v0.1.0 CLOUD binaries predate the backend-only packaging change below; rebuild from current `main` to produce the updated CLOUD executable.
 
 | Platform | Configuration | Download |
 |---|---|---|
@@ -799,7 +799,7 @@ original content, then stores only the checksum in process-local state/process m
 cache may still hold Discord chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
 
 The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
-`text/event-stream` transport media type so Cloudflare Tunnel streams the response without buffering; browsers save it with the requested `.zip`
+`text/event-stream` transport media type for streamed delivery through the Cloudflare Worker without buffering; browsers save it with the requested `.zip`
 filename. Public folder links also expose `GET/HEAD /public/download-zip/folder/{share_id}`, so unregistered visitors can download a shared folder
 without an account.
 
@@ -1428,16 +1428,15 @@ From the repository root with the Python environment activated:
 python -m core.main
 ```
 
-`core.main` launches the local service stack. In source mode it automatically checks whether frontend dependencies are installed and runs `npm ci`
+`core.main` launches the local service stack. In LOCAL source mode it checks whether frontend dependencies are installed and runs `npm ci`
 (when
 `package-lock.json` exists) or `npm install` (when it does not) if Vite is missing. Node.js and npm must be installed on the machine for this recovery
 to
-work. The build script also removes `frontend/node_modules/` after a successful package build, so the next source-mode startup reinstalls it as
-needed.
+work. CLOUD mode does not run this frontend recovery because the hosted UI is already deployed on Vercel.
 
-The launcher starts Vite itself, so do **not** start a second Vite instance on port `5173` at the same time. Frozen/packaged execution serves the
+The LOCAL launcher starts Vite itself, so do **not** start a second Vite instance on port `5173` at the same time. LOCAL frozen/packaged execution serves the
 bundled
-frontend and does not run npm at startup.
+frontend and does not run npm at startup. CLOUD starts only the API and does not open a frontend listener.
 
 The startup summary prints the API and website addresses. For another device on the same LAN, use the machine's reachable LAN address
 rather than `127.0.0.1`. CLOUD mode sets the runtime API URL to the fixed workers.dev API gateway.
@@ -1517,7 +1516,7 @@ The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Wi
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
-Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared before parallel workers start, so Linux/Windows desktop builds share an installed dependency tree instead of racing npm installs; Android builds from its own copied frontend workspace.
+Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared only when a LOCAL desktop variant is selected, so CLOUD-only builds do not install or build React; Linux/Windows LOCAL workers share an installed dependency tree instead of racing npm installs. Android builds from its own copied frontend workspace.
 
 ### Release asset names
 
