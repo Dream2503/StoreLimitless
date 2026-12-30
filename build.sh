@@ -6,7 +6,7 @@
 #   ./build.sh all       Full desktop + Android release (no Vercel deployment)
 #   ./build.sh false     Same full build, local artifacts only (no GitHub uploads)
 #   ./build.sh all false Same full build, but keep release artifacts local (no GitHub uploads)
-#   ./build.sh frontend  Vercel frontend only
+#   ./build.sh frontend  Legacy Vercel frontend only
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
 #   ./build.sh android   Android APK only; preserve all other release assets
 #   ./build.sh proxy     Deploy only the Cloudflare CDN Worker
@@ -219,7 +219,7 @@ Usage:
       Retry unfinished targets; exit if there is nothing to build.
 
   ./build.sh all
-      Explicit full desktop + Android + website release.
+      Explicit full desktop + Android release. No Vercel deployment.
 
   ./build.sh false
       Same complete build as 'all', but keep artifacts local and skip all
@@ -230,14 +230,13 @@ Usage:
       another supported mode, for example './build.sh backend false'.
 
   ./build.sh web
-      Deploy only the Vercel website; do not rebuild or upload binaries.
+      Legacy command: deploy only the optional Vercel website.
 
   ./build.sh frontend
-      Deploy only the Vercel frontend; same as web.
+      Legacy command: same as web.
 
   ./build.sh backend
-      Build all four Linux/Windows executables, leave Vercel unchanged,
-      build Android, and validate all five local artifacts.
+      Build all four Linux/Windows executables and Android; validate all five local artifacts.
 
   ./build.sh proxy
       Deploy only the Cloudflare CDN Worker. No desktop/Android builds, frontend
@@ -720,8 +719,8 @@ if [[ "$PUBLISH_RELEASE" == "1" ]]; then
     UPLOAD_PID=$!
 fi
 
-# Run independent release stages together. Desktop packaging, Vercel's remote
-# source deployment, and Android now use isolated build workspaces/caches.
+# Run independent release stages together. Desktop packaging and Android use
+# isolated build workspaces/caches.
 WORKER_PIDS=()
 WORKER_NAMES=()
 
