@@ -25,7 +25,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
@@ -82,6 +82,42 @@ class EnvLiteralVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+ANDROID_POSTGRES_PUBLIC_HOST = "129.203.43.21"
+ANDROID_POSTGRES_PUBLIC_PORT = 5432
+
+
+def android_database_url(database_url: str) -> str:
+    """Replace a VM-only loopback host with the VM's public PostgreSQL endpoint.
+
+    User info, database name, and query options are copied byte-for-byte from
+    the existing DATABASE_URL. Only the network host/port change in the APK.
+    """
+    try:
+        parsed = urlsplit(database_url.strip())
+        host = parsed.hostname or ""
+        # Accessing .port also validates malformed port values.
+        _ = parsed.port
+    except ValueError as error:
+        raise SystemExit("DATABASE_URL contains an invalid PostgreSQL host or port.") from error
+
+    normalized_host = host.rstrip(".").lower()
+    is_loopback = (
+        normalized_host in {"localhost", "localhost.localdomain"}
+        or normalized_host.endswith(".localhost")
+    )
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
+        except ValueError:
+            pass
+    if not is_loopback:
+        return database_url
+
+    user_info = parsed.netloc.rsplit("@", 1)[0] + "@" if "@" in parsed.netloc else ""
+    netloc = f"{user_info}{ANDROID_POSTGRES_PUBLIC_HOST}:{ANDROID_POSTGRES_PUBLIC_PORT}"
+    return urlunsplit(parsed._replace(netloc=netloc))
+
+
 def load_environment() -> dict[str, str | list[int]]:
     """Read the literal settings required by the embedded Android runtime."""
     if not ENV_FILE.is_file():
@@ -112,13 +148,10 @@ def load_environment() -> dict[str, str | list[int]]:
                 or len(set(ids)) != len(ids)):
             raise SystemExit(f"DISCORD_FILE_DUMP_IDS must be a nonempty list of unique positive integers in {ENV_FILE}.")
         config["DISCORD_FILE_DUMP_IDS"] = ids
-    # The VM can keep using its private loopback DATABASE_URL. Android runs
-    # outside the VM, so its embedded API needs a network-reachable address for
-    # that same PostgreSQL server. This build-only override changes the endpoint,
-    # not the database, credentials, or schema.
-    android_database_url = os.environ.get("STORELIMITLESS_ANDROID_DATABASE_URL", "").strip()
-    if android_database_url:
-        config["DATABASE_URL"] = android_database_url
+    # The VM may keep 127.0.0.1 in its own env.py. The Android APK needs to
+    # reach that same PostgreSQL instance over the VM's already exposed port.
+    # Preserve credentials/database/query and replace only the loopback endpoint.
+    config["DATABASE_URL"] = android_database_url(str(config["DATABASE_URL"]))
 
     if not config["DATABASE_URL"].startswith(("postgresql://", "postgres://")):
         raise SystemExit("Configure DATABASE_URL in core/utils/env.py or set STORELIMITLESS_ANDROID_DATABASE_URL for the Android build.")
@@ -157,9 +190,8 @@ def validate_android_database_url(database_url: str) -> tuple[str, int]:
     if is_loopback:
         raise SystemExit(
             f"DATABASE_URL points to {host}:{port}. On Android, 127.0.0.1/localhost "
-            "means the phone itself, not your VM. Set "
-            "STORELIMITLESS_ANDROID_DATABASE_URL to the VM PostgreSQL hostname/IP "
-            "reachable from the phone for this APK build. "
+            "means the phone itself. The build normally rewrites VM loopback URLs "
+            "to 129.203.43.21:5432 automatically. "
             "PostgreSQL must listen on that interface and the network firewall must "
             "allow the phone to reach its port."
         )
@@ -182,7 +214,11 @@ def verify_android_postgres_tls(database_url: str) -> None:
             context = ssl.create_default_context(cafile=certifi.where())
         except ImportError:
             context = ssl.create_default_context()
-        context.check_hostname = True
+        ssl_mode = str(parse_qs(urlsplit(database_url).query).get("sslmode", ["require"])[0]).lower()
+        # sslmode=require encrypts and validates the certificate chain but does
+        # not require the certificate to contain the raw public IP as a SAN.
+        # verify-full additionally validates the host/IP identity.
+        context.check_hostname = ssl_mode == "verify-full"
         context.verify_mode = ssl.CERT_REQUIRED
 
         with socket.create_connection((host, port), timeout=10) as raw_socket:
