@@ -91,7 +91,10 @@ cat > /etc/systemd/system/caddy.service.d/storelimitless-origin.conf <<'EOF'
 EnvironmentFile=/etc/storelimitless/origin.env
 EOF
 
-cat > /etc/caddy/Caddyfile <<EOF
+# Keep existing Caddy sites intact. StoreLimitless owns a separate imported
+# site file so rerunning this setup does not overwrite unrelated VM services.
+install -d -m 0755 /etc/caddy/storelimitless.d
+cat > /etc/caddy/storelimitless.d/storelimitless.caddy <<EOF
 https://$ORIGIN_HOST:8000 {
     @unauthorized {
         not header X-StoreLimitless-Origin-Key {\$STORELIMITLESS_ORIGIN_TOKEN}
@@ -105,6 +108,14 @@ http://$ORIGIN_HOST:5173 {
 }
 EOF
 
+touch /etc/caddy/Caddyfile
+if ! grep -Fq 'import /etc/caddy/storelimitless.d/*.caddy' /etc/caddy/Caddyfile; then
+    printf '\nimport /etc/caddy/storelimitless.d/*.caddy\n' >> /etc/caddy/Caddyfile
+fi
+
+# caddy validate reads environment placeholders from this shell; the running
+# service receives the same value from its private systemd EnvironmentFile.
+export STORELIMITLESS_ORIGIN_TOKEN="$ORIGIN_TOKEN"
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 systemctl daemon-reload
 systemctl enable caddy
