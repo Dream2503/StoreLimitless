@@ -64,7 +64,7 @@ def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
     assert "window.setInterval" not in entry
     assert "visibilitychange" not in entry
     assert "pageshow" not in entry
-    assert "await initializeApiUrlUntilReady();" in entry
+    assert "createRoot(rootElement).render(" in entry
 
 
 def test_upload_retry_probes_existing_backend_before_forced_registry_discovery():
@@ -81,13 +81,18 @@ def test_upload_retry_probes_existing_backend_before_forced_registry_discovery()
 
 
 
-def test_hosted_startup_retries_discovery_until_a_quick_tunnel_is_active():
+
+
+
+def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
+    entry = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
-    startup = api.split("export async function initializeApiUrlUntilReady", 1)[1].split(
-        "export function", 1
+    assert "createRoot(rootElement).render(" in entry
+    assert "initializeApiUrlUntilReady" not in entry
+    recovery = api.split("async function recoverTunnel", 1)[1].split(
+        "export function installApiFetchRecovery", 1
     )[0]
-    assert "while (!signal?.aborted)" in startup
-    assert "initializeApiUrl({force: true})" in startup
-    assert "if (activeTunnelOrigin) return activeTunnelOrigin" in startup
-    assert "Math.min(delayMs * 1.5, 5000)" in startup
+    assert "while (true)" in recovery
+    assert "initializeApiUrl({force: true})" in recovery
+    assert "RECOVERY_INTERVAL_MS" in recovery
     assert "response.status === 503" in api
