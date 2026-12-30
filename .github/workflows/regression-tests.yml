@@ -56,3 +56,19 @@ jobs:
         run: npm run lint
       - name: Build frontend
         run: npm run build
+
+  cloudflare-worker:
+    name: Cloudflare Worker reverse-proxy tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Test VM gateway routing and streaming
+        run: node --test backend/cloudflare/*.spec.mjs
+      - name: Validate deployment and VM setup scripts
+        run: |
+          bash -n build.sh scripts/internal/setup-vm-origin.sh scripts/internal/build-desktop.sh
+          python -m py_compile scripts/internal/deploy-cloudflare.py scripts/internal/build-plan.py android/build_android.py
