@@ -52,12 +52,22 @@ def test_android_apk_validator_accepts_empty_mobile_config():
     )
 
 
-def test_android_source_fingerprint_ignores_local_env_py():
+def test_android_source_fingerprint_ignores_local_env_py(tmp_path, monkeypatch):
     """Changing a local DB password must not change Android's APK identity."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(BUILDER, "ROOT", ROOT)
-        fingerprint_before = BUILDER.fingerprint_sources([ROOT / "core"])
-        env_file = ROOT / "core" / "utils" / "env.py"
-        if env_file.is_file():
-            assert "core/utils/env.py" not in BUILDER.android_source_fingerprint()
-        assert isinstance(fingerprint_before, str)
+    core = tmp_path / "core"
+    utils = core / "utils"
+    utils.mkdir(parents=True)
+    env_file = utils / "env.py"
+    ordinary_source = utils / "settings.py"
+    env_file.write_text('DATABASE_URL = "postgresql://first-secret@localhost/db"\n', encoding="utf-8")
+    ordinary_source.write_text("SETTING = 1\n", encoding="utf-8")
+    monkeypatch.setattr(BUILDER, "ROOT", tmp_path)
+
+    first = BUILDER.fingerprint_sources([core])
+    env_file.write_text('DATABASE_URL = "postgresql://second-secret@localhost/db"\n', encoding="utf-8")
+    second = BUILDER.fingerprint_sources([core])
+    assert first == second
+
+    ordinary_source.write_text("SETTING = 2\n", encoding="utf-8")
+    third = BUILDER.fingerprint_sources([core])
+    assert third != second
