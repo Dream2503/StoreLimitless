@@ -102,6 +102,21 @@ def test_vm_setup_serves_direct_https_without_worker_origin_authentication():
     assert "ufw --force delete allow 5173/tcp" in setup
 
 
+def test_android_cloud_discovery_retries_transient_health_failures_and_supports_older_fastapi():
+    source = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "BackendSelection.kt"
+    ).read_text(encoding="utf-8")
+    assert "readJson(HEALTH, 8_000)" in source
+    assert "for (attempt in 0 until 3)" in source
+    assert "status !in setOf(408, 425, 429, 500, 502, 503, 504)" in source
+    assert 'readJson("$HOSTED_FRONTEND/openapi.json", 8_000)' in source
+    assert 'paths.has("/auth/login") && paths.has("/auth/tree")' in source
+    # A genuine 503 readiness failure must not be bypassed through OpenAPI.
+    assert "if (status == 404)" in source
+    assert "Direct VM backend unavailable: $lastFailure" in source
+
+
 def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     source = (
         ROOT / "android" / "app" / "src" / "main" / "java"
