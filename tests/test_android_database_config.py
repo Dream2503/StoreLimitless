@@ -58,10 +58,10 @@ def test_android_uses_exact_configured_vm_public_ip_without_rewriting(tmp_path, 
         "storelimitless?sslmode=require"
     )
     env_file.write_text(
-        f'DATABASE_URL = "{database_url}"\\n'
-        'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\\n'
-        'DISCORD_TOKEN = "discord-token"\\n'
-        'DISCORD_FILE_DUMP_IDS = [123456789]\\n',
+        f'DATABASE_URL = "{database_url}"\n'
+        'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\n'
+        'DISCORD_TOKEN = "discord-token"\n'
+        'DISCORD_FILE_DUMP_IDS = [123456789]\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
