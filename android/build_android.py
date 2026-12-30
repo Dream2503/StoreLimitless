@@ -494,7 +494,11 @@ def verify_postgres_tls(database_url: str, ca_certificate: Path | None) -> None:
         )
 
     try:
-        context = ssl.create_default_context()
+        try:
+            import certifi
+            context = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            context = ssl.create_default_context()
         if ca_certificate is not None:
             context.load_verify_locations(cafile=str(ca_certificate))
         # PostgreSQL negotiates TLS with an eight-byte SSLRequest before the
