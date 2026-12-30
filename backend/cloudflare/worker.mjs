@@ -57,8 +57,37 @@ export class TunnelRegistry {
   constructor(ctx, env) { this.ctx=ctx; this.env=env; }
   async fetch(request) {
     if (request.method==="POST") {
-      const record=await request.json();
-      if (!tunnelOrigin(record.api_url)) return json({error:"Invalid origin"},400);
+      const incoming=await request.json();
+      if (!tunnelOrigin(incoming.api_url)) return json({error:"Invalid origin"},400);
+      let existing=await this.ctx.storage.get(KEY);
+      if (!existing) existing=await this.env.REGISTRY.get(KEY,{type:"json"});
+      const updated_at=incoming.updated_at || new Date().toISOString();
+      let record;
+      if (incoming.healthy === false) {
+        // Publish the new candidate immediately, but keep public media on the
+        // last endpoint that has already passed the public health check.
+        const active_api_url=tunnelOrigin(existing?.active_api_url) ||
+          (!tunnelOrigin(existing?.candidate_api_url) ? tunnelOrigin(existing?.api_url) : null);
+        const active_updated_at=existing?.active_updated_at || existing?.updated_at || null;
+        record={
+          api_url:active_api_url,
+          updated_at:active_updated_at,
+          active_api_url,
+          active_updated_at,
+          candidate_api_url:incoming.api_url,
+          candidate_updated_at:updated_at,
+        };
+      } else {
+        // Promote only after the backend confirms its public /health endpoint.
+        record={
+          api_url:incoming.api_url,
+          updated_at,
+          active_api_url:incoming.api_url,
+          active_updated_at:updated_at,
+          candidate_api_url:null,
+          candidate_updated_at:null,
+        };
+      }
       await this.ctx.storage.put(KEY,record);
       return json(record);
     }
@@ -85,9 +114,13 @@ export default {
         const origin=tunnelOrigin(payload?.url);
         if (!origin) return json({error:"Invalid Quick Tunnel origin"},400,request);
         const updated_at=new Date().toISOString();
-        const stored=await registry(env).fetch("https://registry.internal/",{method:"POST",body:JSON.stringify({api_url:origin,updated_at})});
+        const healthy=payload?.healthy !== false;
+        const stored=await registry(env).fetch("https://registry.internal/",{
+          method:"POST",
+          body:JSON.stringify({api_url:origin,updated_at,healthy}),
+        });
         if (!stored.ok) return json({error:"Registration failed"},503,request);
-        return json({ok:true,registered:true,updatedAt:updated_at},200,request);
+        return json({ok:true,registered:true,healthy,candidate:!healthy,updatedAt:updated_at},200,request);
       }
       const sharePath = ["GET", "HEAD"].includes(request.method)
         ? /^\/s\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname)
@@ -111,28 +144,38 @@ export default {
       const stored=await registry(env).fetch("https://registry.internal/");
       if (!stored.ok) return json({error:"Registry unavailable"},503,request);
       const record=await stored.json();
-      const origin=tunnelOrigin(record?.api_url);
-      if (!origin) return json({error:"No backend tunnel is registered"},503,request);
+      const candidateOrigin=tunnelOrigin(record?.candidate_api_url);
+      const activeOrigin=tunnelOrigin(record?.active_api_url) ||
+        (!candidateOrigin ? tunnelOrigin(record?.api_url) : null);
+      const discoveryOrigin=candidateOrigin || activeOrigin || tunnelOrigin(record?.api_url);
       if (url.pathname==="/api/current-upstream" && request.method==="GET") {
-        const updatedAt = Date.parse(record.updated_at || "");
+        if (!discoveryOrigin) return json({error:"No backend tunnel is registered"},503,request);
+        const updated_at=candidateOrigin
+          ? record.candidate_updated_at
+          : (record.active_updated_at || record.updated_at);
+        const updatedAt = Date.parse(updated_at || "");
         const ageMs = Number.isFinite(updatedAt) ? Math.max(0, Date.now() - updatedAt) : null;
         return json({
-          api_url: origin,
-          updated_at: record.updated_at || null,
+          api_url: discoveryOrigin,
+          active_api_url: activeOrigin,
+          candidate: Boolean(candidateOrigin),
+          updated_at: updated_at || null,
           age_ms: ageMs,
           stale: ageMs === null || ageMs > MAX_TUNNEL_RECORD_AGE_MS,
         },200,request);
       }
       if (sharePath && isMediaRequest) {
-        const target=new URL(origin);
-        target.pathname=`/public/stream/${sharePath[1]}`;
+        if (!activeOrigin) return json({error:"No healthy backend tunnel is active"},503,request);
+        const target=new URL(activeOrigin);
+        target.pathname="/public/stream/" + sharePath[1];
         target.searchParams.set("external", "1");
         return redirect(target, request);
       }
       // Only anonymous public reads redirect. Authenticated clients must
       // discover and connect directly; redirects can discard credentials.
       if (["GET","HEAD"].includes(request.method) && url.pathname.startsWith("/public/") && !request.headers.has("Authorization")) {
-        const target=new URL(origin);target.pathname=url.pathname;target.search=url.search;return redirect(target, request);
+        if (!activeOrigin) return json({error:"No healthy backend tunnel is active"},503,request);
+        const target=new URL(activeOrigin);target.pathname=url.pathname;target.search=url.search;return redirect(target, request);
       }
       return json({error:"Discover the direct API origin at /api/current-upstream"},409,request);
     } catch {
