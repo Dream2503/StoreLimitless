@@ -830,7 +830,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
     const audioCompressorRef = useRef(null);
     const audioGainRef = useRef(null);
 
-    // MKV track inventory runs asynchronously. A Colab tunnel may be slow enough
+    // MKV track inventory runs asynchronously. A remote proxy may be slow enough
     // that playback starts before the channel count is known. Keep the single
     // MediaElementAudioSourceNode alive, but allow its downstream routing to be
     // rebuilt as soon as Matroska metadata reveals the actual channel layout.
