@@ -9,6 +9,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -168,6 +169,21 @@ async def lifespan(application: FastAPI):
 
 app: FastAPI = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestFlowLoggingMiddleware)
+
+# The installable Vercel frontend is only a static entry point. Browser feature
+# requests go straight to the VM FastAPI origin, so CLOUD must explicitly allow
+# that frontend origin for authenticated API calls and byte-range media.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://storelimitless.vercel.app"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=[
+        "Content-Range", "Accept-Ranges", "Content-Length",
+        "Content-Disposition", "ETag", "Retry-After",
+    ],
+)
 
 # Contended in-process state locks are recoverable. Return an explicit
 # retryable response rather than an uncaught ASGI error.
