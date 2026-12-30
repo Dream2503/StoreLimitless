@@ -58,6 +58,7 @@ let lastDiscoveryAttemptAt = null;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
 let recoveryPromise = null;
+let nativeFetchForRecovery = null;
 const RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS;
 
 /**
@@ -144,8 +145,29 @@ export async function initializeApiUrl({force = false} = {}) {
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
-            API_URL = validateTunnelUrl(payload?.api_url);
-            activeTunnelOrigin = API_URL;
+            const candidateOrigin = validateTunnelUrl(payload?.api_url);
+            const activeOrigin = payload?.active_api_url
+                ? validateTunnelUrl(payload.active_api_url)
+                : "";
+            const probeFetch = nativeFetchForRecovery || window.fetch.bind(window);
+
+            // The registry publishes a candidate immediately, but clients only
+            // switch after the candidate's public health endpoint is reachable.
+            if (await probeTunnelHealth(candidateOrigin, probeFetch)) {
+                API_URL = candidateOrigin;
+                activeTunnelOrigin = candidateOrigin;
+                return API_URL;
+            }
+
+            // During Cloudflare edge propagation, retain the last known healthy
+            // endpoint instead of routing requests to an unready candidate.
+            if (activeOrigin && activeOrigin !== candidateOrigin
+                && await probeTunnelHealth(activeOrigin, probeFetch)) {
+                API_URL = activeOrigin;
+                activeTunnelOrigin = activeOrigin;
+                return API_URL;
+            }
+
             return API_URL;
         } catch (error) {
             const message = error?.name === "AbortError"
@@ -235,27 +257,36 @@ async function recoverTunnel(failedOrigin, nativeFetch) {
     if (recoveryPromise) return recoveryPromise;
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
     recoveryPromise = (async () => {
-        // A failed file/stream route does not prove the backend itself is down.
-        // Probe the current tunnel first, and leave the registry untouched if
-        // its health endpoint is still serving requests.
         const existingOrigin = activeTunnelOrigin || failedOrigin;
-        if (await probeTunnelHealth(existingOrigin, nativeFetch)) {
-            API_URL = existingOrigin;
-            activeTunnelOrigin = existingOrigin;
-            return existingOrigin;
-        }
 
-        // Only an unhealthy backend activates upstream discovery. Retry no
-        // faster than once per second until the same or a replacement tunnel
-        // passes /health. All concurrent failures share this recovery promise.
+        // On a gateway/network failure, query the registry first. This discovers
+        // the newly published candidate immediately instead of spending a health
+        // probe cycle on the old URL before asking the control plane for updates.
         while (true) {
+            const previousOrigin = activeTunnelOrigin || existingOrigin;
             const candidate = await initializeApiUrl({force: true});
+
+            // initializeApiUrl only changes activeTunnelOrigin after /health passes.
+            if (candidate !== STABLE_API_PROXY_ORIGIN
+                && candidate !== previousOrigin
+                && activeTunnelOrigin === candidate) {
+                return candidate;
+            }
+
+            // If the registry has not changed, or its candidate is not ready,
+            // retain the previous endpoint if it is still serving requests.
             if (candidate !== STABLE_API_PROXY_ORIGIN
                 && await probeTunnelHealth(candidate, nativeFetch)) {
                 API_URL = candidate;
                 activeTunnelOrigin = candidate;
                 return candidate;
             }
+            if (existingOrigin && await probeTunnelHealth(existingOrigin, nativeFetch)) {
+                API_URL = existingOrigin;
+                activeTunnelOrigin = existingOrigin;
+                return existingOrigin;
+            }
+
             await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
         }
     })();
@@ -277,6 +308,7 @@ export function installApiFetchRecovery() {
     window.__storeLimitlessFetchRecoveryInstalled = true;
 
     const nativeFetch = window.fetch.bind(window);
+    nativeFetchForRecovery = nativeFetch;
 
     window.fetch = async (input, init) => {
         let request;
