@@ -58,8 +58,7 @@ let lastDiscoveryAttemptAt = null;
 let discoveryPromise = null;
 let activeTunnelOrigin = "";
 let recoveryPromise = null;
-const RECOVERY_INITIAL_DELAY_MS = 1000;
-const RECOVERY_MAX_DELAY_MS = 8000;
+const RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS;
 
 /**
  * Validate a registered Quick Tunnel URL before using it as the API origin.
@@ -142,18 +141,11 @@ export async function initializeApiUrl({force = false} = {}) {
             const payload = await response.json().catch(() => null);
 
             if (!response.ok) {
-                // Startup may race the backend's first random Quick Tunnel registration.
-                // Keep the stable discovery origin and let the recovery loop retry.
-                if (response.status === 503) return API_URL;
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
-            // Only the last publicly verified active tunnel is discoverable.
-            // Never send traffic to an unverified candidate.
-            const selectedOrigin = validateTunnelUrl(payload?.active_api_url || payload?.api_url);
-
-            API_URL = selectedOrigin;
-            activeTunnelOrigin = selectedOrigin;
+            API_URL = validateTunnelUrl(payload?.api_url);
+            activeTunnelOrigin = API_URL;
             return API_URL;
         } catch (error) {
             const message = error?.name === "AbortError"
@@ -173,24 +165,26 @@ export async function initializeApiUrl({force = false} = {}) {
     }
 }
 
-
-
 /**
  * Resolve the API origin for browser-file chunks and clipboard payloads.
  * @returns {Promise<string>}
  */
 export async function getDirectUploadApiUrl(options = {}) {
-    if (!usesDynamicTunnel) return initializeApiUrl(options);
+    // Transfer retry code may request forced rediscovery. Verify the selected
+    // backend first, so an isolated upload-status failure does not hit the registry
+    // while the rest of the API remains healthy.
+    if (options.force === true && activeTunnelOrigin) {
+        const currentOrigin = activeTunnelOrigin;
+        if (await probeTunnelHealth(currentOrigin, window.fetch.bind(window))) {
+            return activeTunnelOrigin;
+        }
+    }
 
-    // Forced upload recovery follows the same registry-only path as API fetches.
-    // It waits for a backend-promoted replacement when a candidate is pending.
-    if (activeTunnelOrigin && options.force !== true) return activeTunnelOrigin;
-
-    const resolvedOrigin = await recoverTunnel(activeTunnelOrigin);
-    if (!resolvedOrigin) {
+    const resolvedUrl = await initializeApiUrl(options);
+    if (usesDynamicTunnel && !activeTunnelOrigin) {
         throw new Error("The Cloudflare backend tunnel is unavailable. Cannot start a direct upload.");
     }
-    return resolvedOrigin;
+    return resolvedUrl;
 }
 
 /** Cloudflare gateway responses that usually mean the Quick Tunnel is unavailable. */
@@ -217,75 +211,56 @@ function isTunnelUnavailableResponse(response) {
  * @param {string} failedOrigin
  * @returns {Promise<string>}
  */
+async function probeTunnelHealth(origin, nativeFetch) {
+    if (!origin || origin === STABLE_API_PROXY_ORIGIN) return false;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), TUNNEL_DISCOVERY_TIMEOUT_MS);
+    try {
+        const response = await nativeFetch(new URL("/health", origin).href, {
+            headers: {Accept: "application/json"},
+            credentials: "omit", cache: "no-store", redirect: "error",
+            signal: controller.signal,
+        });
+        const health = response.ok ? await response.json() : null;
+        return health?.service === "StoreLimitless" && health?.status === "ok";
+    } catch {
+        return false;
+    } finally {
+        window.clearTimeout(timeout);
+    }
+}
 
-async function recoverTunnel(failedOrigin) {
+async function recoverTunnel(failedOrigin, nativeFetch) {
     if (!usesDynamicTunnel) return "";
     if (recoveryPromise) return recoveryPromise;
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
-
     recoveryPromise = (async () => {
-        let retryDelay = RECOVERY_INITIAL_DELAY_MS;
+        // A failed file/stream route does not prove the backend itself is down.
+        // Probe the current tunnel first, and leave the registry untouched if
+        // its health endpoint is still serving requests.
+        const existingOrigin = activeTunnelOrigin || failedOrigin;
+        if (await probeTunnelHealth(existingOrigin, nativeFetch)) {
+            API_URL = existingOrigin;
+            activeTunnelOrigin = existingOrigin;
+            return existingOrigin;
+        }
+
+        // Only an unhealthy backend activates upstream discovery. Retry no
+        // faster than once per second until the same or a replacement tunnel
+        // passes /health. All concurrent failures share this recovery promise.
         while (true) {
-            await initializeApiUrl({force: true});
-            const currentOrigin = activeTunnelOrigin;
-            if (currentOrigin && currentOrigin !== failedOrigin) return currentOrigin;
-            await new Promise(resolve => window.setTimeout(resolve, retryDelay));
-            retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS);
+            const candidate = await initializeApiUrl({force: true});
+            if (candidate !== STABLE_API_PROXY_ORIGIN
+                && await probeTunnelHealth(candidate, nativeFetch)) {
+                API_URL = candidate;
+                activeTunnelOrigin = candidate;
+                return candidate;
+            }
+            await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
         }
     })();
-
     try { return await recoveryPromise; }
     finally { recoveryPromise = null; }
-}
-
-/** Subscribe to active-tunnel snapshots and healthy-promotion broadcasts. */
-export function installTunnelUpdates() {
-    if (!usesDynamicTunnel || window.__storeLimitlessTunnelUpdatesInstalled) return () => {};
-    window.__storeLimitlessTunnelUpdatesInstalled = true;
-    let socket;
-    let stopped = false;
-    let retryTimer;
-    let retryDelay = RECOVERY_INITIAL_DELAY_MS;
-
-    const scheduleReconnect = () => {
-        if (stopped || retryTimer) return;
-        retryTimer = window.setTimeout(() => {
-            retryTimer = null;
-            connect();
-        }, retryDelay);
-        retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS);
-    };
-    const connect = () => {
-        if (stopped) return;
-        const endpoint = new URL("/api/tunnel-events", STABLE_API_PROXY_ORIGIN);
-        endpoint.protocol = "wss:";
-        socket = new WebSocket(endpoint);
-        socket.addEventListener("message", event => {
-            let message;
-            try { message = JSON.parse(event.data); } catch { return; }
-            if (!["snapshot", "promoted"].includes(message?.type)) return;
-            const value = message.record?.active_api_url || message.record?.api_url;
-            if (!value) return;
-            try {
-                const origin = validateTunnelUrl(value);
-                if (origin === activeTunnelOrigin) return;
-                activeTunnelOrigin = origin;
-                API_URL = origin;
-                window.dispatchEvent(new CustomEvent("storelimitless:tunnel-updated", {detail: {apiUrl: origin}}));
-            } catch (error) {
-                console.warn("Ignoring invalid tunnel update:", error?.message || error);
-            }
-        });
-        socket.addEventListener("open", () => { retryDelay = RECOVERY_INITIAL_DELAY_MS; });
-        socket.addEventListener("close", scheduleReconnect, {once: true});
-        socket.addEventListener("error", () => socket.close(), {once: true});
-    };
-    connect();
-    return () => {
-        stopped = true;
-        if (retryTimer) window.clearTimeout(retryTimer);
-        socket?.close();
-    };
 }
 
 /**
@@ -328,10 +303,10 @@ export function installApiFetchRecovery() {
         }
 
         if (!activeTunnelOrigin) {
-            await recoverTunnel("");
+            await recoverTunnel("", nativeFetch);
         }
         if (!activeTunnelOrigin) {
-            throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless is still waiting for its random Quick Tunnel.");
+            throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless could not discover a direct API connection.");
         }
 
         // A URL may have been constructed just before a background refresh
@@ -353,7 +328,7 @@ export function installApiFetchRecovery() {
         } catch (error) {
             if (request.signal.aborted || !(error instanceof TypeError)) throw error;
 
-            const replacementOrigin = await recoverTunnel(requestOrigin);
+            const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
             const methodCanBeReplayed = canReplay(request);
             if (request.signal.aborted || !methodCanBeReplayed || !replacementOrigin) throw error;
 
@@ -366,7 +341,7 @@ export function installApiFetchRecovery() {
 
         if (!isTunnelUnavailableResponse(firstResponse)) return firstResponse;
 
-        const replacementOrigin = await recoverTunnel(requestOrigin);
+        const replacementOrigin = await recoverTunnel(requestOrigin, nativeFetch);
         const methodCanBeReplayed = canReplay(request);
         if (request.signal.aborted || !replacementOrigin || !methodCanBeReplayed) return firstResponse;
 
