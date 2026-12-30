@@ -3,8 +3,8 @@
 #
 # Public entry point:
 #   ./build.sh           Pull and build affected targets only
-#   ./build.sh all       Full desktop + Vercel frontend + Android release
-#   ./build.sh false     Same full build, but keep release artifacts local (no GitHub uploads)
+#   ./build.sh all       Full desktop + Android release (no Vercel deployment)
+#   ./build.sh false     Same full build, local artifacts only (no GitHub uploads)
 #   ./build.sh all false Same full build, but keep release artifacts local (no GitHub uploads)
 #   ./build.sh frontend  Vercel frontend only
 #   ./build.sh backend   All desktop variants + Android; leave Vercel unchanged
@@ -275,7 +275,7 @@ if [[ "$MODE" == "auto" ]]; then
     TARGETS="$(python3 "$PLAN" plan "$ROOT" "$BUILD_HEAD")"
 else
     case "$MODE" in
-        all) TARGETS="desktop-local desktop-cloud android web" ;;
+        all) TARGETS="desktop-local desktop-cloud android" ;;
         frontend|web) TARGETS="web" ;;
         backend) TARGETS="desktop-local desktop-cloud android" ;;
         android) TARGETS="android" ;;
