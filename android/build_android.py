@@ -157,8 +157,9 @@ def validate_android_database_url(database_url: str) -> tuple[str, int]:
     if is_loopback:
         raise SystemExit(
             f"DATABASE_URL points to {host}:{port}. On Android, 127.0.0.1/localhost "
-            "means the phone itself, not your VM. Set the single shared DATABASE_URL "
-            "to the VM's PostgreSQL hostname/IP reachable from both the VM and phone. "
+            "means the phone itself, not your VM. Set "
+            "STORELIMITESS_ANDROID_DATABASE_URL to the VM PostgreSQL hostname/IP "
+            "reachable from the phone for this APK build. "
             "PostgreSQL must listen on that interface and the network firewall must "
             "allow the phone to reach its port."
         )
