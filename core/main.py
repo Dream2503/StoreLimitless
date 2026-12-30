@@ -241,24 +241,19 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # The Worker is the stable public API gateway. Vercel serves the
-            # React frontend independently; the VM runs only this FastAPI listener.
-            api_url = "https://cdn.storelimitless.workers.dev"
-            website_url = "https://storelimitless.vercel.app"
+            # The browser and Android clients connect directly to this VM.
+            # Caddy exposes one HTTPS origin; the same FastAPI process serves
+            # both the API routes and the packaged React assets.
+            public_ip = IPv4Address(environ.get("STORELIMITLESS_VM_PUBLIC_IP", "129.203.43.21").strip())
+            default_origin = f"https://{str(public_ip).replace('.', '-')}.sslip.io:8000"
+            api_url = environ.get("STORELIMITLESS_PUBLIC_ORIGIN", default_origin).strip().rstrip("/")
+            if not api_url.startswith("https://") or any(char in api_url for char in "\r\n"):
+                raise ValueError("STORELIMITLESS_PUBLIC_ORIGIN must be an HTTPS origin.")
+            website_url = api_url
             api_bind_host = "127.0.0.1"
             api_bind_port = 8001
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
-            app.add_middleware(
-                CORSMiddleware,
-                # Vercel frontend and Worker-hosted share pages call the same
-                # API gateway. Keep Origin: null for media clients issuing range preflights.
-                allow_origins=[website_url, api_url, "null"],
-                allow_credentials=True,
-                allow_methods=["*"],
-                allow_headers=["*"],
-                expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
-            )
 
         elif HOST == "LOCAL":
             api_url = f"http://{ip}:8000"
@@ -405,9 +400,9 @@ async def main() -> None:
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             if HOST == "CLOUD":
-                endpoints.append(("VM FastAPI", "Caddy HTTPS :8000 -> loopback :8001"))
-                endpoints.append(("Vercel frontend", website_url))
+                endpoints.append(("VM FastAPI + frontend", "direct HTTPS :8000 -> Caddy -> loopback :8001"))
             else:
+                if HOST == "LOCAL":
                 endpoints.append(("Website", website_url))
 
             label_width = max(len(label) for label, _ in endpoints)
