@@ -56,7 +56,7 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 | Windows | CLOUD | [`StoreLimitlessServer.CLOUD._0.1.0.exe`](https://github.com/Dream2503/Store-Limitless/releases/download/v0.1.0/StoreLimitlessServer.CLOUD._0.1.0.exe) |
 
 - **LOCAL** bundles the built web frontend with the Python server. Use it when the same executable should serve the dashboard and API.
-- **CLOUD** omits the frontend bundle, uses the hosted [StoreLimitless website](https://storelimitless.vercel.app), and exposes the API through the configured Cloudflare Quick Tunnel and Workers KV registry. It still requires valid service credentials and configuration.
+- **CLOUD** bundles the React frontend and serves both it and FastAPI from the VM. `https://cdn.storelimitless.workers.dev` is the stable reverse-proxy entry point; the Worker forwards frontend requests to VM port `5173` and API/media requests to VM port `8000`. No Quick Tunnel, Workers KV registry, or Vercel frontend is required at runtime.
 - Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, process-local state, Discord credentials, firewall rules, or a secure public deployment.
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
@@ -153,28 +153,26 @@ The application provides these user-facing capabilities:
 
 ```
 
-The Cloudflare CDN Worker stores the active Quick Tunnel and registration timestamp in Workers KV.
-The Python process first waits for local FastAPI health, then provisions the Quick Tunnel. Public
-health checks and Worker registration retry in the background, so Cloudflare edge propagation
-delays do not abort backend startup and an unhealthy tunnel is never published. Browser sessions
-resolve the registered URL through GET /api/current-upstream and send API, upload, download, and
-streaming requests directly to the tunnel. The permanent CDN redirects anonymous public media
-reads to the current tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts
-the static React application. No private API response is cached.
+The CDN Worker at `https://cdn.storelimitless.workers.dev` is the permanent reverse-proxy
+entry point. It forwards API, authentication, upload, download, stream, and health requests
+to the VM FastAPI listener, and forwards browser pages, `/view/{id}`, share pages, and static
+React assets to the VM frontend. The VM uses Caddy to terminate HTTPS on public port `8000`
+and forward to FastAPI on loopback port `8001`; it serves the React frontend on public port
+`5173` and forwards it to loopback port `5174`. The Worker adds a derived origin-authentication
+header to API requests, which Caddy validates before proxying them to FastAPI. There is no
+random hostname, tunnel provisioning, registration loop, Workers KV lookup, or Vercel
+frontend dependency in the live request path. The Worker uses no response cache for private
+API or media data.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend queries GET /api/current-upstream once when the app starts, then makes no
-periodic, visibility-change, or page-resume discovery requests while the API is healthy. If an
-API request fails at the network layer or returns a recognized Cloudflare tunnel-gateway error,
-the recovery layer probes the selected backend's /health first and leaves the registry untouched
-when that health check succeeds. Only an unhealthy backend activates registry polling, at most
-once per second, until the same or a replacement tunnel is healthy. Forced upload rediscovery
-uses this same health-first rule. Concurrent failures share recovery work; normal API traffic
-continues directly to the selected tunnel. Non-idempotent requests are replayed only when
-discovery confirms that the tunnel origin changed, avoiding duplicate side effects when the
-original backend may have received the request. Browser chunk uploads use the same bounded
-recovery policy after an XHR network/gateway failure.
+The frontend uses the fixed workers.dev origin for all hosted API, upload, clipboard, media,
+and share requests. `GET /api/current-upstream` remains as a compatibility endpoint and returns
+the same stable Worker origin; it does not discover or change an upstream URL. There are no
+tunnel polling timers, DNS propagation retries, or automatic host switching. When the VM is
+offline, the gateway returns an upstream error and Android can use its existing embedded
+localhost fallback. Browser requests stay on the same Worker origin and are never replayed
+against a second, unknown backend.
 
 ### Responsibility boundaries
 
@@ -803,21 +801,16 @@ without an account.
 
 FTP, FTPS, WebDAV and Rclone mounts have been retired. Use the website or Android application for file access. To retire the old WebDAV hostname in an existing deployment, disable the `webdav` Worker's workers.dev endpoint in the Cloudflare dashboard; retain the `cdn` Worker and shared registry KV namespace. `./build.sh proxy` now deploys only the CDN Worker.
 
-- Main frontend: https://storelimitless.vercel.app (Vercel static frontend).
-- Permanent file share links use https://cdn.storelimitless.workers.dev/s/{share_id}; folder share links use https://cdn.storelimitless.workers.dev/f/{share_id}. Browser navigation redirects to the Vercel frontend. VLC and other non-browser media clients opening a file share are sent directly to the active backend's progressive byte-range stream.
-- The CDN Worker also exposes registry and raw public stream/download routes. Existing Vercel `/s/{share_id}` links remain browser-compatible; Vercel redirects VLC, ranged, and non-HTML requests through the CDN Worker to the active backend stream.
-- Actual API calls, uploads, media and downloads use the random Quick Tunnel.
-- Registry: authenticated POST /api/register stores one validated HTTPS origin
-  in Workers KV; GET /api/current-upstream returns api_url and updated_at.
-  KV is eventually consistent; allow propagation after a restart. No
-  permanent public origin is guaranteed when the backend is offline.
-- Anonymous /public/ GET/HEAD requests redirect to the tunnel. Authenticated
-  API clients must discover the origin before submitting credentials or writes.
-- The CDN Worker has a free daily request allowance. Quick Tunnels have concurrency and acceptable-use limits.
+- Public entry point: `https://cdn.storelimitless.workers.dev`. It serves the React frontend and reverse-proxies FastAPI, including authenticated writes, uploads, public streams, ZIP downloads, and HTTP byte ranges.
+- Browser routes such as `/home`, `/view/{id}`, `/s/{share_id}`, and `/f/{share_id}` are served by the VM frontend on port `5173`.
+- API routes under `/auth`, `/public`, `/health`, `/docs`, and `/openapi.json` are proxied to VM FastAPI on port `8000`.
+- On the VM, Caddy terminates HTTPS for `https://129-203-43-21.sslip.io:8000` and proxies to the private FastAPI listener on `127.0.0.1:8001`. It serves `http://129-203-43-21.sslip.io:5173` from the private frontend listener on `127.0.0.1:5174`.
+- The Worker validates the configured origins, sends a derived secret header to FastAPI, preserves request bodies and range headers, and streams response bodies without caching. The legacy `POST /api/register` endpoint returns HTTP 410; `GET /api/current-upstream` remains for old clients and returns the fixed Worker origin.
+- The VM hostname is an IP-derived `sslip.io` DNS name. It resolves to the configured public IP without a DNS record in the user's Cloudflare zone. `sslip.io` documents that its service is intended for development, not production; use a hostname on a domain you control for a long-lived production deployment.
 
 Cloudflare workers.dev requires a descriptive application User-Agent for programmatic requests; the backend sends one rather than the urllib default. HTTP 403 / error 1010 indicates a Cloudflare edge rejection, not a Worker authentication response.
 
-The CDN Worker secret TUNNEL_REGISTRATION_KEY is derived from the local SECRET_KEY using HMAC-SHA256. Never upload the raw SECRET_KEY. The local environment requires DATABASE_URL, SECRET_KEY, GOOGLE_API_KEY, DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS. For future Worker deployments, run ./build.sh proxy with CLOUDFLARE_API_TOKEN in the shell; the script derives and deploys the registration key automatically. The Vercel frontend is the only retained Vercel build target. The legacy backend deployment can be retired after a live registration and transfer check.
+The Worker origin token `ORIGIN_AUTH_TOKEN` is derived from the local `SECRET_KEY` using HMAC-SHA256 with the context string `storelimitless-vm-origin-v1`. Never upload the raw `SECRET_KEY`. The local environment also requires `DATABASE_URL`, `GOOGLE_API_KEY`, `DISCORD_TOKEN`, and `DISCORD_FILE_DUMP_IDS`. Run `sudo ./scripts/internal/setup-vm-origin.sh` on the VM to install Caddy and the matching private origin token, then run `./build.sh proxy` from the repository checkout with `CLOUDFLARE_API_TOKEN` in the build shell to deploy the Worker origins. The setup requires public inbound TCP ports 80 (certificate issuance), 8000 (HTTPS API gateway), and 5173 (frontend gateway). Also open those ports in the VM provider firewall.
 
 ## Database model
 
@@ -1029,13 +1022,14 @@ PostgreSQL pool. A genuine conflicting database lock still requires investigatio
 
 ### Android hosted-first connection
 
-At app startup Android discovers the current direct HTTPS Cloudflare tunnel through
-`https://cdn.storelimitless.workers.dev/api/current-upstream` and probes the actual
-backend (GET /health, or the OpenAPI routes on older servers). Cloud-mode startup waits for local FastAPI health before creating the public tunnel, verifies the public endpoint, then synchronously registers it before clients can discover the new URL. The registry response includes the registration timestamp, age and stale status. If available, the APK
-serves its own React assets inside WebView without launching embedded Python and
-routes API requests, native downloads/ZIPs and Media3 to the selected tunnel. The
-bundled UI uses the production frontend origin for existing CORS compatibility;
-private runtime assets are never exposed. If the probe fails, the existing embedded
+At app startup Android reads the stable gateway origin from
+`https://cdn.storelimitless.workers.dev/api/current-upstream` and probes
+`https://cdn.storelimitless.workers.dev/health`. The Worker forwards the health
+check to FastAPI on the VM. When healthy, the APK serves its own React assets
+inside WebView under the same workers.dev origin without launching embedded
+Python, and routes API requests, native downloads/ZIPs, and Media3 through the
+Worker reverse proxy to the VM. Private APK runtime assets are never exposed.
+If the probe fails, the existing embedded
 FastAPI/frontend runtime starts on loopback and connects directly to the VM's
 PostgreSQL endpoint using the TLS settings from `DATABASE_URL`. Android uses
 Certifi's public roots and, when configured, the bundled VM issuing CA; TLS
@@ -1310,12 +1304,16 @@ origin to verify actual backend readiness.
 
 - **`LOCAL`**: use the detected LAN address for the API and website URLs. The API listens on `0.0.0.0:8000`, Vite or the packaged frontend on
   `0.0.0.0:5173`. Source-mode startup installs frontend dependencies if Vite is missing, then launches the Vite dev server.
-- **`CLOUD`**: start a Cloudflare Quick Tunnel for the local API on port `8000`. The public frontend is hosted separately at
-  `https://storelimitless.vercel.app`; Cloud mode does not start Vite or bundle frontend assets into its executable. The current tunnel URL is
-  registered with the CDN Worker at `https://cdn.storelimitless.workers.dev`, which stores the active upstream URL in Workers KV.
-  API clients discover and connect directly to the registered tunnel.
+- **`CLOUD`**: serve the bundled React frontend and FastAPI from the VM. The desktop process listens privately on
+  `127.0.0.1:5174` (frontend) and `127.0.0.1:8001` (FastAPI). Caddy exposes the
+  frontend on public `:5173` and HTTPS FastAPI on public `:8000`. The permanent
+  `https://cdn.storelimitless.workers.dev` Worker proxies to those VM endpoints.
+  CLOUD executables include the frontend bundle; no `cloudflared` process or
+  external frontend host is started.
 
-The CDN Worker requires TUNNEL_REGISTRATION_KEY derived from SECRET_KEY.
+The Worker requires the `VM_API_ORIGIN`, `VM_FRONTEND_ORIGIN`, and
+`ORIGIN_AUTH_TOKEN` bindings. The deploy script derives the token from
+`SECRET_KEY`; the VM setup script installs the matching value in Caddy.
 
 ### Runtime paths
 
@@ -1470,7 +1468,7 @@ Run **only `./build.sh`** for release builds. It coordinates the desktop PyInsta
 
 Use `./build.sh web` to retry or deploy only the Vercel website without rebuilding or uploading any of the five binary artifacts. If Vercel reports `TEAM_ACCESS_REQUIRED`, verify the actual Git commit author's GitHub login is connected to the authorized Vercel account and that the account has access to the project. See https://vercel.com/docs/deployments/troubleshoot-project-collaboration. This is a deployment authorization error, not a compiler error.
 
-**Full build without GitHub release uploads:** Run `./build.sh false` to perform the complete `all` build while retaining every generated artifact locally under `build/releases/`. This is equivalent to `./build.sh all false`. The lowercase `false` argument sets `BUILD_PUBLISH=0`, so the script does not create or update a GitHub release and does not upload any release assets. The separate Vercel frontend deployment included in the `all` build still runs. The same trailing argument can be appended to another supported mode, such as `./build.sh backend false`, to keep that mode's artifacts local.
+**Full build without GitHub release uploads:** Run `./build.sh false` to perform the complete `all` build while retaining every generated artifact locally under `build/releases/`. This is equivalent to `./build.sh all false`. The lowercase `false` argument sets `BUILD_PUBLISH=0`, so the script does not create or update a GitHub release and does not upload any release assets. The legacy Vercel frontend is not deployed by the `all` build. The same trailing argument can be appended to another supported mode, such as `./build.sh backend false`, to keep that mode's artifacts local.
 
 **Progressive release uploads:** When release publication is enabled, the release is prepared once before builds begin. Each desktop variant signals completion after its validated final executable is copied to the release directory. Android signals completion after the APK archive, runtime assets, frontend assets, certificate and license checks pass. The unified builder runs a separate uploader with up to two concurrent asset uploads, independently of the remaining builds. Each asset replaces only its corresponding release filename using `gh release upload --clobber`, with up to three attempts. Readiness markers are unique to the current build invocation, so leftover binaries cannot trigger uploads. The builder waits for all build and upload jobs and verifies the selected release assets before reporting success. A failed build or upload can leave a partially updated release; already published assets are not rolled back. GitHub's clobber operation may remove an old asset before a replacement succeeds. A failed or incomplete artifact is not queued. Both public and private repositories are eligible when the authenticated account has write access. 
 
@@ -1485,7 +1483,7 @@ Use `./build.sh web` to retry or deploy only the Vercel website without rebuildi
 | `./build.sh android` | None | None | Android only | Replaces only `StoreLimitless.apk`; preserves every other release asset |
 | `./build.sh proxy` | None | API proxy only | None | No release publishing |
 
-The no-argument mode starts all four desktop PyInstaller variants, the Vercel frontend deployment, and the Android APK build concurrently, then validates the outputs and uploads the four desktop executables plus `StoreLimitless.apk`.
+The no-argument mode starts all four desktop PyInstaller variants and the Android APK build concurrently, then validates the outputs and uploads the four desktop executables plus `StoreLimitless.apk`.
 
 The `frontend` mode is intentionally narrow. It deploys the frontend and builds Android concurrently, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
 
@@ -1541,21 +1539,21 @@ HOST: Literal["LOCAL", "CLOUD"] = "LOCAL"
 
 The desktop builder never edits this tracked source file. Before packaging, it creates a separate copy of the `core/` package for each OS/HOST combination under `build/host-configs/`, with the required HOST literal written into that copy. The PyInstaller spec places the selected overlay first in its import search path. This keeps Linux LOCAL, Linux CLOUD, Windows LOCAL, and Windows CLOUD isolated, so they can be packaged concurrently without racing over `core/config.py`.
 
-The frontend is built once before packaging, but **it is bundled only into `LOCAL` executables**. The PyInstaller spec reads the `INCLUDE_FRONTEND` environment variable:
+The frontend is built once before packaging and bundled into **both `LOCAL` and `CLOUD` executables**. The PyInstaller spec reads the `INCLUDE_FRONTEND` environment variable:
 
 ```bash
 # LOCAL executable: include frontend assets
 INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
 
-# CLOUD executable: exclude frontend assets
-INCLUDE_FRONTEND=0 python -m PyInstaller storelimitless-backend.spec
+# CLOUD executable: include the VM-served frontend assets
+INCLUDE_FRONTEND=1 python -m PyInstaller storelimitless-backend.spec
 ```
 
 `build.sh` sets this variable automatically for every Linux and Windows build. `storelimitless-backend.spec` defaults to including the frontend when `INCLUDE_FRONTEND` is unset, preserving the expected behavior for direct/manual builds. This is separate from `HOST`: `HOST` determines startup behavior, while `INCLUDE_FRONTEND` determines which static frontend files PyInstaller packages.
 
-All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Vercel deployment and Android APK build.
+All four desktop variants are built concurrently by default (`BUILD_JOBS=4`). Set `BUILD_JOBS=1`, `2`, or `3` only to reduce the worker count. The Linux and Windows toolchains and dependencies are prepared once before the worker pool starts; each variant has its own PyInstaller work and distribution directories. In full mode, the four workers run alongside the Android APK build. The default full build no longer deploys the legacy Vercel frontend.
 
-`LOCAL` serves the bundled frontend in a frozen executable. `CLOUD` uses the Vercel-hosted website and only tunnels the API. 
+`LOCAL` serves the bundled frontend directly. `CLOUD` serves the bundled frontend and API behind the VM's Caddy listeners and the permanent workers.dev gateway.
 
 ### SDK binary copies
 
