@@ -1,40 +1,44 @@
-"""Regression tests for immediate candidate publication and healthy activation."""
+"""Regression tests for persistent Cloudflare Named Tunnel startup."""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_cloud_mode_starts_fastapi_before_cloudflare_tunnel():
+def test_cloud_mode_uses_a_persistent_named_tunnel():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
     tunnel = source.index("start_named_cloudflare_tunnel,", ready)
-    assert ready < tunnel
+    health = source.index('f"{public_api_url}/health"', tunnel)
+    activation = source.index("register_cloudflare_backend_tunnel, public_api_url, healthy=True", health)
+    startup_log = source.index("Persistent Cloudflare Named Tunnel is healthy", activation)
+    assert ready < tunnel < health < activation < startup_log
+    cloud = source[source.index('if HOST == "CLOUD":'):source.index('if HOST == "LOCAL":', source.index('if HOST == "CLOUD":'))]
+    assert "start_cloudflare_tunnel" not in cloud
+    assert "CLOUDFLARE_TUNNEL_TOKEN" in cloud
+    assert "CLOUDFLARE_API_PUBLIC_URL" in cloud
 
 
-def test_tunnel_candidate_is_published_before_public_health_verification():
+def test_named_tunnel_watchdog_reconnects_without_changing_hostname():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    task = source.index("async def publish_healthy_tunnel")
-    candidate = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=False", task)
-    health = source.index('await to_thread(_http_ready, f"{tunnel_url}/health")', candidate)
-    activation = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=True", health)
-    scheduled = source.index("registration_task = create_task(", task)
-    assert task < candidate < health < activation
-    assert scheduled > activation
-    assert 'name="storelimitless-tunnel-registration"' in source
-    registration = source.split("async def publish_healthy_tunnel", 1)[1].split(
-        "async def monitor_cloudflare_tunnel", 1
+    monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
+        'if HOST == "LOCAL":', 1
     )[0]
-    assert "await sleep(5)" not in registration
-    assert "await sleep(1)" in registration
+    assert "api_tunnel.poll()" in monitor
+    assert "start_named_cloudflare_tunnel" in monitor
+    assert "public_url=public_api_url" in monitor
+    assert "replacement_url" not in monitor
 
 
-def test_frontend_process_is_initialized_before_host_mode_branches():
-    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    initialized = source.index("frontend_process: Popen[bytes] | None = None")
-    local_branch = source.index('if not frozen and HOST != "CLOUD":')
-    cleanup = source.rindex("if frontend_process is not None:")
-    assert initialized < local_branch < cleanup
+def test_named_tunnel_runner_requires_token_and_public_hostname():
+    source = (ROOT / "core" / "runtime" / "binaries.py").read_text(encoding="utf-8")
+    runner = source.split("def start_named_cloudflare_tunnel", 1)[1].split(
+        "class QuickTunnelProvisioningError", 1
+    )[0]
+    assert "tunnel_token" in runner
+    assert "public_url" in runner
+    assert '"run", "--token", token' in runner
+    assert "Registered tunnel connection" in runner
 
 
 def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
