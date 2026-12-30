@@ -1,44 +1,33 @@
-"""Regression tests for persistent Cloudflare Named Tunnel startup."""
+"""Regression tests for random Cloudflare Quick Tunnel startup."""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_cloud_mode_uses_a_persistent_named_tunnel():
+def test_cloud_mode_uses_random_quick_tunnel_and_waits_for_activation():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     ready = source.index("await wait_for(wait_for_api_startup(), timeout=60)")
-    tunnel = source.index("start_named_cloudflare_tunnel,", ready)
-    health = source.index('f"{public_api_url}/health"', tunnel)
-    activation = source.index("register_cloudflare_backend_tunnel, public_api_url, healthy=True", health)
-    startup_log = source.index("Persistent Cloudflare Named Tunnel is healthy", activation)
-    assert ready < tunnel < health < activation < startup_log
-    setup = source[source.index('if HOST == "CLOUD":'):ready]
-    assert "start_cloudflare_tunnel" not in setup
-    assert "CLOUDFLARE_TUNNEL_TOKEN" in setup
-    assert "CLOUDFLARE_API_PUBLIC_URL" in setup
+    tunnel = source.index("start_cloudflare_tunnel,", ready)
+    candidate = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=False", tunnel)
+    health = source.index('f"{tunnel_url}/health"', candidate)
+    activation = source.index("register_cloudflare_backend_tunnel, tunnel_url, healthy=True", health)
+    assert ready < tunnel < candidate < health < activation
+    assert "start_named_cloudflare_tunnel" not in source
+    assert "CLOUDFLARE_TUNNEL_TOKEN" not in source
+    assert "CLOUDFLARE_API_PUBLIC_URL" not in source
 
 
-def test_named_tunnel_watchdog_reconnects_without_changing_hostname():
+def test_quick_tunnel_waits_for_dns_instead_of_restarting_live_process():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
         'if HOST == "LOCAL":', 1
     )[0]
-    assert "api_tunnel.poll()" in monitor
-    assert "start_named_cloudflare_tunnel" in monitor
-    assert "public_url=public_api_url" in monitor
-    assert "replacement_url" not in monitor
-
-
-def test_named_tunnel_runner_requires_token_and_public_hostname():
-    source = (ROOT / "core" / "runtime" / "binaries.py").read_text(encoding="utf-8")
-    runner = source.split("def start_named_cloudflare_tunnel", 1)[1].split(
-        "class QuickTunnelProvisioningError", 1
-    )[0]
-    assert "tunnel_token" in runner
-    assert "public_url" in runner
-    assert '"run", "--token", token' in runner
-    assert "Registered tunnel connection" in runner
+    assert "api_tunnel.poll() is None" in monitor
+    assert "start_cloudflare_tunnel" in monitor
+    assert "replacement_url" in monitor
+    assert "publish_healthy_tunnel(replacement_url)" in monitor
+    assert "start_named_cloudflare_tunnel" not in monitor
 
 
 def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
@@ -89,18 +78,3 @@ def test_upload_retry_probes_existing_backend_before_forced_registry_discovery()
 
 
 
-def test_cloudflare_child_process_is_monitored_and_reprovisioned():
-    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
-        'if HOST == "LOCAL":', 1
-    )[0]
-    assert "api_tunnel.poll()" in monitor
-    assert "await sleep(2)" in monitor
-    assert "start_named_cloudflare_tunnel" in monitor
-    assert "public_url=public_api_url" in monitor
-    assert "CLOUDFLARE_TUNNEL_TOKEN" in monitor
-    assert "replacement_url" not in monitor
-    assert "start_cloudflare_tunnel" not in monitor
-    assert 'name="storelimitless-tunnel-monitor"' in source
-    assert "tunnel_monitor_task.cancel()" in source
-    assert "tunnel_stop.set()" in source
