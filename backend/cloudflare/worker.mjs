@@ -155,7 +155,13 @@ export default {
     // Keep all browser-facing SPA routes, including /view/{id}, on port 5173.
     if (sharePath || (["GET", "HEAD"].includes(request.method)
       && /^\/(f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname))) {
-      return proxy(request, appendPath(origins.frontend, url.pathname, url.search), "", origins);
+      return proxy(
+        request,
+        appendPath(origins.frontend, url.pathname, url.search),
+        "",
+        origins,
+        isHtmlNavigation(request),
+      );
     }
 
     const apiRequest = isApiRequest(request, url);
