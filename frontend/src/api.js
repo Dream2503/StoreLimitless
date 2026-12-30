@@ -1,9 +1,9 @@
 /**
  * StoreLimitless uses one permanent public API and frontend gateway.
  *
- * In CLOUD mode, every request reaches the CDN Worker, which proxies API paths
- * to FastAPI on the VM and browser pages/assets to the VM frontend. The browser
- * never discovers or connects to a temporary Cloudflare Tunnel.
+ * In CLOUD mode, the Vercel frontend sends API traffic to the fixed CDN Worker.
+ * The Worker proxies API paths to FastAPI on the VM and serves SPA routes/assets
+ * through the existing Vercel deployment. No temporary tunnel discovery is used.
  *
  * LOCAL mode keeps a direct same-host API URL so LAN users do not traverse the
  * public Worker.
