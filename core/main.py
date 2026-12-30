@@ -223,6 +223,30 @@ async def main() -> None:
     browser_setup_thread: Thread | None = None
     discord_started: bool = False
     restart_requested: bool = False
+    terminal_prompt_state: dict[str, str | bool] = {
+        "active": False,
+        "prompt": "StoreLimitless> ",
+    }
+
+    def print_terminal_status(message: str) -> None:
+        """Print background status updates without swallowing the interactive prompt."""
+        if sys.stdout.isatty() and terminal_prompt_state["active"]:
+            print(f"\r\n{message}", flush=True)
+            prompt_text = str(terminal_prompt_state["prompt"])
+            if prompt_text:
+                print(prompt_text, end="", flush=True)
+            return
+        print(message, flush=True)
+
+    def read_terminal_command(prompt: str) -> str:
+        """Draw the prompt before marking the input line available for status updates."""
+        if prompt:
+            print(prompt, end="", flush=True)
+        terminal_prompt_state["active"] = True
+        try:
+            return input().strip().lower()
+        finally:
+            terminal_prompt_state["active"] = False
 
     try:
         # The managed Chromium cache and installer are shared with directory
@@ -343,6 +367,7 @@ async def main() -> None:
                                 "INFO", Database, "LIFECYCLE", "server",
                                 "Quick Tunnel passed public health and was activated",
                             )
+                            print_terminal_status(f"Quick Tunnel (active): {tunnel_url}")
                             return
                     await sleep(1)
 
@@ -382,6 +407,7 @@ async def main() -> None:
                         "INFO", Database, "LIFECYCLE", "server",
                         "Random Quick Tunnel created; publishing candidate and checking public health in background",
                     )
+                    print_terminal_status(f"Quick Tunnel (pending): {tunnel_url}")
 
                     while not tunnel_stop.is_set() and tunnel_process.poll() is None:
                         await sleep(2)
@@ -396,6 +422,9 @@ async def main() -> None:
                     write_log(
                         "WARNING", Database, "LIFECYCLE", "server",
                         f"Quick Tunnel process exited (code={tunnel_process.returncode}); creating a new random tunnel",
+                    )
+                    print_terminal_status(
+                        f"Quick Tunnel stopped (exit code={tunnel_process.returncode}); provisioning a fresh random tunnel"
                     )
 
             tunnel_monitor_task = create_task(
@@ -481,6 +510,7 @@ async def main() -> None:
             if HOST == "CLOUD":
                 endpoints: list[tuple[str, str]] = [
                     ("Backend API", "random Quick Tunnel provisioning in background"),
+                    ("Quick Tunnel", "waiting for generated trycloudflare.com URL"),
                     ("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"),
                 ]
             else:
@@ -501,7 +531,8 @@ async def main() -> None:
             while True:
                 try:
                     prompt: str = "" if server_mode else "StoreLimitless> "
-                    command: str = (await to_thread(input, prompt)).strip().lower()
+                    terminal_prompt_state["prompt"] = prompt
+                    command: str = await to_thread(read_terminal_command, prompt)
 
                     if command == "server":
                         server_mode = not server_mode

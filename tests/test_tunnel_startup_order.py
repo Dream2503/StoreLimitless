@@ -167,3 +167,12 @@ def test_hosted_bootstrap_installs_live_tunnel_updates_before_react_mount():
     assert "installTunnelUpdates" in entry
     assert "installTunnelUpdates();" in entry
     assert entry.index("installTunnelUpdates();") < entry.index("createRoot(rootElement).render(")
+
+
+def test_quick_tunnel_url_is_displayed_during_startup_and_after_health_promotion():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert '"Quick Tunnel", "waiting for generated trycloudflare.com URL"' in source
+    assert 'print_terminal_status(f"Quick Tunnel (pending): {tunnel_url}")' in source
+    assert 'print_terminal_status(f"Quick Tunnel (active): {tunnel_url}")' in source
+    assert 'terminal_prompt_state["active"] = True' in source
+    assert 'print(prompt_text, end="", flush=True)' in source
