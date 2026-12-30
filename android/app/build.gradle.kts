@@ -138,8 +138,6 @@ tasks.register<Sync>("preparePythonSources") {
     from(repositoryRoot) {
         include("backend/**/*.py")
         include("core/**/*.py")
-        // core/utils/env.py is machine-local VM configuration and must never ship in an APK.
-        exclude("core/utils/env.py")
         exclude("**/__pycache__/**")
         exclude("**/*.pyc")
     }

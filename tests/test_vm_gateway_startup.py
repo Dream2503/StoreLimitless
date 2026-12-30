@@ -163,7 +163,7 @@ def test_android_keeps_selectable_local_and_cloud_api_modes_on_one_vm_database()
     assert "EmbeddedPythonRuntime.start(this)" in startup
     assert "BackendSelection.LOCAL_API" not in activity
     assert "val isRemote: Boolean get() = apiBase != LOCAL_API" in backend
-    assert '.getBoolean(REMOTE, true)' in backend
+    assert '.getBoolean(REMOTE, false)' in backend
     assert '.putBoolean(REMOTE, true)' in backend
     assert "Android always uses the VM HTTPS API" in runtime
     assert 'exclude("core/utils/env.py")' in gradle
