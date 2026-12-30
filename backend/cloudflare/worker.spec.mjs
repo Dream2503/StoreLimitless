@@ -5,7 +5,7 @@ import worker from "./worker.mjs";
 const WORKER = "https://cdn.storelimitless.workers.dev";
 const VM_HOST = "129-203-43-21.sslip.io";
 const API_ORIGIN = `https://${VM_HOST}:8000`;
-const FRONTEND_ORIGIN = `http://${VM_HOST}:5173`;
+const FRONTEND_ORIGIN = `https://${VM_HOST}:5173`;
 const ORIGIN_TOKEN = "a".repeat(64);
 
 function environment(overrides = {}) {
