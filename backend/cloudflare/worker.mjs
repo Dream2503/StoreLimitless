@@ -60,7 +60,7 @@ function isHtmlNavigation(request) {
   return accept.includes("text/html") && !request.headers.has("Range") && !userAgent.includes("vlc");
 }
 
-async function proxy(request, targetUrl, token = "", origins = null) {
+async function proxy(request, targetUrl, token = "", origins = null, preventCache = false) {
   const upstream = new Request(targetUrl, request);
   upstream.headers.delete("Host");
   upstream.headers.set("X-Forwarded-Host", new URL(request.url).host);
@@ -73,25 +73,37 @@ async function proxy(request, targetUrl, token = "", origins = null) {
   if (token) upstream.headers.set("X-StoreLimitless-Origin-Key", token);
 
   const response = await fetch(upstream, {redirect: "manual"});
+  const headers = new Headers(response.headers);
+  let changed = false;
+
+  if (preventCache) {
+    headers.set("Cache-Control", "private, no-store, max-age=0");
+    headers.set("CDN-Cache-Control", "no-store");
+    changed = true;
+  }
+
   const location = response.headers.get("Location");
   if (location && origins) {
     try {
       const redirectUrl = new URL(location, targetUrl);
       if (redirectUrl.origin === origins.api || redirectUrl.origin === origins.frontend) {
-        const headers = new Headers(response.headers);
         headers.set(
           "Location",
           WORKER_ORIGIN + redirectUrl.pathname + redirectUrl.search + redirectUrl.hash,
         );
-        return new Response(response.body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers,
-        });
+        changed = true;
       }
     } catch {
       // Leave malformed or external redirect targets untouched.
     }
+  }
+
+  if (changed) {
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
   return response;
 }
@@ -137,7 +149,7 @@ export default {
     if (sharePath && !isHtmlNavigation(request)) {
       const target = appendPath(origins.api, `/public/stream/${sharePath[1]}`, "");
       target.searchParams.set("external", "1");
-      return proxy(request, target, origins.token, origins);
+      return proxy(request, target, origins.token, origins, true);
     }
 
     // Keep all browser-facing SPA routes, including /view/{id}, on port 5173.
@@ -149,6 +161,6 @@ export default {
     const apiRequest = isApiRequest(request, url);
     const origin = apiRequest ? origins.api : origins.frontend;
     const target = appendPath(origin, url.pathname, url.search);
-    return proxy(request, target, apiRequest ? origins.token : "", origins);
+    return proxy(request, target, apiRequest ? origins.token : "", origins, apiRequest || isHtmlNavigation(request));
   },
 };
