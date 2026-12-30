@@ -143,6 +143,7 @@ def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "EmbeddedPythonRuntime.kt"
     ).read_text(encoding="utf-8")
+    gradle = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     foreground = (
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "MobileTransferForegroundService.kt"
@@ -165,6 +166,7 @@ def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
     assert '.getBoolean(REMOTE, true)' in backend
     assert '.putBoolean(REMOTE, true)' in backend
     assert "Android always uses the VM HTTPS API" in runtime
+    assert 'exclude("core/utils/env.py")' in gradle
     assert "EmbeddedPythonRuntime.start" not in foreground
     assert "EmbeddedPythonRuntime.start" not in job
     assert "requestBackendSwitch" not in activity
