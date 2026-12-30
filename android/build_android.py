@@ -274,7 +274,6 @@ def android_source_fingerprint() -> str:
         ROOT / "android" / "app" / "src" / "main" / "java",
         ROOT / "android" / "app" / "src" / "main" / "res",
         ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml",
-        ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt",
         ROOT / "android" / "app" / "build.gradle.kts",
         ROOT / "android" / "app" / "proguard-rules.pro",
         ROOT / "android" / "build.gradle.kts",
