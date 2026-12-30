@@ -164,7 +164,7 @@ random hostname, tunnel provisioning, registration loop, Workers KV lookup, or V
 frontend dependency in the live request path. The Worker uses no response cache for private
 API or media data.
 
-**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
+**Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. The Cloudflare Worker is only a request router; all durable metadata and process-local job state remain on the single VM backend. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
 The frontend uses the fixed workers.dev origin for all hosted API, upload, clipboard, media,
 and share requests. `GET /api/current-upstream` remains as a compatibility endpoint and returns
@@ -537,12 +537,20 @@ transfer layer.
 3. The backend validates the file name, target directory, batch ownership, and batch status. A child job ID is created. The backend stores the child's
    owner, display name, destination directory, type, batch ID, and progress metadata in process-local state, adds the job to the per-user index, and associates it
    with the parent batch. Pending file/session data also uses a time-to-live.
-4. Before each file transfer, the browser discovers the latest registered Cloudflare Quick Tunnel URL through the uncached
-   `GET /api/current-upstream` endpoint on the stable API proxy. Local and custom API configurations keep using their configured API URL.
-5. The frontend divides each local file into **1 MiB browser-to-Colab chunks**, sends up to **8 chunks concurrently** (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller browser chunks make the incoming transfer progress more granular; they do not change the separate **10 MiB Discord storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the newly discovered random Quick Tunnel, with `offset` and `total` query parameters. The dashboard fetches one full tray snapshot on page load or refresh, then polls `GET /auth/upload-batches?since=REVISION` every **500 ms only while a queued/uploading transfer is active**. Idle, paused, awaiting-selection, and terminal trays do not poll. Local batch creation and pause/resume actions wake the poller immediately; only changed batches and queue fields are returned. The browser upload worker consumes
-   the same in-page snapshot rather than issuing separate per-file status requests or frequent progress PATCHes. Batch creation, queue transitions,
-   pause/cancel controls, and account metadata also use the discovered direct Quick Tunnel; the stable Cloudflare CDN is reserved for tunnel discovery/registration. In `CLOUD` mode, `cloudflared` defaults to protocol `http2` because it delivered substantially better throughput in the Colab deployment test. Set
-   `STORELIMITLESS_CLOUDFLARE_PROTOCOL=auto` or `quic` to override it for a different network; the startup log reports the selected protocol.
+4. Browser-file uploads and all API requests use the configured API origin. In `CLOUD` mode this is the fixed
+   `https://cdn.storelimitless.workers.dev` gateway; the Worker forwards requests to the VM FastAPI service.
+   Local and custom API configurations continue using their explicitly configured API URL.
+5. The frontend divides each local file into **1 MiB browser-to-backend chunks**, sends up to **8 chunks concurrently**
+   (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller
+   browser chunks make incoming transfer progress more granular; they do not change the separate **10 MiB Discord
+   storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go through the fixed
+   Worker gateway in `CLOUD` mode, with `offset` and `total` query parameters. The dashboard fetches one full tray
+   snapshot on page load or refresh, then polls `GET /auth/upload-batches?since=REVISION` every **500 ms only while
+   a queued/uploading transfer is active**. Idle, paused, awaiting-selection, and terminal trays do not poll. Local
+   batch creation and pause/resume actions wake the poller immediately; only changed batches and queue fields are
+   returned. The browser upload worker consumes the same in-page snapshot rather than issuing separate per-file status
+   requests or frequent progress PATCHes. Batch creation, queue transitions, pause/cancel controls, and account
+   metadata stay on the same configured API origin.
 6. The backend writes each chunk at its declared byte offset and records received ranges in process-local state. The range helper merges overlapping/adjacent ranges
    and tracks the contiguous byte count from offset zero.
 7. A producer task waits for incoming bytes while the upload worker passes the growing temporary file through the core upload pipeline. The transfer
@@ -967,7 +975,7 @@ The clipboard page is account-synchronized through the authenticated `/auth/clip
 - Paste text or files with Ctrl+V, or use the single **New clip** action to open the composer. A composite entry can contain an optional title, text, multiple attachments, or both.
 - Each attachment must be non-empty and no larger than 10 MB (10,000,000 bytes); the limit applies independently to each of up to 20 attachments, not to their combined size. The client checks each file before reading it and the backend independently validates decoded base64 sizes and common image/PDF signatures.
 - Image, audio, and PDF entries can be previewed inside the clipboard page. Other file types can be downloaded. Text and supported image types can be copied back through the Clipboard API; generic files are downloaded because browsers do not expose a universal API for writing arbitrary files to the operating-system clipboard.
-- In the stable Colab deployment, clipboard reads and file writes use the discovered current Quick Tunnel directly, avoiding large base64 JSON responses and request bodies through the Cloudflare API gateway. Text writes continue using the configured API URL. Android uses the same React clipboard UI and embedded FastAPI endpoint; its Add file action opens the Android document picker through WebView's file chooser.
+- Clipboard reads and file writes use the selected API origin. In `CLOUD` mode, large base64 JSON responses and request bodies are streamed through the fixed VM gateway rather than a temporary tunnel. Android uses the same React clipboard UI and embedded FastAPI endpoint; its Add file action opens the Android document picker through WebView's file chooser.
 
 #### Dashboard hooks
 
@@ -1274,14 +1282,15 @@ instance.
 
 ---
 
-## Vercel frontend and Cloudflare Workers
+## Cloudflare Worker and optional legacy Vercel deployment
 
-See the Cloudflare gateway migration section above for domains, authenticated registration,
-the shared KV registry, direct tunnel discovery, and Worker deployment. The legacy
-Legacy Next.js proxy source has been removed;
-it is no longer selected by the build or CLOUD startup. The frontend remains on Vercel.
-Use GET /api/current-upstream to check the registry and GET /public/ready on its returned
-origin to verify actual backend readiness.
+The CDN Worker is the production entry point for the website and API. It serves the VM's
+frontend and reverse-proxies all FastAPI traffic to the configured VM origin. The former
+Vercel frontend can remain deployed for manual rollback or legacy URLs, but it is not used
+by the Worker or the CLOUD runtime. The `web` / `frontend` build target remains an
+explicit legacy Vercel deployment command; normal full builds and automatic build planning
+do not deploy it. Use `https://cdn.storelimitless.workers.dev/_worker/health` to inspect
+Worker configuration and `https://cdn.storelimitless.workers.dev/health` to check the VM API.
 
 ## Configuration
 
@@ -1599,12 +1608,13 @@ generated and validated; the Android builder replaces the APK only after Gradle 
   `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than the Cloudflare/Vercel gateway. For machines with
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
-- **CLOUD executable:** frontend assets are excluded by setting `INCLUDE_FRONTEND=0`. The application points users to the Vercel-hosted website and
-  starts a Cloudflare tunnel only for the API. It must not attempt to serve a missing local `frontend/dist`. The CDN Worker uses Workers KV for discovery; clients connect directly to the tunnel.
+- **CLOUD executable:** frontend assets are included by setting `INCLUDE_FRONTEND=1`. The application serves the React bundle on loopback port `5174`
+  and FastAPI on loopback port `8001`; Caddy exposes the frontend on public port `5173` and HTTPS API on public port `8000`.
+  The CDN Worker proxies requests to the fixed VM origin. No `cloudflared` process, Workers KV registry, or Vercel frontend is used at runtime.
 
 Do not hand-edit generated JavaScript/CSS in `frontend/dist`; make changes under `frontend/src/` and rebuild. Packaging is platform-specific, so build
 and smoke-test each target on its intended operating system where possible. A successful PyInstaller build alone does not prove that credentials,
-writable directories, process-local state, media tools, tunnel registration, or Discord authentication work at runtime.
+writable directories, process-local state, Caddy origin configuration, VM ports, media tools, or Discord authentication work at runtime.
 ---
 
 ## Android application
@@ -1642,7 +1652,9 @@ lifecycle in the Android app process.
 ### Android startup configuration
 
 The Android app does not show an environment setup screen. On launch it reads
-the configuration asset bundled into the APK. The embedded FastAPI server and React frontend start when LOCAL fallback is selected.
+the configuration asset bundled into the APK. When the VM gateway is healthy,
+the APK-owned React frontend runs in WebView and native requests use the Worker.
+The embedded FastAPI server and React frontend start when LOCAL fallback is selected.
 
 The Android WebView enables JavaScript and DOM storage; IndexedDB remains the frontend's local directory/clipboard cache and is separate from backend process memory. The embedded FastAPI entry point initializes the same Python `MemoryManager` as Windows and Linux. Local transfer progress is valid only for the process that owns its upload queue and browser file handles; after a local app-process restart, stale native progress is cleared and reported as interrupted. Hosted transfers remain independently reconciled against the hosted backend.
 
