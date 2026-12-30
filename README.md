@@ -1609,7 +1609,7 @@ generated and validated; the Android builder replaces the APK only after Gradle 
 
 - **LOCAL frozen executable:** PyInstaller includes `frontend/dist`; index.html loads `/config.js` before the app module, and
   `backend/server/frontend.py` injects the API address at runtime. The API host follows the hostname used to open the app, so opening
-  `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than the public workers.dev gateway. For machines with
+  `http://192.168.10.6:5173` routes requests to `http://192.168.10.6:8000` rather than a third-party proxy. For machines with
   multiple network interfaces, set `STORELIMITLESS_LOCAL_IP=192.168.10.6` before launching to override the advertised LAN address.
 - **LOCAL source mode:** FastAPI runs alongside the Vite development server on port `5173`. Missing frontend dependencies are installed on startup.
 - **CLOUD executable:** frontend assets are embedded (`INCLUDE_FRONTEND=1`). The one FastAPI process serves the React files and API on loopback port `8001`; Caddy terminates HTTPS on public port `8000`. The VM starts no second frontend server, Node.js, Vite, or `cloudflared` process. Browser and Android requests bypass Vercel and Cloudflare Workers.
