@@ -27,7 +27,7 @@ from core.config import HOST, TRANSFER_PATH
 from core.storage import Storage, Database
 from core.utils import sanitize_sensitive_urls, write_log
 from core.utils.process_env import host_process_env
-from core.runtime.binaries import start_cloudflare_tunnel
+from core.runtime.binaries import start_named_cloudflare_tunnel
 from core.discord_storage import Discord
 from core.ingestion.queue import disk_scheduler_running
 from backend.server.services.upload_state import shutdown_upload_workers
@@ -247,19 +247,17 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # Bind Uvicorn before starting cloudflared; never publish a URL whose
-            # local upstream is still waiting for port 8000 to start.
+            # Production always uses a persistent, remotely-managed Named Tunnel.
+            # Quick Tunnels are intentionally not used as they have non-deterministic
+            # DNS publication and cannot guarantee website availability at startup.
+            from core.utils.env import CLOUDFLARE_TUNNEL_TOKEN, CLOUDFLARE_API_PUBLIC_URL
             api_url = "http://127.0.0.1:8000"
             website_url = "https://storelimitless.vercel.app"
+            public_api_url = CLOUDFLARE_API_PUBLIC_URL.strip().rstrip("/")
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
             app.add_middleware(
                 CORSMiddleware,
-                # The hosted frontend sends authenticated file chunks directly to this
-                # Quick Tunnel, so its production origin must be allowed here. The stable
-                # CDN Worker also redirects public byte-range streams to this tunnel;
-                # browsers can send Origin: null on those preflights, so keep null allowed too.
-                # Protected endpoints still enforce their bearer/share-token authorization.
                 allow_origins=[website_url, "null"],
                 allow_credentials=True,
                 allow_methods=["*"],
@@ -333,7 +331,12 @@ async def main() -> None:
         if HOST == "CLOUD":
             tunnel_stop = Event()
             tunnel_task = create_task(to_thread(
-                start_cloudflare_tunnel, api_url, "API", stop_event=tunnel_stop,
+                start_named_cloudflare_tunnel,
+                api_url,
+                "API",
+                tunnel_token=CLOUDFLARE_TUNNEL_TOKEN,
+                public_url=public_api_url,
+                stop_event=tunnel_stop,
             ))
             try:
                 api_tunnel, public_api_url = await shield(tunnel_task)
@@ -417,9 +420,11 @@ async def main() -> None:
 
                     try:
                         replacement_process, replacement_url = await to_thread(
-                            start_cloudflare_tunnel,
+                            start_named_cloudflare_tunnel,
                             "http://127.0.0.1:8000",
                             "API",
+                            tunnel_token=CLOUDFLARE_TUNNEL_TOKEN,
+                            public_url=public_api_url,
                             stop_event=tunnel_stop,
                         )
                     except InterruptedError:
