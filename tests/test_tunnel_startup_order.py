@@ -13,10 +13,10 @@ def test_cloud_mode_uses_a_persistent_named_tunnel():
     activation = source.index("register_cloudflare_backend_tunnel, public_api_url, healthy=True", health)
     startup_log = source.index("Persistent Cloudflare Named Tunnel is healthy", activation)
     assert ready < tunnel < health < activation < startup_log
-    cloud = source[source.index('if HOST == "CLOUD":'):source.index('if HOST == "LOCAL":', source.index('if HOST == "CLOUD":'))]
-    assert "start_cloudflare_tunnel" not in cloud
-    assert "CLOUDFLARE_TUNNEL_TOKEN" in cloud
-    assert "CLOUDFLARE_API_PUBLIC_URL" in cloud
+    setup = source[source.index('if HOST == "CLOUD":'):ready]
+    assert "start_cloudflare_tunnel" not in setup
+    assert "CLOUDFLARE_TUNNEL_TOKEN" in setup
+    assert "CLOUDFLARE_API_PUBLIC_URL" in setup
 
 
 def test_named_tunnel_watchdog_reconnects_without_changing_hostname():
@@ -94,19 +94,13 @@ def test_cloudflare_child_process_is_monitored_and_reprovisioned():
     monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
         'if HOST == "LOCAL":', 1
     )[0]
-    assert "current_tunnel_process.poll()" in monitor
-    # DNS publication can take several minutes for newly-created Quick Tunnels.
-    # Never kill a still-running connector just because its candidate /health is not
-    # reachable yet; doing so creates a new hostname and resets DNS propagation.
-    assert "current_tunnel_process.poll() is None" in monitor
-    assert "await sleep(5)" in monitor
-    assert "unhealthy_since" not in monitor
-    assert "current_tunnel_url" not in monitor
-    assert "_http_ready" not in monitor
-    assert "stop_process(current_tunnel_process" not in monitor
-    assert "start_cloudflare_tunnel" in monitor
-    assert "replacement_url" in monitor
-    assert "publish_healthy_tunnel(replacement_url)" in monitor
+    assert "api_tunnel.poll()" in monitor
+    assert "await sleep(2)" in monitor
+    assert "start_named_cloudflare_tunnel" in monitor
+    assert "public_url=public_api_url" in monitor
+    assert "CLOUDFLARE_TUNNEL_TOKEN" in monitor
+    assert "replacement_url" not in monitor
+    assert "start_cloudflare_tunnel" not in monitor
     assert 'name="storelimitless-tunnel-monitor"' in source
     assert "tunnel_monitor_task.cancel()" in source
     assert "tunnel_stop.set()" in source
