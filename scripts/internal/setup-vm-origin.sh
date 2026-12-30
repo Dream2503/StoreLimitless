@@ -3,7 +3,7 @@
 # Configure Caddy as the public HTTPS/HTTP edge for the fixed VM origin.
 # Public endpoints:
 #   https://<ip-dashes>.sslip.io:8000 -> FastAPI on 127.0.0.1:8001
-#   http://<ip-dashes>.sslip.io:5173  -> React frontend on 127.0.0.1:5174
+#   https://<ip-dashes>.sslip.io:5173 -> React frontend on 127.0.0.1:5174
 #
 # Run on the VM from the StoreLimitless repository root. The same derived
 # origin token is installed for Caddy and injected into the CDN Worker when
