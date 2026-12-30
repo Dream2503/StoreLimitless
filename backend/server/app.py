@@ -16,6 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from backend.database.state_store import MemoryManager
 from backend.database.memory_state import StateLockError
 from backend.server.routers import auth, public
+from backend.server.frontend import frontend_app
+from core.config import HOST
 from core.storage import Database
 from core.utils import reset_log_context, sanitize_sensitive_urls, set_log_context, write_log
 
@@ -199,3 +201,9 @@ async def backend_health() -> dict[str, str]:
     except Exception:
         raise HTTPException(status_code=503, detail="Backend not ready")
     return {"service": "StoreLimitless", "status": "ok"}
+
+
+# CLOUD uses one Uvicorn/FastAPI process for both the API and the packaged
+# React files. Mount last so API routes and health checks always win.
+if HOST == "CLOUD":
+    app.mount("/", frontend_app, name="web-frontend")
