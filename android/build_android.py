@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import filecmp
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
