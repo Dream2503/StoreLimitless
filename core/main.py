@@ -248,79 +248,25 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            tunnel_stop = Event()
-            tunnel_task = create_task(to_thread(
-                start_named_cloudflare_tunnel,
-                api_url,
-                "API",
-                tunnel_token=CLOUDFLARE_TUNNEL_TOKEN,
-                public_url=public_api_url,
-                stop_event=tunnel_stop,
-            ))
-            try:
-                api_tunnel, _ = await shield(tunnel_task)
-            except CancelledError:
-                tunnel_stop.set()
-                result = await gather(tunnel_task, return_exceptions=True)
-                if result and isinstance(result[0], tuple):
-                    stop_process(result[0][0], timeout=2)
-                raise
-            cloudflare_processes.append(api_tunnel)
+            # Production requires a fixed, remotely-managed Cloudflare Named Tunnel.
+            from core.utils.env import CLOUDFLARE_TUNNEL_TOKEN, CLOUDFLARE_API_PUBLIC_URL
 
-            # Wait for the configured stable hostname, not merely connector setup,
-            # before allowing the server to report itself ready.
-            deadline = monotonic() + 30
-            while not await to_thread(_http_ready, f"{public_api_url}/health"):
-                if api_tunnel.poll() is not None:
-                    raise RuntimeError(f"Named Cloudflare Tunnel exited before public health verification (code {api_tunnel.returncode}).")
-                if monotonic() >= deadline:
-                    raise TimeoutError("Named Cloudflare Tunnel connected, but its configured public /health endpoint did not become ready within 30 seconds.")
-                await sleep(0.5)
-
-            if not await to_thread(register_cloudflare_backend_tunnel, public_api_url, healthy=True):
-                raise RuntimeError("Could not publish the healthy Named Tunnel hostname to the CDN Worker.")
-
-            async def monitor_cloudflare_tunnel() -> None:
-                """Reconnect the persistent Named Tunnel if its process exits."""
-                nonlocal api_tunnel
-                while tunnel_stop is None or not tunnel_stop.is_set():
-                    if server_task is None or server_task.done():
-                        return
-                    if api_tunnel.poll() is None:
-                        await sleep(2)
-                        continue
-                    write_log(
-                        "WARNING", Database, "LIFECYCLE", "server",
-                        f"Named Cloudflare Tunnel connector exited (code={api_tunnel.returncode}); reconnecting the persistent tunnel",
-                    )
-                    try:
-                        replacement_process, _ = await to_thread(
-                            start_named_cloudflare_tunnel,
-                            "http://127.0.0.1:8000",
-                            "API",
-                            tunnel_token=CLOUDFLARE_TUNNEL_TOKEN,
-                            public_url=public_api_url,
-                            stop_event=tunnel_stop,
-                        )
-                    except InterruptedError:
-                        return
-                    except Exception as error:
-                        write_log(
-                            "WARNING", Database, "LIFECYCLE", "server",
-                            f"Could not reconnect Named Tunnel ({type(error).__name__}); retrying",
-                        )
-                        await sleep(3)
-                        continue
-                    cloudflare_processes.append(replacement_process)
-                    api_tunnel = replacement_process
-
-            tunnel_monitor_task = create_task(
-                monitor_cloudflare_tunnel(),
-                name="storelimitless-tunnel-monitor",
-            )
-            write_log(
-                "INFO", Database, "LIFECYCLE", "server",
-                "Persistent Cloudflare Named Tunnel is healthy; fixed API hostname published",
+            api_url = "http://127.0.0.1:8000"
+            website_url = "https://storelimitless.vercel.app"
+            public_api_url = CLOUDFLARE_API_PUBLIC_URL.strip().rstrip("/")
+            if not CLOUDFLARE_TUNNEL_TOKEN.strip():
+                raise RuntimeError("CLOUDFLARE_TUNNEL_TOKEN is required in core/utils/env.py for CLOUD mode.")
+            if not public_api_url.startswith("https://"):
+                raise RuntimeError("CLOUDFLARE_API_PUBLIC_URL must be the persistent HTTPS hostname configured in Cloudflare.")
+            environ["STORELIMITLESS_API_URL"] = api_url
+            environ["VITE_API_URL"] = api_url
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=[website_url, "null"],
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+                expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "ETag", "Retry-After"],
             )
 
         if HOST == "LOCAL":
@@ -387,7 +333,6 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            tunnel_stop = Event()
             tunnel_stop = Event()
             tunnel_task = create_task(to_thread(
                 start_named_cloudflare_tunnel,
