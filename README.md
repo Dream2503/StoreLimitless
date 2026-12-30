@@ -159,10 +159,11 @@ The Python process first waits for local FastAPI health, then provisions the Qui
 publishes its candidate immediately. It is the sole owner of the public tunnel health check and
 promotes the candidate only after the public /health endpoint responds. While a candidate is
 propagating, public media redirects continue using the last active tunnel. Browser sessions read
-GET /api/current-upstream and connect only to active_api_url; they never probe candidate or active
-tunnels with their own /health requests. On a network or gateway failure, clients query the registry
-at most once per second until the backend promotes a reachable candidate. No periodic discovery
-runs while the API is healthy. The permanent CDN redirects anonymous public media reads to the
+GET /api/current-upstream and immediately try its preferred api_url, which is the pending candidate
+when one exists. They do not add a separate browser /health probe; the backend remains responsible
+for public health verification and candidate promotion. On a network or gateway failure, clients
+share one recovery lookup and exponentially back off registry retries from one to eight seconds.
+No periodic discovery runs while the API is healthy. The permanent CDN redirects anonymous public media reads to the
 active healthy tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts the static
 React application. No private API response is cached.
 
