@@ -284,12 +284,12 @@ def _ensure_preview_metadata_schema(connection) -> None:
                  JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
                  WHERE ns.nspname = 'public'
                    AND proc.proname = 'storelimitless_move_directory_tree'
-                   AND pg_catalog.pg_get_function_identity_arguments(proc.oid) = 'text, bigint, text') = 1
+                   AND pg_catalog.oidvectortypes(proc.proargtypes) = 'text, bigint, text') = 1
             AND (SELECT count(*) FROM pg_catalog.pg_proc AS proc
                  JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
                  WHERE ns.nspname = 'public'
                    AND proc.proname = 'storelimitless_delete_directory_tree'
-                   AND pg_catalog.pg_get_function_identity_arguments(proc.oid) = 'text, bigint') = 1
+                   AND pg_catalog.oidvectortypes(proc.proargtypes) = 'text, bigint') = 1
             AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_proc AS proc
                 JOIN pg_catalog.pg_namespace AS ns ON ns.oid = proc.pronamespace
@@ -298,7 +298,7 @@ def _ensure_preview_metadata_schema(connection) -> None:
                       'storelimitless_move_directory_tree',
                       'storelimitless_delete_directory_tree'
                   )
-                  AND pg_catalog.pg_get_function_identity_arguments(proc.oid) NOT IN ('text, bigint, text', 'text, bigint')
+                  AND pg_catalog.oidvectortypes(proc.proargtypes) NOT IN ('text, bigint, text', 'text, bigint')
             ) AS ready;
         """
     ).fetchone()
@@ -540,7 +540,7 @@ try:
             END;
             $file_links_split_migration$;
 
-            ALTER TABLE public.file_links OWNER TO postgres;
+            -- Keep file_links owned by the configured application role.
             ALTER TABLE public.file_links ENABLE ROW LEVEL SECURITY;
             REVOKE ALL ON TABLE public.file_links FROM PUBLIC, anon, authenticated;
             GRANT ALL PRIVILEGES ON TABLE public.file_links TO service_role;
