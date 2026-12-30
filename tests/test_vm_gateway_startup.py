@@ -14,22 +14,25 @@ def test_cloud_mode_uses_the_fixed_workers_dev_gateway_without_tunnel_startup():
     assert "cloudflared" not in source
 
 
-def test_cloud_mode_keeps_python_listeners_private_behind_caddy():
+def test_cloud_mode_exposes_only_the_private_fastapi_listener():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    setup = (ROOT / "scripts" / "internal" / "setup-vm-origin.sh").read_text(encoding="utf-8")
     assert 'api_bind_host = "127.0.0.1"' in source
     assert "api_bind_port = 8001" in source
-    assert 'frontend_bind_host = "127.0.0.1"' in source
-    assert "frontend_bind_port = 5174" in source
     assert "Caddy HTTPS :8000 -> loopback :8001" in source
-    assert "Caddy HTTPS :5173 -> loopback :5174" in source
+    assert "frontend_bind_port = 5174" not in source
+    assert ":5173" not in setup
+    assert "ufw allow 5173/tcp" not in setup
 
 
-def test_cloud_mode_builds_and_serves_the_react_frontend_on_the_vm():
+def test_cloud_mode_uses_vercel_and_does_not_build_or_start_the_frontend():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    assert 'if HOST == "CLOUD" and not frozen:' in source
-    assert '["npm", "run", "build"]' in source
-    assert "storelimitless-cloud-frontend" in source
-    assert "frontend_app" in source
+    assert 'website_url = "https://storelimitless.vercel.app"' in source
+    assert 'if not frozen and HOST == "LOCAL":' in source
+    assert 'if HOST == "CLOUD" and not frozen:' not in source
+    assert '["npm", "run", "build"]' not in source
+    assert "storelimitless-cloud-frontend" not in source
+    assert "API and Discord startup completed" in source
 
 
 def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
@@ -41,15 +44,18 @@ def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
     assert "TUNNEL_REGISTRATION_KEY" not in runtime
 
 
-def test_cloud_builds_include_the_frontend_bundle():
+def test_cloud_builds_exclude_the_frontend_bundle():
     source = (ROOT / "scripts" / "internal" / "build-desktop.sh").read_text(encoding="utf-8")
-    assert 'local include_frontend=1' in source
-    assert "CLOUD-only packaging: no bundled frontend required" not in source
+    assert 'local include_frontend=0' in source
+    assert '[[ "$host" == "LOCAL" ]] && include_frontend=1' in source
+    assert "Build frontend assets only for LOCAL executables" in source
 
 
-def test_frontend_uses_worker_gateway_without_discovery_polling():
+def test_frontend_uses_worker_gateway_and_existing_vercel_deployment():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    worker = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_text(encoding="utf-8")
     assert 'export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev"' in api
+    assert 'const VERCEL_FRONTEND_ORIGIN = "https://storelimitless.vercel.app"' in worker
     assert "trycloudflare.com" not in api
     assert "TUNNEL_DISCOVERY_URL" not in api
     assert "shouldStartTunnelDiscovery" not in api
