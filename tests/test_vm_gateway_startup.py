@@ -61,17 +61,33 @@ def test_cloud_builds_embed_the_frontend_without_starting_a_second_server():
     assert 'if [[ "$BUILD_LOCAL" == "1" || "$BUILD_CLOUD" == "1"' in root_build
 
 
-def test_web_client_never_falls_back_to_vercel_or_cloudflare():
+def test_vercel_frontend_shell_routes_all_features_to_the_vm():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    config = (ROOT / "frontend" / "public" / "config.js").read_text(encoding="utf-8")
+    vercel = (ROOT / "frontend" / "vercel.json").read_text(encoding="utf-8")
+    assert "https://129-203-43-21.sslip.io:8000" in api
+    assert "https://129-203-43-21.sslip.io:8000" in config
+    assert "isVercelHost" in api and "isVercelHost" in config
+    assert "import.meta.env.VITE_API_URL" in api
+    assert "new URL(path, API_URL)" in api
     assert "cdn.storelimitless.workers.dev" not in api
-    assert "storelimitless.vercel.app" not in api
-    assert "import.meta.env.VITE_API_URL" not in api
+    assert "cdn.storelimitless.workers.dev" not in vercel
+    assert "https://129-203-43-21.sslip.io:8000/public/stream/:slug?external=1" in vercel
     assert "window.location.origin" in api
     assert "usesWorkerGateway" not in api
     assert "trycloudflare.com" not in api
     assert "TUNNEL_DISCOVERY_URL" not in api
     assert "shouldStartTunnelDiscovery" not in api
     assert "fetch(" not in api
+
+
+def test_vm_cors_allows_the_installed_vercel_frontend_origin():
+    app = (ROOT / "backend" / "server" / "app.py").read_text(encoding="utf-8")
+    assert "from fastapi.middleware.cors import CORSMiddleware" in app
+    assert 'allow_origins=["https://storelimitless.vercel.app"]' in app
+    assert "allow_credentials=True" in app
+    assert '"Content-Range"' in app
+    assert '"Content-Disposition"' in app
 
 
 def test_vm_setup_serves_direct_https_without_worker_origin_authentication():
