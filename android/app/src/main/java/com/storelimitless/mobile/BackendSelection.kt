@@ -56,28 +56,76 @@ internal object BackendSelection {
             connection.readTimeout = timeout
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("User-Agent", "StoreLimitless-Android/1.0")
             val status = connection.responseCode
-            if (status != 200) return status to null
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return status to JSONObject(body)
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val json = body.takeIf { it.isNotBlank() }?.let {
+                runCatching { JSONObject(it) }.getOrNull()
+            }
+            return status to json
         } finally {
             connection.disconnect()
         }
     }
 
+    private fun hasStoreLimitlessApi(document: JSONObject?): Boolean {
+        val paths = document?.optJSONObject("paths") ?: return false
+        // This fallback is only for older FastAPI deployments that predate
+        // /health. Require real account routes, not just any JSON response.
+        return paths.has("/auth/login") && paths.has("/auth/tree")
+    }
+
     fun discoverHosted(): String? {
-        return try {
-            val origin = validatedHostedOrigin(HOSTED_FRONTEND) ?: return null
-            val (status, health) = readJson(HEALTH, 3500)
-            if (status == 200 && health?.optString("service") == "StoreLimitless" &&
-                health.optString("status") == "ok") {
-                origin
-            } else null
-        } catch (error: Exception) {
-            Log.i("StoreLimitlessMobile", "Direct VM backend unavailable: ${error.javaClass.simpleName}")
-            null
+        val origin = validatedHostedOrigin(HOSTED_FRONTEND) ?: return null
+        var lastFailure = "no response"
+
+        for (attempt in 0 until 3) {
+            try {
+                val (status, health) = readJson(HEALTH, 8_000)
+                if (status == 200 && health?.optString("service") == "StoreLimitless" &&
+                    health.optString("status") == "ok") {
+                    return origin
+                }
+
+                if (status == 404) {
+                    val (schemaStatus, schema) = readJson("$HOSTED_FRONTEND/openapi.json", 8_000)
+                    if (schemaStatus == 200 && hasStoreLimitlessApi(schema)) {
+                        Log.i(
+                            "StoreLimitlessMobile",
+                            "Direct VM API accepted through the legacy OpenAPI readiness check."
+                        )
+                        return origin
+                    }
+                    lastFailure = "health route returned 404 and API schema check returned HTTP $schemaStatus"
+                    break
+                }
+
+                val detail = health?.optString("detail").orEmpty().take(160)
+                lastFailure = "health check returned HTTP $status" +
+                    if (detail.isNotBlank()) ": $detail" else ""
+                // A 503 means the server itself reports that it is not ready.
+                // Retry transient gateway/server responses, but do not hide
+                // authentication, routing, or application-level failures.
+                if (status !in setOf(408, 425, 429, 500, 502, 503, 504)) break
+            } catch (error: Exception) {
+                lastFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty().take(160)}"
+            }
+
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(600L * (attempt + 1))
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    lastFailure = "health check was interrupted"
+                    break
+                }
+            }
         }
+
+        Log.w("StoreLimitlessMobile", "Direct VM backend unavailable: $lastFailure")
+        return null
     }
 
     private fun matchesOrigin(uri: Uri, origin: String): Boolean {
