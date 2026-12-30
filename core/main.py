@@ -216,6 +216,7 @@ async def main() -> None:
     server_task: Task[None] | None = None
     registration_task: Task[None] | None = None
     tunnel_task: Task[tuple[Popen[str], str]] | None = None
+    tunnel_monitor_task: Task[None] | None = None
     tunnel_stop: Event | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
@@ -351,7 +352,8 @@ async def main() -> None:
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
 
-            async def publish_healthy_tunnel() -> None:
+            async def publish_healthy_tunnel(tunnel_url: str) -> None:
+                """Publish this process's candidate, then promote it after public health succeeds."""
                 candidate_registered = False
                 while True:
                     if server_task is None or server_task.done():
@@ -361,7 +363,7 @@ async def main() -> None:
 
                     if not candidate_registered:
                         candidate_registered = await to_thread(
-                            register_cloudflare_backend_tunnel, api_url, healthy=False,
+                            register_cloudflare_backend_tunnel, tunnel_url, healthy=False,
                         )
                         if not candidate_registered:
                             await sleep(1)
@@ -371,9 +373,9 @@ async def main() -> None:
                             "New Cloudflare tunnel candidate published immediately; public health verification continues",
                         )
 
-                    if await to_thread(_http_ready, f"{api_url}/health"):
+                    if await to_thread(_http_ready, f"{tunnel_url}/health"):
                         if await to_thread(
-                            register_cloudflare_backend_tunnel, api_url, healthy=True,
+                            register_cloudflare_backend_tunnel, tunnel_url, healthy=True,
                         ):
                             write_log(
                                 "INFO", Database, "LIFECYCLE", "server",
@@ -385,14 +387,74 @@ async def main() -> None:
                     await sleep(1)
 
             registration_task = create_task(
-                publish_healthy_tunnel(),
+                publish_healthy_tunnel(api_url),
                 name="storelimitless-tunnel-registration",
+            )
+
+            async def monitor_cloudflare_tunnel() -> None:
+                """Replace an exited cloudflared child and publish its new Quick Tunnel."""
+                nonlocal api_url, registration_task
+                current_tunnel_process = api_tunnel
+
+                while tunnel_stop is None or not tunnel_stop.is_set():
+                    if server_task is None or server_task.done():
+                        return
+
+                    if current_tunnel_process.poll() is None:
+                        await sleep(1)
+                        continue
+
+                    exit_code = current_tunnel_process.returncode
+                    write_log(
+                        "WARNING", Database, "LIFECYCLE", "server",
+                        f"Cloudflare Tunnel process exited (code={exit_code}); provisioning a replacement",
+                    )
+
+                    try:
+                        replacement_process, replacement_url = await to_thread(
+                            start_cloudflare_tunnel,
+                            "http://127.0.0.1:8000",
+                            "API",
+                            stop_event=tunnel_stop,
+                        )
+                    except InterruptedError:
+                        return
+                    except Exception as error:
+                        write_log(
+                            "WARNING", Database, "LIFECYCLE", "server",
+                            f"Could not provision replacement Cloudflare Tunnel ({type(error).__name__}); retrying",
+                        )
+                        await sleep(1)
+                        continue
+
+                    cloudflare_processes.append(replacement_process)
+                    current_tunnel_process = replacement_process
+                    api_url = replacement_url
+                    environ["STORELIMITLESS_API_URL"] = api_url
+                    environ["VITE_API_URL"] = api_url
+
+                    if registration_task is not None and not registration_task.done():
+                        registration_task.cancel()
+                        await gather(registration_task, return_exceptions=True)
+
+                    registration_task = create_task(
+                        publish_healthy_tunnel(replacement_url),
+                        name="storelimitless-tunnel-registration",
+                    )
+                    write_log(
+                        "INFO", Database, "LIFECYCLE", "server",
+                        "Replacement Quick Tunnel provisioned; immediate candidate publication and health verification started",
+                    )
+
+            tunnel_monitor_task = create_task(
+                monitor_cloudflare_tunnel(),
+                name="storelimitless-tunnel-monitor",
             )
             # Let candidate publication begin before unrelated startup work continues.
             await sleep(0)
             write_log(
                 "INFO", Database, "LIFECYCLE", "server",
-                "Quick Tunnel provisioned; immediate candidate publication and public health verification are running in the background",
+                "Quick Tunnel provisioned; candidate publication, health verification, and process monitoring are running in the background",
             )
 
         if HOST == "LOCAL":
@@ -532,13 +594,18 @@ async def main() -> None:
         if frontend_server is not None:
             frontend_server.should_exit = True
 
+        if tunnel_stop is not None:
+            tunnel_stop.set()
+
+        if tunnel_monitor_task is not None:
+            tunnel_monitor_task.cancel()
+            await gather(tunnel_monitor_task, return_exceptions=True)
+
         if registration_task is not None:
             registration_task.cancel()
             await gather(registration_task, return_exceptions=True)
 
         if tunnel_task is not None and not tunnel_task.done():
-            if tunnel_stop is not None:
-                tunnel_stop.set()
             result = await gather(tunnel_task, return_exceptions=True)
             if result and isinstance(result[0], tuple):
                 stop_process(result[0][0], timeout=2)
