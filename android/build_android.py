@@ -308,7 +308,12 @@ def fingerprint_sources(paths: list[Path]) -> str:
                 }
             )
     for file_path in sorted(set(files), key=lambda item: item.relative_to(ROOT).as_posix()):
-        relative = file_path.relative_to(ROOT).as_posix().encode("utf-8")
+        relative_path = file_path.relative_to(ROOT).as_posix()
+        # env.py is machine-local and may contain private credentials or a
+        # loopback-only VM address. Runtime configuration has its own fingerprint.
+        if relative_path == "core/utils/env.py":
+            continue
+        relative = relative_path.encode("utf-8")
         contents = file_path.read_bytes()
         digest.update(len(relative).to_bytes(4, "big"))
         digest.update(relative)
