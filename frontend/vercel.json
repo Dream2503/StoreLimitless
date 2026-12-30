@@ -27,7 +27,7 @@
   "redirects": [
     {
       "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
-      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "destination": "https://129-203-43-21.sslip.io:8000/public/stream/:slug?external=1",
       "statusCode": 307,
       "has": [
         {
@@ -39,7 +39,7 @@
     },
     {
       "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
-      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "destination": "https://129-203-43-21.sslip.io:8000/public/stream/:slug?external=1",
       "statusCode": 307,
       "has": [
         {
@@ -51,7 +51,7 @@
     },
     {
       "source": "/s/:slug([A-Za-z0-9_-]{1,128})",
-      "destination": "https://cdn.storelimitless.workers.dev/public/stream/:slug?external=1",
+      "destination": "https://129-203-43-21.sslip.io:8000/public/stream/:slug?external=1",
       "statusCode": 307,
       "missing": [
         {
