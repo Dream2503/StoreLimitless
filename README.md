@@ -1655,7 +1655,7 @@ Both modes use the same VM PostgreSQL database. The VM can keep its private `DAT
 ./build.sh android
 ```
 
-The Android embedded backend connects to the VM's already exposed PostgreSQL port. The server must accept remote connections on that interface and the VM firewall/PostgreSQL access rules must allow the phone. For `sslmode=require`, TLS is encrypted and the certificate chain is checked, without requiring the certificate to contain the numeric IP as a hostname. The APK includes the embedded backend's database credentials, so keep the APK private.
+The Android embedded backend connects to the VM's already exposed PostgreSQL port. The server must accept remote connections on that interface and the VM firewall/PostgreSQL access rules must allow the phone. For `sslmode=require`, PostgreSQL traffic is encrypted but the self-signed server certificate is not authenticated. This matches PostgreSQL's `require` mode and allows the existing self-signed certificate. Use `sslmode=verify-ca` with a trusted CA or `sslmode=verify-full` with a trusted CA and matching IP/hostname when you are ready to enforce server identity. The APK includes the embedded backend's database credentials, so keep the APK private.
 
 
 
