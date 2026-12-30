@@ -59,7 +59,8 @@ let discoveryPromise = null;
 let activeTunnelOrigin = "";
 let candidateTunnelPending = false;
 let recoveryPromise = null;
-const RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS;
+const RECOVERY_INITIAL_DELAY_MS = 1000;
+const RECOVERY_MAX_DELAY_MS = 8000;
 
 /**
  * Validate a registered Quick Tunnel URL before using it as the API origin.
@@ -148,24 +149,21 @@ export async function initializeApiUrl({force = false} = {}) {
                 throw new Error(payload?.error || `Tunnel discovery failed (HTTP ${response.status}).`);
             }
 
-            // The backend is the sole authority for public tunnel health. It
-            // publishes active_api_url only after its public /health check passes.
-            // api_url may be an unpublished candidate, so never connect to it.
+            // api_url is the registry's preferred discovery target: while a
+            // replacement is pending it is the new random candidate, not the old
+            // active tunnel. Try it with the real API request instead of adding a
+            // second browser-side /health request. The backend still owns public
+            // health verification and promotes the candidate when it is reachable.
+            const discoveredOrigin = validateTunnelUrl(payload?.api_url);
             const activeOrigin = payload?.active_api_url
                 ? validateTunnelUrl(payload.active_api_url)
-                : payload?.candidate === true
-                    ? ""
-                    : validateTunnelUrl(payload?.api_url);
+                : discoveredOrigin;
 
             candidateTunnelPending = payload?.candidate === true;
-            if (!activeOrigin) {
-                activeTunnelOrigin = "";
-                API_URL = FALLBACK_API_URL;
-                return API_URL;
-            }
+            const selectedOrigin = candidateTunnelPending ? discoveredOrigin : activeOrigin;
 
-            API_URL = activeOrigin;
-            activeTunnelOrigin = activeOrigin;
+            API_URL = selectedOrigin;
+            activeTunnelOrigin = selectedOrigin;
             return API_URL;
         } catch (error) {
             const message = error?.name === "AbortError"
@@ -236,10 +234,11 @@ async function recoverTunnel(failedOrigin) {
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
 
     recoveryPromise = (async () => {
+        let retryDelay = RECOVERY_INITIAL_DELAY_MS;
+
         while (true) {
-            // The Worker exposes active_api_url only after the backend's public
-            // health check succeeds. One registry read replaces all browser-side
-            // /health probes, including duplicate candidate/active checks.
+            // The Worker returns the new candidate as api_url immediately. Use
+            // that URL as the next API target without probing /health in-browser.
             await initializeApiUrl({force: true});
 
             const currentOrigin = activeTunnelOrigin;
@@ -247,15 +246,16 @@ async function recoverTunnel(failedOrigin) {
                 return currentOrigin;
             }
 
-            // If there is no pending candidate and the registry still names the
-            // same active tunnel, allow one replay against that origin for a
-            // transient gateway failure. If a candidate is pending, wait until
-            // the backend promotes it instead of retrying the old tunnel.
+            // If the same candidate is still pending, let the backend's public
+            // health check finish before replaying against that same origin.
+            // Back off discovery requests so a slow DNS publication cannot turn
+            // into a permanent one-request-per-second loop.
             if (currentOrigin && !candidateTunnelPending) {
                 return currentOrigin;
             }
 
-            await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
+            await new Promise(resolve => window.setTimeout(resolve, retryDelay));
+            retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS);
         }
     })();
 
