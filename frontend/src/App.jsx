@@ -77,7 +77,7 @@ function PersistentRoutePages() {
             }
         };
         window.addEventListener("storelimitless:app-link", openPendingLink);
-        // Native delivery may precede React bootstrap (e.g. tunnel discovery).
+        // Native delivery may precede React bootstrap (e.g. gateway health check).
         openPendingLink();
         return () => window.removeEventListener("storelimitless:app-link", openPendingLink);
     }, [navigate]);
