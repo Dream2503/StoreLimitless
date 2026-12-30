@@ -94,8 +94,18 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     assert "validatedHostedOrigin" in source
     assert "REGISTRY" not in source
     assert "cdn.storelimitless.workers.dev" not in source
+    assert "storelimitless.vercel.app" not in source
     assert "trycloudflare.com" not in source
     assert 'first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")' in source
+    main_activity = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
+    ).read_text(encoding="utf-8")
+    manifest = (ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "storelimitless.vercel.app" not in main_activity
+    assert "storelimitless.vercel.app" not in manifest
+    assert 'android:host="129-203-43-21.sslip.io" android:port="8000"' in manifest
+    assert 'android:autoVerify="true"' not in manifest
     assert "return null" in source
 
 def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
