@@ -33,34 +33,32 @@ def test_quick_tunnel_supervisor_recreates_only_after_process_exit():
     assert "start_named_cloudflare_tunnel" not in monitor
 
 
-def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
+def test_recovery_waits_for_backend_promoted_candidate_without_browser_health_probes():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     recovery = source.split("async function recoverTunnel", 1)[1].split(
         "export function installApiFetchRecovery", 1
     )[0]
     assert "initializeApiUrl({force: true})" in recovery
-    assert "activeTunnelOrigin !== previousOrigin" in recovery
-    assert 'new URL("/health", origin)' in source
-    assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
-    assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in recovery
-    after_discovery = recovery.split('await initializeApiUrl({force: true})', 1)[1]
-    assert 'probeTunnelHealth(activeTunnelOrigin, nativeFetch)' in after_discovery
+    assert "currentOrigin !== failedOrigin" in recovery
+    assert "candidateTunnelPending" in recovery
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "while (true)" in recovery
     assert "RECOVERY_WINDOW_MS" not in source
+    assert "probeTunnelHealth" not in source
+    assert 'new URL("/health"' not in source
 
-
-def test_discovery_health_checks_candidate_before_switching():
+def test_discovery_trusts_backend_promotion_and_uses_only_active_tunnel():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     discovery = source.split("export async function initializeApiUrl", 1)[1].split(
         "/**\n * Resolve the API origin for browser-file chunks", 1
     )[0]
     assert "payload?.active_api_url" in discovery
-    assert "await probeTunnelHealth(candidateOrigin, probeFetch)" in discovery
-    assert discovery.index("await probeTunnelHealth(candidateOrigin, probeFetch)") < discovery.index("API_URL = candidateOrigin")
-    assert "nativeFetchForRecovery = nativeFetch" in source
-
+    assert "payload?.candidate === true" in discovery
+    assert "activeTunnelOrigin = activeOrigin" in discovery
+    assert "api_url may be an unpublished candidate" in discovery
+    assert "probeTunnelHealth" not in source
+    assert 'new URL("/health"' not in source
 
 def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
@@ -72,22 +70,14 @@ def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
     assert "createRoot(rootElement).render(" in entry
 
 
-def test_upload_retry_probes_existing_backend_before_forced_registry_discovery():
+def test_upload_retry_uses_registry_without_extra_health_probe():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     direct_upload = api.split("export async function getDirectUploadApiUrl", 1)[1].split(
         "/** Cloudflare gateway responses", 1
     )[0]
-    assert "options.force === true && activeTunnelOrigin" in direct_upload
-    assert "probeTunnelHealth(currentOrigin" in direct_upload
-    assert direct_upload.index("probeTunnelHealth(currentOrigin") < direct_upload.index("initializeApiUrl(options)")
-
-
-
-
-
-
-
-
+    assert "activeTunnelOrigin && options.force !== true" in direct_upload
+    assert "initializeApiUrl(options)" in direct_upload
+    assert "probeTunnelHealth" not in api
 
 def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
     entry = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
