@@ -1664,9 +1664,12 @@ syntax without executing the file. Dynamic expressions such as
 path of the VM PostgreSQL issuing CA certificate (root or intermediate PEM)
 when it is not already trusted by Mozilla Certifi. The path can be absolute or
 relative to the repository root; alternatively set
-`STORELIMITLESS_POSTGRES_CA_FILE` in the build environment. The builder copies
-only the certificate contents into the APK, never the build machine's path.
-Without a custom CA, the builder uses Certifi's public roots.
+`STORELIMITLESS_POSTGRES_CA_FILE` in the build environment. By default the
+builder also checks `core/utils/postgres-ca.crt`,
+`core/utils/postgres-ca.pem`, `certs/postgres-ca.crt`, and the Android raw
+resource directory for a file named `postgres-ca.crt` or `postgres_ca.crt`.
+The builder copies only the certificate contents into the APK, never the build
+machine's path. Without a custom CA, the builder uses Certifi's public roots.
 
 Before Gradle runs, the builder performs PostgreSQL's native SSL negotiation
 and verifies the database certificate chain and hostname. A failed TLS check
