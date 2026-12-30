@@ -450,7 +450,7 @@ async def main() -> None:
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             if HOST == "CLOUD":
                 endpoints.append(("VM FastAPI", "Caddy HTTPS :8000 -> loopback :8001"))
-                endpoints.append(("VM frontend", "Caddy HTTP :5173 -> loopback :5174"))
+                endpoints.append(("VM frontend", "Caddy HTTPS :5173 -> loopback :5174"))
 
             endpoints.append(("Website", website_url))
 
