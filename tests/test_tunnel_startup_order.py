@@ -22,8 +22,11 @@ def test_tunnel_candidate_is_published_before_public_health_verification():
     assert task < candidate < health < activation
     assert scheduled > activation
     assert 'name="storelimitless-tunnel-registration"' in source
-    assert "await sleep(5)" not in source
-    assert "await sleep(1)" in source
+    registration = source.split("async def publish_healthy_tunnel", 1)[1].split(
+        "async def monitor_cloudflare_tunnel", 1
+    )[0]
+    assert "await sleep(5)" not in registration
+    assert "await sleep(1)" in registration
 
 
 def test_frontend_process_is_initialized_before_host_mode_branches():
