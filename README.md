@@ -363,8 +363,8 @@ Run `python -m core.main` from the repository root. The `main()` function is the
 
 In LOCAL source mode, the application checks whether `frontend/node_modules/vite/package.json` exists. If frontend
 dependencies are missing, it runs `npm ci` when `package-lock.json` is present, otherwise it runs `npm install`. It verifies that Vite is present
-after installation. LOCAL frozen builds serve the bundled frontend. CLOUD mode skips all frontend dependency checks because its executable is
-backend-only and the existing Vercel deployment serves the UI.
+after installation. LOCAL frozen builds serve the bundled frontend. CLOUD mode also bundles the frontend during packaging, so it skips frontend
+dependency checks at runtime and serves those embedded files through FastAPI.
 
 For both LOCAL and CLOUD desktop servers, Playwright Chromium verification,
 download and Linux dependency repair run in a dedicated background worker while
@@ -381,7 +381,7 @@ At a high level, startup then does the following:
 
 1. Initializes the reusable on-disk chunk-cache bookkeeping and prepares the Discord client session.
 2. Starts FastAPI. LOCAL mode listens on port `8000`; CLOUD mode listens privately on `127.0.0.1:8001` behind Caddy's public HTTPS port `8000`. Its lifespan initializes the process-local Python state manager and disk scheduler before requests are accepted.
-3. Starts a frontend only in LOCAL mode: Vite on port `5173` in source mode or the bundled frontend server in a frozen build. CLOUD mode does not launch or build a frontend; Vercel serves the existing web UI.
+3. Starts a separate frontend listener only in LOCAL mode: Vite on port `5173` in source mode or the bundled frontend server in a frozen build. CLOUD mode does not start a second listener; the single FastAPI process serves the embedded static frontend and API together.
 4. Starts the Discord client in a separate thread.
 5. Waits until Discord is ready, then prints the service addresses and opens the interactive command prompt.
 
@@ -1487,11 +1487,11 @@ The normal CLOUD build compiles the frontend locally and embeds its static files
 
 **Credential safety:** The current packaged desktop and Android runtimes contain private server credentials. All five outputs are built under `build/releases/`. `BUILD_PUBLISH=auto` (default) publishes if GitHub CLI confirms write access to the target repository, regardless of visibility; otherwise the artifacts remain local. Set `BUILD_PUBLISH=0` for local builds without GitHub release authentication, or `BUILD_PUBLISH=1` to require an authenticated writable release target. Existing GitHub release assets are not deleted by this guard. Do not distribute secret-bearing builds publicly. `./build.sh organize` performs local cleanup only; normal builds also relocate known legacy generated paths automatically.
 
-| Command | Desktop builds | Vercel deployment | Android APK | GitHub release update |
+| Command | Desktop builds | External web deployment | Android APK | GitHub release update |
 |---|---|---|---|---|
 | `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | Replaces all five assets |
 | `./build.sh false` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | No GitHub update; keeps all five artifacts local |
-| `./build.sh frontend` | None | Legacy frontend only | None | No release update |
+| `./build.sh frontend` | None | Legacy Vercel frontend only | None | No release update |
 | `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | Replaces all five assets |
 | `./build.sh android` | None | None | Android only | Replaces only `StoreLimitless.apk`; preserves every other release asset |
 | `./build.sh proxy` | None | CDN Worker only | None | No release publishing |
@@ -1932,26 +1932,12 @@ The app checks its configured GitHub release when opened and approximately every
 
 ### Android App Links
 
-The release app registers verified HTTP/HTTPS App Links for the canonical
-`storelimitless.vercel.app` frontend. Shared files (`/s/`), shared folders
-(`/f/`), legacy file viewers (`/view/`) and normal frontend routes open in
-the installed app. A cold start keeps the requested route through hosted
-backend discovery/local fallback; an existing app uses React Router without
-reloading the WebView or resetting the upload tray. External origins and raw
-API/download URLs are not loaded into the privileged WebView. Old CDN share
-URLs are recognized if delivered inside the app, but the CDN host is not a
-verified Android App Link.
-
-Run `./build.sh frontend` on the existing Android signing machine to deploy
-the website association and build the APK. The Vercel builder reads the public
-SHA-256 digest of the same default debug signing certificate used by Gradle,
-or accepts `STORELIMITLESS_APP_LINK_SHA256` set to the actual APK signing
-certificate digest (colon-separated hex) for a web-only deployment. It never
-creates, changes or uploads a keystore. If the keystore is absent, build
-Android first and retry `./build.sh web`; keep the original signing key for
-existing installations. Vite emits `/.well-known/assetlinks.json` and the
-deployment script checks the live production response and fingerprint.
-The SPA rewrite excludes this path.
+Android accepts direct VM-origin URLs for in-app navigation. The app's
+`MainActivity` converts trusted direct-origin links to routes on its APK-owned
+WebView bundle; it never loads third-party HTML with native bridges. Legacy
+Vercel/Worker URLs are not part of the supported hosting path and should not
+be generated for new shares. Normal Android API, media and download requests
+go directly to the VM.
 
 Install the updated APK after the website deploys. On Android, enable
 Settings > Apps > StoreLimitless > Open by default > Open supported links.
