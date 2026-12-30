@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import filecmp
 import hashlib
-import ipaddress
 import json
 import os
 import shutil
@@ -19,13 +18,9 @@ import subprocess
 import sys
 import time
 import zipfile
-import socket
-import ssl
-import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
@@ -39,7 +34,6 @@ ANDROID_FRONTEND_WORKSPACE = BUILD_DIR / "frontend"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
-GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
 DIRECTORY_PREVIEW_MIGRATION_SOURCE = (
     ROOT / "supabase" / "migrations"
     / "20261225030000_directory_preview_schema_cleanup.sql"
@@ -52,17 +46,8 @@ GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
 APK_OUTPUT_DIR = ROOT / "build" / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
-STRING_KEYS = (
-    "DATABASE_URL",
-    "ANDROID_DATABASE_URL",
-    "SECRET_KEY",
-    "GOOGLE_API_KEY",
-    "DISCORD_TOKEN",
-    "POSTGRES_CA_CERT_FILE",
-)
-LIST_KEYS = (
-    "DISCORD_FILE_DUMP_IDS",
-)
+STRING_KEYS = ("GOOGLE_API_KEY", "DISCORD_TOKEN")
+LIST_KEYS = ("DISCORD_FILE_DUMP_IDS",)
 ALL_KEYS = STRING_KEYS + LIST_KEYS
 
 
@@ -93,115 +78,37 @@ class EnvLiteralVisitor(ast.NodeVisitor):
 
 
 def load_environment() -> dict[str, str | list[int]]:
+    """Read only non-database settings needed by the optional Android fallback."""
     if not ENV_FILE.is_file():
         raise SystemExit(f"Environment file not found: {ENV_FILE}")
-
     try:
-        source = ENV_FILE.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(ENV_FILE))
+        tree = ast.parse(ENV_FILE.read_text(encoding="utf-8"), filename=str(ENV_FILE))
     except (OSError, SyntaxError) as error:
         raise SystemExit(f"Could not parse {ENV_FILE}: {error}") from error
-
     visitor = EnvLiteralVisitor()
     visitor.visit(tree)
     found = visitor.values
-
-    # Optional environment values are included with safe empty defaults.
     config: dict[str, str | list[int]] = {
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_IDS": [],
-        "POSTGRES_CA_CERT_FILE": "",
-        "ANDROID_DATABASE_URL": "",
     }
-
-    missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]
-    if missing:
-        names = ", ".join(missing)
-        raise SystemExit(
-            f"Missing literal assignment(s) in {ENV_FILE}: {names}. "
-            "Use assignments such as DATABASE_URL: str = \"postgresql://...\" "
-            "and SECRET_KEY: str = \"...\". Dynamic os.environ.get(...) "
-            "expressions are not extracted."
-        )
-
     for key in STRING_KEYS:
         if key in found:
             if not isinstance(found[key], str):
                 raise SystemExit(f"{key} must be assigned a quoted string in {ENV_FILE}.")
             config[key] = found[key].strip()
-
-    for key in LIST_KEYS:
-        if key in found:
-            ids = found[key]
-            if (not isinstance(ids, list) or not ids
-                    or any(type(cid) is not int or cid <= 0 for cid in ids)
-                    or len(set(ids)) != len(ids)):
-                raise SystemExit(f"{key} must be a nonempty list of unique positive integers in {ENV_FILE}.")
-            config[key] = ids
-
-    database_url = resolve_android_database_url(config)
-    secret_key = str(config["SECRET_KEY"])
-    has_discord = bool(config["DISCORD_TOKEN"] and config["DISCORD_FILE_DUMP_IDS"])
-
-    if not database_url.startswith(("postgresql://", "postgres://")):
-        raise SystemExit("The Android PostgreSQL URL must use postgresql:// or postgres://.")
-    if len(secret_key) < 32:
-        raise SystemExit("SECRET_KEY must contain at least 32 characters.")
-    if not has_discord:
-        raise SystemExit("Configure DISCORD_TOKEN and a nonempty DISCORD_FILE_DUMP_IDS list in core/utils/env.py.")
-
+    if "DISCORD_FILE_DUMP_IDS" in found:
+        ids = found["DISCORD_FILE_DUMP_IDS"]
+        if (not isinstance(ids, list) or not ids
+                or any(type(cid) is not int or cid <= 0 for cid in ids)
+                or len(set(ids)) != len(ids)):
+            raise SystemExit(f"DISCORD_FILE_DUMP_IDS must be a nonempty list of unique positive integers in {ENV_FILE}.")
+        config["DISCORD_FILE_DUMP_IDS"] = ids
+    if not config["DISCORD_TOKEN"] or not config["DISCORD_FILE_DUMP_IDS"]:
+        raise SystemExit("Configure DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS for the embedded Android fallback.")
     return config
 
-
-
-
-def resolve_android_database_url(config: dict[str, str | list[int]]) -> str:
-    """Select the network-reachable PostgreSQL endpoint used by Android.
-
-    Desktop DATABASE_URL may intentionally point at loopback on the developer
-    machine. That address would point back to the phone inside the APK, so
-    Android can override it with a separate ANDROID_DATABASE_URL assignment.
-    """
-    override = os.environ.get("STORELIMITLESS_ANDROID_DATABASE_URL", "").strip()
-    if not override:
-        override = str(config.get("ANDROID_DATABASE_URL", "")).strip()
-    database_url = override or str(config.get("DATABASE_URL", "")).strip()
-
-    try:
-        parsed = urlsplit(database_url)
-        host = parsed.hostname or ""
-        port = parsed.port or 5432
-    except ValueError as error:
-        raise SystemExit("The Android PostgreSQL URL contains an invalid hostname or port.") from error
-
-    if parsed.scheme not in {"postgresql", "postgres"} or not host:
-        raise SystemExit(
-            "The Android PostgreSQL URL must contain a PostgreSQL scheme and hostname. "
-            "Set ANDROID_DATABASE_URL in core/utils/env.py to the address reachable by the phone."
-        )
-
-    normalized_host = host.rstrip(".").lower()
-    is_loopback = normalized_host in {"localhost", "localhost.localdomain"} or normalized_host.endswith(".localhost")
-    if not is_loopback:
-        try:
-            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
-        except ValueError:
-            pass
-    if is_loopback:
-        raise SystemExit(
-            f"Android PostgreSQL is configured as {host}:{port}, which points to the Android device itself. "
-            "Set a separate literal ANDROID_DATABASE_URL in core/utils/env.py to the VM's reachable "
-            "PostgreSQL hostname/IP (or a private VPN address). Ensure PostgreSQL listens on that "
-            "interface, pg_hba.conf permits the device, the firewall restricts access appropriately, "
-            "and verified TLS is enabled. Do not use 127.0.0.1 or localhost for the Android URL."
-        )
-
-    # The runtime consumes one canonical DATABASE_URL key. Never package the
-    # build-only override separately or leave an ambiguous desktop endpoint.
-    config["DATABASE_URL"] = database_url
-    config.pop("ANDROID_DATABASE_URL", None)
-    return database_url
 
 
 
@@ -487,97 +394,6 @@ def prepare_android_frontend_workspace() -> Path:
     return destination
 
 
-def resolve_postgres_ca_certificate(config: dict[str, str | list[int]]) -> Path | None:
-    """Resolve an optional VM PostgreSQL CA certificate without embedding its host path."""
-    configured = os.environ.get("STORELIMITLESS_POSTGRES_CA_FILE", "").strip()
-    configured = configured or str(config.get("POSTGRES_CA_CERT_FILE", "")).strip()
-    config.pop("POSTGRES_CA_CERT_FILE", None)
-
-    if configured:
-        candidate = Path(configured).expanduser()
-        if not candidate.is_absolute():
-            candidate = ROOT / candidate
-        candidate = candidate.resolve()
-        if not candidate.is_file():
-            raise SystemExit(
-                "The configured PostgreSQL CA certificate was not found. "
-                "Copy the VM's CA certificate to this machine and set "
-                "POSTGRES_CA_CERT_FILE in core/utils/env.py or "
-                "STORELIMITLESS_POSTGRES_CA_FILE in the build environment."
-            )
-    else:
-        candidates = (
-            ROOT / "core" / "utils" / "postgres-ca.crt",
-            ROOT / "core" / "utils" / "postgres-ca.pem",
-            ROOT / "certs" / "postgres-ca.crt",
-            ROOT / "postgres-ca.crt",
-            ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "postgres-ca.crt",
-            ROOT / "android" / "app" / "src" / "main" / "res" / "raw" / "postgres_ca.crt",
-        )
-        candidate = next((item for item in candidates if item.is_file()), None)
-        if candidate is None:
-            return None
-
-    try:
-        certificate_text = candidate.read_text(encoding="ascii")
-        if "-----BEGIN CERTIFICATE-----" not in certificate_text or "-----END CERTIFICATE-----" not in certificate_text:
-            raise ValueError("No PEM certificate block was found.")
-        # OpenSSL parses the entire PEM bundle here, catching malformed files
-        # before Gradle creates an APK that cannot establish database TLS.
-        ssl.create_default_context().load_verify_locations(cadata=certificate_text)
-    except (OSError, UnicodeDecodeError, ssl.SSLError, ValueError) as error:
-        raise SystemExit(f"Invalid PostgreSQL CA certificate at {candidate}: {error}") from error
-    return candidate
-
-
-def verify_postgres_tls(database_url: str, ca_certificate: Path | None) -> None:
-    """Verify the actual PostgreSQL TLS endpoint before producing the Android APK."""
-    parsed = urlsplit(database_url)
-    host = parsed.hostname
-    if not host:
-        raise SystemExit("DATABASE_URL must include a PostgreSQL hostname for Android TLS verification.")
-    try:
-        port = parsed.port or 5432
-    except ValueError as error:
-        raise SystemExit("DATABASE_URL contains an invalid PostgreSQL port.") from error
-
-    ssl_mode = str(parse_qs(parsed.query).get("sslmode", ["require"])[0]).lower()
-    if ssl_mode in {"disable", "allow", "prefer"}:
-        raise SystemExit(
-            "Android PostgreSQL connections require verified TLS. "
-            "Use sslmode=require, verify-ca, or verify-full in DATABASE_URL."
-        )
-
-    try:
-        try:
-            import certifi
-            context = ssl.create_default_context(cafile=certifi.where())
-        except ImportError:
-            context = ssl.create_default_context()
-        if ca_certificate is not None:
-            context.load_verify_locations(cafile=str(ca_certificate))
-        # PostgreSQL negotiates TLS with an eight-byte SSLRequest before the
-        # ordinary TLS handshake; probing with HTTPS would test the wrong protocol.
-        with socket.create_connection((host, port), timeout=10) as raw_socket:
-            raw_socket.settimeout(10)
-            raw_socket.sendall(struct.pack("!II", 8, 80877103))
-            if raw_socket.recv(1) != b"S":
-                raise ssl.SSLError("PostgreSQL server did not accept an SSL connection")
-            with context.wrap_socket(raw_socket, server_hostname=host) as secure_socket:
-                if not secure_socket.getpeercert(binary_form=True):
-                    raise ssl.SSLError("PostgreSQL server did not present a TLS certificate")
-    except (OSError, ssl.SSLError, TimeoutError) as error:
-        ca_hint = (
-            "Verify that POSTGRES_CA_CERT_FILE points to the VM certificate's issuing CA."
-            if ca_certificate is not None
-            else "If the VM uses a private or self-signed CA, copy that CA certificate to core/utils/postgres-ca.crt "
-                 "or set POSTGRES_CA_CERT_FILE in core/utils/env.py."
-        )
-        raise SystemExit(
-            f"Could not verify PostgreSQL TLS at {host}:{port}. "
-            f"Android local fallback would not be able to trust this database. {ca_hint}"
-        ) from error
-
 
 def main() -> int:
     if sys.version_info < (3, 10):
@@ -591,24 +407,11 @@ def main() -> int:
         )
 
     config = load_environment()
-    ca_certificate = resolve_postgres_ca_certificate(config)
-    verify_postgres_tls(str(config["DATABASE_URL"]), ca_certificate)
 
     GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
     prepare_directory_preview_migration_asset()
-    # Package only the CA that actually validates the configured VM database.
-    # Publicly trusted certificates use Android's bundled Certifi roots instead.
-    if ca_certificate is not None:
-        certificate_text = ca_certificate.read_text(encoding="ascii").strip() + "\n"
-        write_text_if_changed(GENERATED_CA_CERT, certificate_text, encoding="ascii")
-        try:
-            GENERATED_CA_CERT.chmod(0o600)
-        except OSError:
-            pass
-        print("==> Bundling the configured VM PostgreSQL CA certificate")
-    else:
-        GENERATED_CA_CERT.unlink(missing_ok=True)
-        print("==> VM PostgreSQL TLS verified against public trusted roots; no extra CA asset needed")
+    # Remove PostgreSQL CA material left by previous Android builder versions.
+    (GENERATED_RUNTIME_ASSETS / "postgres-ca.crt").unlink(missing_ok=True)
 
     write_text_if_changed(
         GENERATED_CONFIG,
@@ -679,21 +482,15 @@ def main() -> int:
         packaged_build_info = json.loads(archive.read(build_info_asset))
         if packaged_build_info != build_info:
             raise SystemExit("The APK runtime build identity does not match the source fingerprints.")
-        certificate_asset = "assets/runtime/postgres-ca.crt"
-        if ca_certificate is not None:
-            if certificate_asset not in names:
-                raise SystemExit(
-                    f"The APK is missing {certificate_asset}. Check the generated "
-                    "asset source directory in android/app/build.gradle.kts."
-                )
-            if archive.read(certificate_asset) != GENERATED_CA_CERT.read_bytes():
-                raise SystemExit(
-                    "The VM PostgreSQL CA in the APK does not match the configured source certificate."
-                )
-        elif certificate_asset in names:
-            raise SystemExit(
-                "The APK contains a stale PostgreSQL CA certificate even though no custom CA is configured."
-            )
+        bundled_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
+        forbidden_keys = {
+            "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
+            "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
+        }
+        if forbidden_keys.intersection(bundled_config):
+            raise SystemExit("The Android APK contains server-only database credentials.")
+        if "assets/runtime/postgres-ca.crt" in names:
+            raise SystemExit("The Android APK must not contain PostgreSQL CA material.")
         migration_asset = (
             "assets/runtime/migrations/"
             "20261225030000_directory_preview_schema_cleanup.sql"
@@ -718,10 +515,7 @@ def main() -> int:
     print(f"APK: {APK_OUTPUT}")
     print(f"Size: {APK_OUTPUT.stat().st_size / (1024 * 1024):.1f} MiB")
     print()
-    print(
-        "WARNING: this testing APK contains the credentials from core/utils/env.py. "
-        "Anyone who obtains the APK can extract them. Do not publish or share it."
-    )
+    print("Server-only database credentials are excluded from the Android APK.")
     return 0
 
 

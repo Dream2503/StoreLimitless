@@ -36,8 +36,9 @@ internal object EmbeddedPythonRuntime {
             )
         }
         val buildInfo = readBuildInfo(app)
-        val databaseCaCertificate = installDatabaseCaCertificate(app)
-        config.put("POSTGRES_CA_CERT_FILE_PATH", databaseCaCertificate?.absolutePath ?: "")
+        check(!config.has("DATABASE_URL") && !config.has("ANDROID_DATABASE_URL") && !config.has("SECRET_KEY")) {
+            "This APK contains legacy server-only database credentials. Rebuild it from current source."
+        }
         val previewMigration = installDirectoryPreviewMigration(app)
         config.put("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", previewMigration.absolutePath)
 
@@ -185,53 +186,6 @@ internal object EmbeddedPythonRuntime {
         File(sharedRoot, "cache").deleteRecursively()
         File(sharedRoot, "tmp").deleteRecursively()
         File(sharedRoot, "home").deleteRecursively()
-    }
-
-    private fun installDatabaseCaCertificate(context: Context): File? {
-        // A custom VM CA is optional: public CA chains are verified using
-        // Certifi inside Python. Keep private roots in app-private storage.
-        val directory = File(context.filesDir, "certificates")
-        check(directory.mkdirs() || directory.isDirectory) {
-            "Could not create the private PostgreSQL certificate directory."
-        }
-        val certificate = File(directory, "postgres-ca.crt")
-        val temporary = File(directory, ".postgres-ca.crt.tmp")
-        val input = try {
-            context.assets.open("runtime/postgres-ca.crt")
-        } catch (_: java.io.FileNotFoundException) {
-            // Remove an obsolete CA from an older APK so it cannot override
-            // the current VM's public certificate chain.
-            certificate.delete()
-            return null
-        }
-
-        try {
-            input.use { source ->
-                FileOutputStream(temporary).use { output ->
-                    source.copyTo(output)
-                    output.fd.sync()
-                }
-            }
-            val pem = temporary.readText(Charsets.US_ASCII)
-            check(pem.contains("-----BEGIN CERTIFICATE-----") &&
-                pem.contains("-----END CERTIFICATE-----")) {
-                "The bundled VM PostgreSQL CA certificate is not valid PEM."
-            }
-            if (certificate.exists()) {
-                check(certificate.delete()) {
-                    "Could not replace the previous VM PostgreSQL CA certificate."
-                }
-            }
-            check(temporary.renameTo(certificate)) {
-                "Could not install the bundled VM PostgreSQL CA certificate."
-            }
-            check(certificate.isFile && certificate.length() > 0) {
-                "The installed VM PostgreSQL CA certificate is empty."
-            }
-            return certificate
-        } finally {
-            temporary.delete()
-        }
     }
 
     private fun installDirectoryPreviewMigration(context: Context): File {

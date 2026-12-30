@@ -1646,51 +1646,41 @@ lifecycle in the Android app process.
 
 ### Android startup configuration
 
-The Android app does not show an environment setup screen. On launch it reads
-the configuration asset bundled into the APK. When the VM gateway is healthy,
-the APK-owned React frontend runs in WebView and native requests use the Worker.
-The embedded FastAPI server and React frontend start when LOCAL fallback is selected.
+The Android app probes the VM's direct HTTPS API origin. When healthy, the
+APK-owned React frontend runs in WebView and all authentication, API, file,
+upload, download, share, preview, and media requests go directly to the VM
+FastAPI service. PostgreSQL is not exposed to Android and the app does not need
+a database connection URL.
 
-The Android WebView enables JavaScript and DOM storage; IndexedDB remains the frontend's local directory/clipboard cache and is separate from backend process memory. The embedded FastAPI entry point initializes the same Python `MemoryManager` as Windows and Linux. Local transfer progress is valid only for the process that owns its upload queue and browser file handles; after a local app-process restart, stale native progress is cleared and reported as interrupted. Hosted transfers remain independently reconciled against the hosted backend.
+The VM owns the single `DATABASE_URL` used by server-side processes. Keep it
+in the VM's private `core/utils/env.py`/service environment. Do not create a
+separate Android database URL or expose PostgreSQL to the public internet just
+to make a phone connect to it. Android reaches the VM through HTTPS API calls,
+not through a raw PostgreSQL port.
 
-The local build script reads these values from `core/utils/env.py`:
+When the VM API process is unavailable, Android can start its embedded
+FastAPI fallback. This is an API-process fallback, not a database replica or
+full offline mode: it still requires the VM PostgreSQL database and Discord
+storage. `DATABASE_URL` and `SECRET_KEY` must remain server-side and must
+never be bundled into an APK. The embedded fallback can start only when those
+values are securely injected into its runtime environment; a normal Android
+APK does not contain them. Without runtime injection, the fallback reports
+that server configuration is unavailable rather than shipping credentials to
+every device.
 
-- `DATABASE_URL` (desktop/default PostgreSQL endpoint)
-- optional `ANDROID_DATABASE_URL` (separate PostgreSQL endpoint reachable from the phone)
-- `SECRET_KEY`
-- `GOOGLE_API_KEY`
-- `DISCORD_TOKEN` and `DISCORD_FILE_DUMP_IDS`
-- optional `POSTGRES_CA_CERT_FILE` when the VM PostgreSQL server uses a private CA
+The Android builder reads only non-database fallback settings
+(`GOOGLE_API_KEY`, `DISCORD_TOKEN`, and `DISCORD_FILE_DUMP_IDS`) from the
+local-only `core/utils/env.py`. It verifies that the completed APK contains
+no database URL, signing secret, or PostgreSQL CA certificate.
 
-Values must be literal Python assignments, for example
-`DATABASE_URL: str = "postgresql://..."` or
-`DISCORD_FILE_DUMP_IDS: list[int] = [123456789, 987654321]`. The build script parses the Python
-syntax without executing the file. Dynamic expressions such as
-`os.environ.get(...)` are not extracted. If desktop `DATABASE_URL` points to `127.0.0.1` or `localhost`, add a separate literal `ANDROID_DATABASE_URL` pointing to the VM's PostgreSQL hostname/IP or a private VPN address reachable from both the build machine and the phone. The Android builder uses this mobile URL in the APK and refuses loopback addresses, since `127.0.0.1` on Android means the phone itself. You can alternatively supply `STORELIMITLESS_ANDROID_DATABASE_URL` in the build process environment; it takes priority over the literal setting and is not printed in logs. PostgreSQL must listen on the chosen interface, permit the phone in `pg_hba.conf`, be reachable through a suitably restricted firewall/VPN, and present a TLS certificate valid for that hostname. The builder checks PostgreSQL TLS from the build machine before Gradle runs. Set `POSTGRES_CA_CERT_FILE` to the
-path of the VM PostgreSQL issuing CA certificate (root or intermediate PEM)
-when it is not already trusted by Mozilla Certifi. The path can be absolute or
-relative to the repository root; alternatively set
-`STORELIMITLESS_POSTGRES_CA_FILE` in the build environment. By default the
-builder also checks `core/utils/postgres-ca.crt`,
-`core/utils/postgres-ca.pem`, `certs/postgres-ca.crt`, and the Android raw
-resource directory for a file named `postgres-ca.crt` or `postgres_ca.crt`.
-The builder copies only the certificate contents into the APK, never the build
-machine's path. Without a custom CA, the builder uses Certifi's public roots.
-
-Before Gradle runs, the builder performs PostgreSQL's native SSL negotiation
-and verifies the database certificate chain and hostname. A failed TLS check
-stops the build and explains how to configure the VM CA, instead of producing an
-APK whose LOCAL fallback cannot connect. Never configure a private key here;
-only the public CA certificate belongs in the APK.
-
-At least `DATABASE_URL`, a `SECRET_KEY` of 32 or more characters, `DISCORD_TOKEN`, and a nonempty list of unique positive `DISCORD_FILE_DUMP_IDS` are required. The Google API key is optional. No separate proxy token is required.
-
-**Security warning:** the generated `mobile-env.json` is packaged inside the
-APK. APK contents can be extracted, so all credentials in `core/utils/env.py`
-become recoverable by anyone who obtains the APK. This is intended only for
-your private testing builds. Do not publish or share these APKs. Keep the
-credential-bearing local `env.py` out of commits and back it up before pulling
-changes that touch that file.
+The Android WebView enables JavaScript and DOM storage; IndexedDB remains the
+frontend's local directory/clipboard cache and is separate from backend
+process memory. The embedded FastAPI entry point initializes the same Python
+`MemoryManager` as Windows and Linux. Local transfer progress is valid only
+for the process that owns its upload queue and browser file handles; after a
+local app-process restart, stale native progress is cleared and reported as
+interrupted. Hosted transfers remain independently reconciled against the
+hosted backend.
 
 ### Android VM preference and localhost fallback
 

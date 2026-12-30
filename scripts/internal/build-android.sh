@@ -351,19 +351,17 @@ with zipfile.ZipFile(apk) as archive:
     if missing:
         raise SystemExit(f"APK is missing: {', '.join(sorted(missing))}")
 
-    certificate_asset = "assets/runtime/postgres-ca.crt"
-    if certificate_asset in names:
-        certificate = archive.read(certificate_asset)
-        if (
-            not certificate.startswith(b"-----BEGIN CERTIFICATE-----")
-            or b"-----END CERTIFICATE-----" not in certificate
-        ):
-            raise SystemExit("APK contains an invalid bundled VM PostgreSQL CA PEM.")
-
     import json
     mobile_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
-    if "POSTGRES_CA_CERT_FILE" in mobile_config:
-        raise SystemExit("APK leaks the build machine's PostgreSQL CA file path.")
+    forbidden = {
+        "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
+        "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
+    }
+    if forbidden.intersection(mobile_config):
+        raise SystemExit("APK must not contain server-only database credentials.")
+    if "assets/runtime/postgres-ca.crt" in names:
+        raise SystemExit("APK must not contain the VM PostgreSQL CA certificate.")
+
     build_info = json.loads(archive.read("assets/runtime/build-info.json"))
     from datetime import datetime
     for key in ("backendFingerprint", "frontendFingerprint"):
@@ -377,7 +375,7 @@ with zipfile.ZipFile(apk) as archive:
 
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")
-print("APK archive, ARM64 runtime, private environment asset, and PostgreSQL TLS configuration verified.")
+print("APK archive, ARM64 runtime, and server-secret exclusion verified.")
 PY
 
 APK_SIZE="$(du -h "$APK" | awk '{print $1}')"
@@ -389,5 +387,4 @@ printf 'APK:    %s\n' "$APK"
 printf 'Size:   %s\n' "$APK_SIZE"
 printf 'SHA256: %s\n' "$APK_SHA256"
 printf '\nInstall with:\n  adb install -r "%s"\n' "$APK"
-printf '\nWARNING: This testing APK embeds credentials from core/utils/env.py.\n'
-printf 'Keep it private. Anyone who obtains the APK can extract those credentials.\n'
+printf '\nServer-only PostgreSQL credentials and signing secrets are excluded from the APK.\n'
