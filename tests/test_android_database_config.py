@@ -19,10 +19,10 @@ SPEC.loader.exec_module(BUILDER)
 def test_android_builder_loads_the_single_shared_database_url(tmp_path, monkeypatch):
     env_file = tmp_path / "env.py"
     env_file.write_text(
-        'DATABASE_URL = "postgresql://storelimitless:secret@db.example.test:5432/storelimitless?sslmode=verify-full"\\n'
-        'SECRET_KEY = "s" * 64\\n'
-        'DISCORD_TOKEN = "discord-token"\\n'
-        'DISCORD_FILE_DUMP_IDS = [123456789]\\n',
+        'DATABASE_URL = "postgresql://storelimitless:secret@db.example.test:5432/storelimitless?sslmode=verify-full"\n'
+        'SECRET_KEY = "s" * 64\n'
+        'DISCORD_TOKEN = "discord-token"\n'
+        'DISCORD_FILE_DUMP_IDS = [123456789]\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
