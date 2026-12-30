@@ -450,7 +450,7 @@ async def _validate_preview_stream_url(source_url: str) -> None:
         )
         is_cloud = (
             parsed.scheme == "https"
-            and hostname.endswith(".trycloudflare.com")
+            and hostname == "cdn.storelimitless.workers.dev"
             and port is None
         )
         if (
@@ -466,7 +466,7 @@ async def _validate_preview_stream_url(source_url: str) -> None:
     except (TypeError, ValueError):
         raise ValueError(
             "Video preview source must be a direct StoreLimitless backend stream URL "
-            "(HTTPS Cloudflare, HTTP loopback, or configured LAN API)"
+            "(HTTPS workers.dev gateway, HTTP loopback, or configured LAN API)"
         ) from None
 
 
