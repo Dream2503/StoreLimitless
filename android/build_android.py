@@ -18,9 +18,13 @@ import subprocess
 import sys
 import time
 import zipfile
+import socket
+import ssl
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
@@ -34,7 +38,6 @@ ANDROID_FRONTEND_WORKSPACE = BUILD_DIR / "frontend"
 GENERATED_ASSETS = BUILD_DIR / "generated" / "mobile-assets"
 GENERATED_RUNTIME_ASSETS = GENERATED_ASSETS / "runtime"
 GENERATED_CONFIG = GENERATED_RUNTIME_ASSETS / "mobile-env.json"
-CA_CERT_SOURCE = ANDROID_DIR / "app" / "src" / "main" / "res" / "raw" / "prod_ca_2021.crt"
 GENERATED_CA_CERT = GENERATED_RUNTIME_ASSETS / "postgres-ca.crt"
 DIRECTORY_PREVIEW_MIGRATION_SOURCE = (
     ROOT / "supabase" / "migrations"
@@ -53,6 +56,7 @@ STRING_KEYS = (
     "SECRET_KEY",
     "GOOGLE_API_KEY",
     "DISCORD_TOKEN",
+    "POSTGRES_CA_CERT_FILE",
 )
 LIST_KEYS = (
     "DISCORD_FILE_DUMP_IDS",
@@ -105,6 +109,7 @@ def load_environment() -> dict[str, str | list[int]]:
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_IDS": [],
+        "POSTGRES_CA_CERT_FILE": "",
     }
 
     missing = [key for key in ("DATABASE_URL", "SECRET_KEY") if key not in found]
@@ -312,7 +317,10 @@ def write_build_info(version_code: int, version_name: str) -> dict[str, Any]:
         ROOT / "frontend" / "index.html",
         ROOT / "frontend" / "vite.config.js",
     ])
-    runtime_config_fingerprint = fingerprint_sources([GENERATED_CONFIG, GENERATED_CA_CERT])
+    runtime_inputs = [GENERATED_CONFIG]
+    if GENERATED_CA_CERT.is_file():
+        runtime_inputs.append(GENERATED_CA_CERT)
+    runtime_config_fingerprint = fingerprint_sources(runtime_inputs)
     previous_info: dict[str, Any] = {}
     try:
         previous_info = json.loads(GENERATED_BUILD_INFO.read_text(encoding="utf-8"))
@@ -426,6 +434,92 @@ def prepare_android_frontend_workspace() -> Path:
     )
     return destination
 
+
+def resolve_postgres_ca_certificate(config: dict[str, str | list[int]]) -> Path | None:
+    """Resolve an optional VM PostgreSQL CA certificate without embedding its host path."""
+    configured = os.environ.get("STORELIMITLESS_POSTGRES_CA_FILE", "").strip()
+    configured = configured or str(config.get("POSTGRES_CA_CERT_FILE", "")).strip()
+    config.pop("POSTGRES_CA_CERT_FILE", None)
+
+    if configured:
+        candidate = Path(configured).expanduser()
+        if not candidate.is_absolute():
+            candidate = ROOT / candidate
+        candidate = candidate.resolve()
+        if not candidate.is_file():
+            raise SystemExit(
+                "The configured PostgreSQL CA certificate was not found. "
+                "Copy the VM's CA certificate to this machine and set "
+                "POSTGRES_CA_CERT_FILE in core/utils/env.py or "
+                "STORELIMITLESS_POSTGRES_CA_FILE in the build environment."
+            )
+    else:
+        candidates = (
+            ROOT / "core" / "utils" / "postgres-ca.crt",
+            ROOT / "core" / "utils" / "postgres-ca.pem",
+            ROOT / "certs" / "postgres-ca.crt",
+        )
+        candidate = next((item for item in candidates if item.is_file()), None)
+        if candidate is None:
+            return None
+
+    try:
+        certificate_text = candidate.read_text(encoding="ascii")
+        if "-----BEGIN CERTIFICATE-----" not in certificate_text or "-----END CERTIFICATE-----" not in certificate_text:
+            raise ValueError("No PEM certificate block was found.")
+        # OpenSSL parses the entire PEM bundle here, catching malformed files
+        # before Gradle creates an APK that cannot establish database TLS.
+        ssl.create_default_context().load_verify_locations(cadata=certificate_text)
+    except (OSError, UnicodeDecodeError, ssl.SSLError, ValueError) as error:
+        raise SystemExit(f"Invalid PostgreSQL CA certificate at {candidate}: {error}") from error
+    return candidate
+
+
+def verify_postgres_tls(database_url: str, ca_certificate: Path | None) -> None:
+    """Verify the actual PostgreSQL TLS endpoint before producing the Android APK."""
+    parsed = urlsplit(database_url)
+    host = parsed.hostname
+    if not host:
+        raise SystemExit("DATABASE_URL must include a PostgreSQL hostname for Android TLS verification.")
+    try:
+        port = parsed.port or 5432
+    except ValueError as error:
+        raise SystemExit("DATABASE_URL contains an invalid PostgreSQL port.") from error
+
+    ssl_mode = str(parse_qs(parsed.query).get("sslmode", ["require"])[0]).lower()
+    if ssl_mode in {"disable", "allow", "prefer"}:
+        raise SystemExit(
+            "Android PostgreSQL connections require verified TLS. "
+            "Use sslmode=require, verify-ca, or verify-full in DATABASE_URL."
+        )
+
+    try:
+        context = ssl.create_default_context()
+        if ca_certificate is not None:
+            context.load_verify_locations(cafile=str(ca_certificate))
+        # PostgreSQL negotiates TLS with an eight-byte SSLRequest before the
+        # ordinary TLS handshake; probing with HTTPS would test the wrong protocol.
+        with socket.create_connection((host, port), timeout=10) as raw_socket:
+            raw_socket.settimeout(10)
+            raw_socket.sendall(struct.pack("!II", 8, 80877103))
+            if raw_socket.recv(1) != b"S":
+                raise ssl.SSLError("PostgreSQL server did not accept an SSL connection")
+            with context.wrap_socket(raw_socket, server_hostname=host) as secure_socket:
+                if not secure_socket.getpeercert(binary_form=True):
+                    raise ssl.SSLError("PostgreSQL server did not present a TLS certificate")
+    except (OSError, ssl.SSLError, TimeoutError) as error:
+        ca_hint = (
+            "Verify that POSTGRES_CA_CERT_FILE points to the VM certificate's issuing CA."
+            if ca_certificate is not None
+            else "If the VM uses a private or self-signed CA, copy that CA certificate to core/utils/postgres-ca.crt "
+                 "or set POSTGRES_CA_CERT_FILE in core/utils/env.py."
+        )
+        raise SystemExit(
+            f"Could not verify PostgreSQL TLS at {host}:{port}. "
+            f"Android local fallback would not be able to trust this database. {ca_hint}"
+        ) from error
+
+
 def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit("Python 3.10 or newer is required.")
@@ -438,25 +532,29 @@ def main() -> int:
         )
 
     config = load_environment()
+    ca_certificate = resolve_postgres_ca_certificate(config)
+    verify_postgres_tls(str(config["DATABASE_URL"]), ca_certificate)
+
     GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
     prepare_directory_preview_migration_asset()
-    # Keep any legacy generated files untouched. Gradle packages only the
-    # runtime asset paths configured explicitly in android/app/build.gradle.kts.
-    if not CA_CERT_SOURCE.is_file():
-        raise SystemExit(f"Supabase root CA source file is missing: {CA_CERT_SOURCE}")
-    try:
-        certificate_bytes = CA_CERT_SOURCE.read_bytes()
-        certificate_text = certificate_bytes.decode("ascii").strip() + "\n"
-        if not certificate_text.startswith("-----BEGIN CERTIFICATE-----") or not certificate_text.endswith("-----END CERTIFICATE-----\n"):
-            raise ValueError("The file does not contain a PEM certificate.")
-    except (OSError, UnicodeDecodeError, ValueError) as error:
-        raise SystemExit(f"Invalid Supabase root CA certificate at {CA_CERT_SOURCE}: {error}") from error
+    # Package only the CA that actually validates the configured VM database.
+    # Publicly trusted certificates use Android's bundled Certifi roots instead.
+    if ca_certificate is not None:
+        certificate_text = ca_certificate.read_text(encoding="ascii").strip() + "\n"
+        write_text_if_changed(GENERATED_CA_CERT, certificate_text, encoding="ascii")
+        try:
+            GENERATED_CA_CERT.chmod(0o600)
+        except OSError:
+            pass
+        print("==> Bundling the configured VM PostgreSQL CA certificate")
+    else:
+        GENERATED_CA_CERT.unlink(missing_ok=True)
+        print("==> VM PostgreSQL TLS verified against public trusted roots; no extra CA asset needed")
 
     write_text_if_changed(
         GENERATED_CONFIG,
         json.dumps(config, indent=2, ensure_ascii=False) + "\n",
     )
-    write_text_if_changed(GENERATED_CA_CERT, certificate_text, encoding="ascii")
     try:
         GENERATED_CONFIG.chmod(0o600)
     except OSError:
@@ -523,14 +621,19 @@ def main() -> int:
         if packaged_build_info != build_info:
             raise SystemExit("The APK runtime build identity does not match the source fingerprints.")
         certificate_asset = "assets/runtime/postgres-ca.crt"
-        if certificate_asset not in names:
+        if ca_certificate is not None:
+            if certificate_asset not in names:
+                raise SystemExit(
+                    f"The APK is missing {certificate_asset}. Check the generated "
+                    "asset source directory in android/app/build.gradle.kts."
+                )
+            if archive.read(certificate_asset) != GENERATED_CA_CERT.read_bytes():
+                raise SystemExit(
+                    "The VM PostgreSQL CA in the APK does not match the configured source certificate."
+                )
+        elif certificate_asset in names:
             raise SystemExit(
-                f"The APK is missing {certificate_asset}. Check the generated "
-                "asset source directory in android/app/build.gradle.kts."
-            )
-        if archive.read(certificate_asset) != GENERATED_CA_CERT.read_bytes():
-            raise SystemExit(
-                "The Supabase root CA in the APK does not match the source certificate."
+                "The APK contains a stale PostgreSQL CA certificate even though no custom CA is configured."
             )
         migration_asset = (
             "assets/runtime/migrations/"
