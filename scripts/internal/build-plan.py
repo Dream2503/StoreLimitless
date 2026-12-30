@@ -10,7 +10,7 @@ import tempfile
 TARGETS = ("desktop-local", "desktop-cloud", "android", "web", "proxy")
 DESKTOP = {"desktop-local", "desktop-cloud"}
 BACKEND = DESKTOP | {"android"}
-FRONTEND = {"desktop-local", "android", "web"}
+FRONTEND = {"desktop-local", "desktop-cloud", "android"}
 
 
 def affected(path):
