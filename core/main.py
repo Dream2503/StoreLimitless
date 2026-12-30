@@ -401,8 +401,7 @@ async def main() -> None:
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             if HOST == "CLOUD":
                 endpoints.append(("VM FastAPI + frontend", "direct HTTPS :8000 -> Caddy -> loopback :8001"))
-            else:
-                if HOST == "LOCAL":
+            elif HOST == "LOCAL":
                 endpoints.append(("Website", website_url))
 
             label_width = max(len(label) for label, _ in endpoints)
