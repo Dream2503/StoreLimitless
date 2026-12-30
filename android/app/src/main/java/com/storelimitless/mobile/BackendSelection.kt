@@ -12,12 +12,12 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-/** Choose one backend at startup. Native calls and the bundled UI share the fixed VM gateway. */
+/** Choose one backend at startup. Remote native calls and APK-owned UI use the VM directly. */
 internal object BackendSelection {
     const val LOCAL_API = "http://127.0.0.1:8000"
     private const val LOCAL_FRONTEND = "http://127.0.0.1:5173"
-    private const val HOSTED_FRONTEND = "https://cdn.storelimitless.workers.dev"
-    private const val REGISTRY = "https://cdn.storelimitless.workers.dev/api/current-upstream"
+    private const val HOSTED_FRONTEND = "https://129-203-43-21.sslip.io:8000"
+    private const val HEALTH = "$HOSTED_FRONTEND/health"
     private const val PREFS = "storelimitless_backend"
     private const val REMOTE = "remote"
     @Volatile var apiBase: String = LOCAL_API
@@ -30,22 +30,22 @@ internal object BackendSelection {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REMOTE, false)
 
     fun select(context: Context, origin: String) {
-        require(origin == LOCAL_API || validatedGateway(origin) == origin)
+        require(origin == LOCAL_API || validatedHostedOrigin(origin) == origin)
         apiBase = origin
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(REMOTE, isRemote).commit()
     }
 
-    private fun validatedGateway(value: String): String? {
+    private fun validatedHostedOrigin(value: String): String? {
         val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
         if (uri.scheme != "https"
-            || !uri.host.equals("cdn.storelimitless.workers.dev", ignoreCase = true)
+            || !uri.host.equals("129-203-43-21.sslip.io", ignoreCase = true)
             || uri.userInfo != null
-            || uri.port != -1
+            || uri.port != 8000
             || uri.rawQuery != null
             || uri.rawFragment != null
             || uri.rawPath !in listOf("", "/")) return null
-        return "https://cdn.storelimitless.workers.dev"
+        return HOSTED_FRONTEND
     }
 
     private fun readJson(url: String, timeout: Int): Pair<Int, JSONObject?> {
@@ -68,22 +68,14 @@ internal object BackendSelection {
 
     fun discoverHosted(): String? {
         return try {
-            val (registryStatus, registry) = readJson(REGISTRY, 3500)
-            if (registryStatus != 200) return null
-            val origin = validatedGateway(registry?.optString("api_url").orEmpty()) ?: return null
-            val (status, health) = readJson("$origin/health", 3500)
+            val origin = validatedHostedOrigin(HOSTED_FRONTEND) ?: return null
+            val (status, health) = readJson(HEALTH, 3500)
             if (status == 200 && health?.optString("service") == "StoreLimitless" &&
                 health.optString("status") == "ok") {
                 origin
-            } else if (status == 404) {
-                // Compatibility with hosted builds from before /health existed.
-                val (schemaStatus, schema) = readJson("$origin/openapi.json", 3500)
-                val routes = schema?.optJSONObject("paths")
-                if (schemaStatus == 200 && routes?.has("/auth/login") == true &&
-                    routes.has("/auth/tree")) origin else null
             } else null
         } catch (error: Exception) {
-            Log.i("StoreLimitlessMobile", "VM gateway unavailable: ${error.javaClass.simpleName}")
+            Log.i("StoreLimitlessMobile", "Direct VM backend unavailable: ${error.javaClass.simpleName}")
             null
         }
     }
@@ -115,7 +107,7 @@ internal object BackendSelection {
         ByteArrayInputStream("Not found".toByteArray(Charsets.UTF_8))
     )
 
-    /** Use only APK-owned HTML/JS and the existing hosted CORS origin; no Python server. */
+    /** Use only APK-owned HTML/JS under the direct VM origin; no embedded Python server. */
     fun bundledResponse(context: Context, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
         if (!isRemote || !matchesOrigin(uri, HOSTED_FRONTEND)) return null
