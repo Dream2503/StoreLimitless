@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.database.pg8000_adapter import AndroidPostgresPool
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "storelimitless_android_build", ROOT / "android" / "build_android.py"
@@ -67,8 +69,29 @@ class AndroidVmDatabaseTests(unittest.TestCase):
                 "postgresql://app:secret@129.203.43.21:5432/storelimitless?sslmode=require"
             )
         self.assertFalse(context.check_hostname)
-        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_REQUIRED)
+        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_NONE)
         self.assertEqual(context.server_hostname, "129.203.43.21")
+
+    def test_android_postgres_adapter_allows_self_signed_cert_for_sslmode_require(self) -> None:
+        context = _FakeSslContext()
+        with patch("backend.database.pg8000_adapter.ssl.create_default_context", return_value=context):
+            pool = AndroidPostgresPool(
+                "postgresql://app:secret@129.203.43.21:5432/storelimitless?sslmode=require"
+            )
+        self.assertFalse(context.check_hostname)
+        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_NONE)
+        self.assertEqual(pool._connect_args["host"], "129.203.43.21")
+        self.assertEqual(pool._connect_args["port"], 5432)
+        self.assertEqual(pool._connect_args["database"], "storelimitless")
+
+    def test_android_postgres_adapter_verify_full_checks_certificate_hostname(self) -> None:
+        context = _FakeSslContext()
+        with patch("backend.database.pg8000_adapter.ssl.create_default_context", return_value=context):
+            AndroidPostgresPool(
+                "postgresql://app:secret@db.example.test:5432/storelimitless?sslmode=verify-full"
+            )
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ANDROID_BUILD.ssl.CERT_REQUIRED)
 
     def test_sslmode_verify_full_keeps_hostname_validation(self) -> None:
         context = _FakeSslContext()
