@@ -65,3 +65,12 @@ def test_android_uses_worker_gateway_as_hosted_backend_and_frontend():
     assert "validatedGateway" in source
     assert "validatedTunnel" not in source
     assert "trycloudflare.com" not in source
+
+def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
+    source = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")
+    assert '"CLOUDFLARE_API_KEY"' in source
+    assert 'ENV_FILE = ROOT / "core" / "utils" / "env.py"' in source
+    assert "read_local_settings()" in source
+    assert "CLOUDFLARE_API_TOKEN" not in source
+    assert 'headers["X-Auth-Key"] = CLOUDFLARE_API_KEY' in source
+    assert 'headers["Authorization"] = "Bearer " + CLOUDFLARE_API_KEY' in source
