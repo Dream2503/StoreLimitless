@@ -407,8 +407,8 @@ async def main() -> None:
             if HOST == "CLOUD":
                 endpoints.append(("VM FastAPI", "Caddy HTTPS :8000 -> loopback :8001"))
                 endpoints.append(("Vercel frontend", website_url))
-
-            endpoints.append(("Website", website_url))
+            else:
+                endpoints.append(("Website", website_url))
 
             label_width = max(len(label) for label, _ in endpoints)
             print("\n" + "=" * 50)
