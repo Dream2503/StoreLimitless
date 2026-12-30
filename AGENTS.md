@@ -90,7 +90,7 @@ StoreLimitless is a self-hosted, metadata-driven personal cloud-storage applicat
 - **Remote file bytes:** Discord attachments. **Discord is the sole remote storage backend.**
 - **Global part uploads:** `Discord.MAX_PARALLEL_UPLOADS` is one process-wide 8-part limit. All sources must submit ready parts through the shared fair scheduler; payload factories run only after a slot is assigned. Do not add per-file/source upload pools or bypass `Discord.upload()` / `Discord.upload_part()`.
 - **Android:** A native Android shell/WebView plus Chaquopy Python runtime and the React frontend, under `android/`.
-- **Stable deployment proxy:** Cloudflare CDN Worker under `backend/cloudflare/`.
+- **CLOUD serving topology:** Caddy terminates TLS and proxies to one FastAPI process on `127.0.0.1:8001`; that process serves the static React frontend and API together. Vercel and Cloudflare Worker code under `backend/cloudflare/` are legacy/manual tools, not in the live client request path.
 - **Release/build orchestration:** Root `build.sh`, with implementation scripts under `scripts/internal/`.
 
 The separate Python SDK repository is not part of this tracked application tree. Do not assume SDK source lives in this repository.
@@ -103,7 +103,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - `core/` owns application lifecycle, shared storage/transfer operations, Discord integration, streaming/byte-range reads, caching, progress, and supporting utilities.
 - PostgreSQL stores metadata and ordered chunk references; Discord stores the file bytes.
 - process-local state supports coordination and cached/job state. It is not the durable file-byte store.
-- `backend/cloudflare/worker.mjs` implements discovery, public redirects and DAV forwarding.
+- `backend/cloudflare/worker.mjs` is legacy/manual Worker routing code. Normal CLOUD browser, API, upload, share, download, and media requests must go directly to the VM origin instead.
 
 ### Important product invariants
 
@@ -112,7 +112,7 @@ The separate Python SDK repository is not part of this tracked application tree.
 - Keep user/account scoping and ownership checks intact for database queries, public links, file operations, and upload jobs.
 - HTTP login sessions are positive PostgreSQL records in device_sessions, keyed by SHA-256 of the signed device credential and linked to the stable users.session_id UUID. No login TTL or startup epoch. Logout removes only the presented hash. Private stream/download/ZIP links require a live device session; never authorize using only the account UUID or absence of a revocation marker.
 - Preserve the distinction between durable database state and transient process-local state/cache/job state. PostgreSQL is durable; all job/session/progress/queue/lock state is process-local and is discarded on backend restart.
-- The backend must run as one process with exactly one Uvicorn worker and one active instance. Desktop and Android Uvicorn configurations explicitly set `workers=1`; FastAPI lifespan rejects spawned worker processes and any nonempty `WEB_CONCURRENCY` other than `1`. Never add multi-worker, Gunicorn multi-worker, container replica, or horizontal autoscaling settings while coordination remains in Python memory; FastAPI lifespan owns state-manager and scheduler startup/shutdown. The Cloudflare Worker is a reverse-proxy entry point only; all API logic and process-local job state stay on the VM.
+- The hosted CLOUD VM must run one FastAPI process with exactly one Uvicorn worker and one active instance. That process mounts the built React frontend alongside the API routes; Caddy only terminates TLS and reverse-proxies to loopback `127.0.0.1:8001`. Browser, Android, upload, share, download, and media requests must go directly to the VM's public HTTPS origin. Do not route normal client traffic through Vercel or Cloudflare Workers or add a second frontend server. FastAPI lifespan rejects spawned worker processes and any nonempty `WEB_CONCURRENCY` other than `1`; preserve the single-process invariant because coordination state is held in Python memory.
 - Video/file streaming is based on reading stored source bytes with HTTP range/seek support. Android Media3 requests progressively stream the first required Discord range; complete-part cache and the legacy ordered path remain in place for non-Media3 clients. Do not introduce transcoding, remuxing, or a different media pipeline unless the task explicitly requires it. Inspect the current player and Android media implementation before changing media behavior.
 - Browser-file batches and remote-import tasks have different flows. Inspect the current queue/session implementation rather than assuming they share the same lifecycle.
 
@@ -207,7 +207,7 @@ When investigating a feature, use repository-wide search to find all references 
 
 ## 7. Android-specific rules
 
-- Android uses the existing bundled React frontend. At startup `BackendSelection.kt` probes the fixed `https://cdn.storelimitless.workers.dev` gateway first, using the embedded Chaquopy backend directly on failure (or to preserve active local transfers), without opening a Colab notebook or waiting for it to start. Remote WebView serves only APK-owned frontend assets under the established workers.dev origin; do not expose runtime credentials or load remote HTML with native bridges. When the user switches backend, cancel all nonterminal upload/import batches through the currently selected API before changing `BackendSelection`; abort active native file/ZIP downloads and close Media3 playback streams. Never migrate or replay an in-flight request on the new backend. Native downloads, Media3 and cache operations use the selected backend; keep mode-specific session tokens. The Gradle configuration is under `android/app/`.
+- Android uses the existing APK-bundled React frontend. At startup `BackendSelection.kt` probes the direct VM HTTPS origin on port `8000` at `/health`; when healthy, WebView serves only APK-owned frontend assets under that VM origin and native API/download/ZIP/Media3 requests go directly to the VM. If the VM is unavailable (or to preserve active local transfers), use the embedded Chaquopy backend on localhost without opening a Colab notebook or waiting for it to start. Do not expose runtime credentials or load external HTML with native bridges. When the user switches backend, cancel all nonterminal upload/import batches through the currently selected API before changing `BackendSelection`; abort active native file/ZIP downloads and close Media3 playback streams. Never migrate or replay an in-flight request on the new backend. Native downloads, Media3 and cache operations use the selected backend; keep mode-specific session tokens. The Gradle configuration is under `android/app/`.
 - Inspect the Kotlin/Java activity/WebView bridge, Python runtime entry point, Gradle configuration, Chaquopy source/dependency configuration, and frontend asset preparation before changing Android behavior.
 - Keep Android-compatible Python dependencies in `requirements-mobile.txt` and verify that pinned packages and wheels are supported by the configured Chaquopy/Python version.
 - The current Android build configuration uses Python 3.12, JDK 17, Gradle 8.13, Android SDK platform 36/build-tools 36.0.0, and Node.js 22.13 or newer. Confirm the scripts before changing these versions.
@@ -252,9 +252,9 @@ npm run lint
 npm run build
 ```
 
-### Cloudflare Worker
+### Legacy Cloudflare Worker
 
-Run `node --check backend/cloudflare/worker.mjs` and disposable routing checks before deployment. Do not commit test files.
+The Worker under `backend/cloudflare/` is not in the normal CLOUD request path. Run `node --check backend/cloudflare/worker.mjs` only when deliberately changing this legacy/manual tooling; never require Worker deployment to validate or start the direct VM runtime.
 
 ### Python and shell checks
 
@@ -336,7 +336,7 @@ Required maintenance procedure:
 - **2026-12-27:** File-description backfill treats .bat, .cmd, .inf, .md5, and .cue as text sidecars and uses the existing line-count/average-line-length description shape. Keep installer payloads and generic archives unsupported unless a dedicated metadata extractor exists.
 - **2026-12-27:** Directory preview backfill skips unsupported `kind: other` files, including DODI `.dd` parts, ISO/ZIP archives, and EXE installers, before resolving storage links or downloading bytes. It retains only a zero-byte staging marker and lightweight manifest record so file counts and retry reconciliation remain correct.
 - **2026-12-26:** Upload tray polling performs one full snapshot on page load/refresh, then continues delta polling only while queued/uploading transfers are active. Explicit paused and awaiting-selection batches do not keep the poller alive, including paused batches serialized as `queued` because of queue rank. Determine activity from the complete reconciled server snapshot plus active local browser transfers, and wake the poller after local pause/resume actions.
-- **2026-12-30:** CLOUD hosting uses a backend-only VM executable. The VM starts FastAPI on private loopback `127.0.0.1:8001`, with Caddy exposing only public HTTPS port `8000`; it does not install frontend dependencies, build React, bundle frontend assets, or start a frontend listener. The existing Vercel deployment at `storelimitless.vercel.app` serves the UI, and the CDN Worker at `cdn.storelimitless.workers.dev` proxies API/media requests to FastAPI while routing browser pages/assets to Vercel. Remove the old VM firewall exposure for port `5173`. `sslip.io` is only a development DNS bridge; production should use a hostname on a domain the operator controls.
+- **2026-12-30:** CLOUD requests go directly to the VM's HTTPS origin. Caddy terminates TLS on public port `8000` and proxies to one FastAPI process on `127.0.0.1:8001`; FastAPI serves the bundled React frontend and API together. Browser, uploads, public shares, downloads, media ranges, and Android native calls do not use Vercel or Cloudflare Workers. Build CLOUD executables with the static frontend embedded; do not launch a second frontend server. Remove the old VM firewall exposure for port `5173`.
 - **2026-12-27:** Explicit directory metadata recompute must use Discord chunk-backed range reads for video previews; never probe a fixed LAN/public share URL. Reconcile existing archive manifests against current file ID/name/type/size, preserve valid per-file metadata/assets, and regenerate only missing/invalid records. Persist per-file processed/skipped counts and current stage in `metadata.recompute.progress`; the details modal polls and displays this progress. Treat a missing or non-dict cached `directory.metadata` value as an empty metadata document before archive reconciliation.
 
 
