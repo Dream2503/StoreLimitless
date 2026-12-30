@@ -91,10 +91,15 @@ def test_cloudflare_child_process_is_monitored_and_reprovisioned():
         'if HOST == "LOCAL":', 1
     )[0]
     assert "current_tunnel_process.poll()" in monitor
-    assert '"http://127.0.0.1:8000/health"' in monitor
-    assert 'current_tunnel_url}/health' in monitor
-    assert "unhealthy_since" in monitor
-    assert "monotonic() - unhealthy_since >= 60" in monitor
+    # DNS publication can take several minutes for newly-created Quick Tunnels.
+    # Never kill a still-running connector just because its candidate /health is not
+    # reachable yet; doing so creates a new hostname and resets DNS propagation.
+    assert "current_tunnel_process.poll() is None" in monitor
+    assert "await sleep(5)" in monitor
+    assert "unhealthy_since" not in monitor
+    assert "current_tunnel_url" not in monitor
+    assert "_http_ready" not in monitor
+    assert "stop_process(current_tunnel_process" not in monitor
     assert "start_cloudflare_tunnel" in monitor
     assert "replacement_url" in monitor
     assert "publish_healthy_tunnel(replacement_url)" in monitor
