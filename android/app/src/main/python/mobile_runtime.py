@@ -13,9 +13,11 @@ import json
 import os
 import threading
 import traceback
+import ipaddress
 from pathlib import Path
 from threading import Thread
 from typing import Any
+from urllib.parse import urlsplit
 
 _STATE = "stopped"
 _ERROR = ""
@@ -69,6 +71,22 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
 
     if not database_url.startswith(("postgresql://", "postgres://")):
         raise ValueError("The APK is missing a valid bundled DATABASE_URL. Rebuild it with core/utils/env.py configured.")
+    parsed_database_url = urlsplit(database_url)
+    database_host = parsed_database_url.hostname or ""
+    normalized_database_host = database_host.rstrip(".").lower()
+    try:
+        database_is_loopback = ipaddress.ip_address(normalized_database_host).is_loopback
+    except ValueError:
+        database_is_loopback = (
+            normalized_database_host in {"localhost", "localhost.localdomain"}
+            or normalized_database_host.endswith(".localhost")
+        )
+    if database_is_loopback:
+        raise ValueError(
+            f"Bundled DATABASE_URL points to {database_host}:{parsed_database_url.port or 5432}. "
+            "On Android, localhost is the phone, not the VM. Rebuild using the VM's "
+            "PostgreSQL hostname/IP reachable from the phone."
+        )
     if len(secret_key) < 32:
         raise ValueError("The APK is missing a valid bundled SECRET_KEY. Rebuild it with core/utils/env.py configured.")
 

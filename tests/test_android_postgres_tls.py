@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import socket
+import ssl
+import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -15,7 +18,99 @@ ANDROID_BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ANDROID_BUILD)
 
 
-class AndroidRuntimeConfigTests(unittest.TestCase):
+class FakePostgresSocket:
+    def __init__(self, response: bytes = b"S") -> None:
+        self.response = response
+        self.sent = b""
+        self.timeout = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def settimeout(self, timeout: float) -> None:
+        self.timeout = timeout
+
+    def sendall(self, payload: bytes) -> None:
+        self.sent += payload
+
+    def recv(self, _size: int) -> bytes:
+        return self.response
+
+
+class FakeTlsSocket:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def getpeercert(self, binary_form: bool = False) -> bytes:
+        return b"verified-certificate"
+
+
+class FakeSslContext:
+    def __init__(self) -> None:
+        self.server_hostname = None
+        self.verify_mode = None
+        self.check_hostname = None
+
+    def wrap_socket(self, _raw_socket, server_hostname: str):
+        self.server_hostname = server_hostname
+        return FakeTlsSocket()
+
+
+class AndroidPostgresTlsTests(unittest.TestCase):
+    def test_android_rejects_loopback_database_addresses(self) -> None:
+        for url in (
+            "postgresql://user:password@127.0.0.1:5432/storelimitless",
+            "postgresql://user:password@localhost:5432/storelimitless",
+            "postgresql://user:password@[::1]:5432/storelimitless",
+        ):
+            with self.subTest(url=url), self.assertRaisesRegex(SystemExit, "phone itself"):
+                ANDROID_BUILD.validate_android_database_url(url)
+
+    def test_android_accepts_one_shared_remote_database_url(self) -> None:
+        url = "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full"
+        self.assertEqual(
+            ANDROID_BUILD.validate_android_database_url(url),
+            ("db.example.test", 5432),
+        )
+
+    def test_android_requires_tls(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "require verified TLS"):
+            ANDROID_BUILD.validate_android_database_url(
+                "postgresql://user:password@db.example.test/storelimitless?sslmode=disable"
+            )
+
+    def test_tls_preflight_uses_postgresql_sslrequest_and_hostname_verification(self) -> None:
+        raw_socket = FakePostgresSocket()
+        ssl_context = FakeSslContext()
+        with (
+            patch.object(ANDROID_BUILD.socket, "create_connection", return_value=raw_socket) as connect,
+            patch.object(ANDROID_BUILD.ssl, "create_default_context", return_value=ssl_context),
+        ):
+            ANDROID_BUILD.verify_android_postgres_tls(
+                "postgresql://app:secret@db.example.test:5433/storelimitless?sslmode=require"
+            )
+
+        connect.assert_called_once_with(("db.example.test", 5433), timeout=10)
+        self.assertEqual(raw_socket.sent, struct.pack("!II", 8, 80877103))
+        self.assertEqual(ssl_context.server_hostname, "db.example.test")
+
+    def test_tls_preflight_rejects_postgres_without_ssl(self) -> None:
+        raw_socket = FakePostgresSocket(response=b"N")
+        with (
+            patch.object(ANDROID_BUILD.socket, "create_connection", return_value=raw_socket),
+            patch.object(ANDROID_BUILD.ssl, "create_default_context", return_value=FakeSslContext()),
+            self.assertRaisesRegex(SystemExit, "Could not verify PostgreSQL TLS"),
+        ):
+            ANDROID_BUILD.verify_android_postgres_tls(
+                "postgresql://app:secret@db.example.test/storelimitless"
+            )
+
     def test_android_config_bundles_database_credentials_for_embedded_runtime(self) -> None:
         database_url = "postgresql://private:password@db.example.test:5432/storelimitless"
         secret_key = "s" * 48
@@ -56,45 +151,6 @@ DISCORD_FILE_DUMP_IDS = [123456789]
                 with patch.object(ANDROID_BUILD, "ENV_FILE", env):
                     with self.assertRaises(SystemExit):
                         ANDROID_BUILD.load_environment()
-
-    def test_bundled_android_config_accepts_database_url_and_secret_key(self) -> None:
-        config = {
-            "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless",
-            "SECRET_KEY": "s" * 48,
-            "DISCORD_TOKEN": "discord-token",
-            "DISCORD_FILE_DUMP_IDS": [123456789],
-        }
-        assets = {
-            "AndroidManifest.xml",
-            "assets/runtime/mobile-env.json",
-            "assets/runtime/build-info.json",
-        }
-        ANDROID_BUILD.validate_bundled_android_config(config, assets)
-
-    def test_bundled_android_config_rejects_missing_credentials_and_legacy_settings(self) -> None:
-        assets = {"assets/runtime/mobile-env.json"}
-        with self.assertRaises(SystemExit):
-            ANDROID_BUILD.validate_bundled_android_config(
-                {"SECRET_KEY": "s" * 48}, assets
-            )
-        with self.assertRaises(SystemExit):
-            ANDROID_BUILD.validate_bundled_android_config(
-                {"DATABASE_URL": "postgresql://db/app", "SECRET_KEY": "short"}, assets
-            )
-        with self.assertRaises(SystemExit):
-            ANDROID_BUILD.validate_bundled_android_config(
-                {
-                    "DATABASE_URL": "postgresql://db/app",
-                    "SECRET_KEY": "s" * 48,
-                    "ANDROID_DATABASE_URL": "postgresql://legacy/db",
-                },
-                assets,
-            )
-        with self.assertRaises(SystemExit):
-            ANDROID_BUILD.validate_bundled_android_config(
-                {"DATABASE_URL": "postgresql://db/app", "SECRET_KEY": "s" * 48},
-                assets | {"assets/runtime/postgres-ca.crt"},
-            )
 
     def test_write_build_info_does_not_reference_removed_postgres_ca_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -1652,27 +1652,29 @@ upload, download, share, preview, and media requests go directly to the VM
 FastAPI service. Normal hosted requests do not connect to PostgreSQL from the
 phone.
 
-The VM owns the single DATABASE_URL used by server-side processes. Keep the
-canonical URL in the VM's private core/utils/env.py/service environment. The
-Android builder reads that same DATABASE_URL from the local-only
-core/utils/env.py and packages it with SECRET_KEY for the embedded fallback;
-there is no separate Android database setting or runtime-injection step.
+The VM owns the single `DATABASE_URL` used by server-side processes. Keep
+the same canonical URL in the VM's private `core/utils/env.py` and the Android
+build machine's local-only `core/utils/env.py`. Do not create a separate
+Android database setting.
+
+Because Android's embedded local API connects directly to PostgreSQL, that
+single URL must use a VM PostgreSQL hostname/IP reachable from both the VM and
+the phone. A URL containing `127.0.0.1` or `localhost` is invalid in the APK:
+on the phone it points back to the phone. PostgreSQL must listen on the
+reachable interface, the firewall must permit the phone to connect, and
+PostgreSQL must present a trusted TLS certificate valid for that hostname.
+The Android builder checks the actual PostgreSQL TLS endpoint before running
+Gradle and stops immediately with an explanation if it is unreachable or uses
+loopback. A private VPN address is preferable to exposing PostgreSQL publicly.
 
 When the VM API process is unavailable, Android can start its embedded
 FastAPI fallback. This is an API-process fallback, not a database replica or
 full offline mode: it still connects from the phone to the same VM PostgreSQL
-database and uses Discord storage. The database endpoint in DATABASE_URL
-must therefore be reachable from the phone, with the database firewall and
-TLS configuration permitting that connection. The APK includes both
-DATABASE_URL and SECRET_KEY so the fallback can start without external
-runtime injection. These values are extractable from the APK; keep the APK
-private and do not distribute it to untrusted devices.
+database and uses Discord storage. The APK includes both `DATABASE_URL` and
+`SECRET_KEY` so the fallback can start without external runtime injection.
+These values are extractable from the APK; keep the APK private and do not
+distribute it to untrusted devices.
 
-The Android builder parses the literal DATABASE_URL, SECRET_KEY,
-GOOGLE_API_KEY, DISCORD_TOKEN, and DISCORD_FILE_DUMP_IDS assignments
-from the local-only core/utils/env.py. It verifies that the completed APK
-contains the required PostgreSQL URL and signing key, while excluding legacy
-Android-specific database URLs and CA file paths.
 
 The Android WebView enables JavaScript and DOM storage; IndexedDB remains the
 frontend's local directory/clipboard cache and is separate from backend

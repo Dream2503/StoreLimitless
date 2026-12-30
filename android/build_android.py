@@ -11,9 +11,13 @@ from __future__ import annotations
 import ast
 import filecmp
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
+import socket
+import ssl
+import struct
 import subprocess
 import sys
 import time
@@ -21,6 +25,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_DIR = ROOT / "android"
@@ -115,6 +120,79 @@ def load_environment() -> dict[str, str | list[int]]:
         raise SystemExit("Configure DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS for the embedded Android fallback.")
     return config
 
+
+
+
+
+def validate_android_database_url(database_url: str) -> tuple[str, int]:
+    """Require the one shared DATABASE_URL to name a host reachable off-device."""
+    try:
+        parsed = urlsplit(database_url.strip())
+        host = parsed.hostname or ""
+        port = parsed.port or 5432
+    except ValueError as error:
+        raise SystemExit("DATABASE_URL contains an invalid PostgreSQL host or port.") from error
+
+    if parsed.scheme not in {"postgres", "postgresql"} or not host:
+        raise SystemExit("DATABASE_URL must be a PostgreSQL URL with a hostname.")
+
+    normalized_host = host.rstrip(".").lower()
+    is_loopback = (
+        normalized_host in {"localhost", "localhost.localdomain"}
+        or normalized_host.endswith(".localhost")
+    )
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
+        except ValueError:
+            pass
+    if is_loopback:
+        raise SystemExit(
+            f"DATABASE_URL points to {host}:{port}. On Android, 127.0.0.1/localhost "
+            "means the phone itself, not your VM. Set the single shared DATABASE_URL "
+            "to the VM's PostgreSQL hostname/IP reachable from both the VM and phone. "
+            "PostgreSQL must listen on that interface and the network firewall must "
+            "allow the phone to reach its port."
+        )
+
+    ssl_mode = str(parse_qs(parsed.query).get("sslmode", ["require"])[0]).lower()
+    if ssl_mode in {"disable", "allow", "prefer"}:
+        raise SystemExit(
+            "Android PostgreSQL connections require verified TLS. Use a trusted "
+            "certificate valid for the DATABASE_URL hostname."
+        )
+    return host, port
+
+
+def verify_android_postgres_tls(database_url: str) -> None:
+    """Verify PostgreSQL TCP reachability and the TLS certificate before Gradle runs."""
+    host, port = validate_android_database_url(database_url)
+    try:
+        try:
+            import certifi
+            context = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            context = ssl.create_default_context()
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+
+        with socket.create_connection((host, port), timeout=10) as raw_socket:
+            raw_socket.settimeout(10)
+            # PostgreSQL uses its SSLRequest packet before the TLS handshake.
+            raw_socket.sendall(struct.pack("!II", 8, 80877103))
+            if raw_socket.recv(1) != b"S":
+                raise ssl.SSLError("PostgreSQL did not accept an SSL connection")
+            with context.wrap_socket(raw_socket, server_hostname=host) as secure_socket:
+                if not secure_socket.getpeercert(binary_form=True):
+                    raise ssl.SSLError("PostgreSQL did not present a TLS certificate")
+    except (OSError, ssl.SSLError, TimeoutError) as error:
+        raise SystemExit(
+            f"Could not verify PostgreSQL TLS at {host}:{port}. Ensure PostgreSQL "
+            "listens on a network interface reachable from both this build machine "
+            "and the Android phone, the firewall permits TCP access, and the server "
+            "certificate is trusted and valid for this hostname. "
+            f"Connection check: {error}"
+        ) from error
 
 
 
@@ -437,6 +515,11 @@ def main() -> int:
         )
 
     config = load_environment()
+    # The Android embedded API connects directly to PostgreSQL. Never package a
+    # desktop loopback URL that resolves to the Android device itself.
+    verify_android_postgres_tls(str(config["DATABASE_URL"]))
+    database_host, database_port = validate_android_database_url(str(config["DATABASE_URL"]))
+    print(f"==> Verified shared PostgreSQL endpoint for Android: {database_host}:{database_port} (TLS)")
 
     GENERATED_RUNTIME_ASSETS.mkdir(parents=True, exist_ok=True)
     prepare_directory_preview_migration_asset()
