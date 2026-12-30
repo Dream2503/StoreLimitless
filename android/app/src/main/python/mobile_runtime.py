@@ -88,7 +88,7 @@ def _configure_local_cors(application: Any) -> None:
     # backend.server.app already installs CORS for the hosted Vercel origin.
     # Extend that middleware instead of skipping local origins or stacking
     # competing CORS layers around the same FastAPI app.
-    options = existing.options
+    options = existing.kwargs
     options["allow_origins"] = list(dict.fromkeys([
         *options.get("allow_origins", []),
         *local_origins,
