@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
 # Configure Caddy as the public HTTPS/HTTP edge for the fixed VM origin.
-# Public endpoints:
+# Public endpoint:
 #   https://<ip-dashes>.sslip.io:8000 -> FastAPI on 127.0.0.1:8001
-#   https://<ip-dashes>.sslip.io:5173 -> React frontend on 127.0.0.1:5174
+#
+# The React frontend remains deployed independently on Vercel; this VM does
+# not build, host, or expose frontend assets.
 #
 # Run on the VM from the StoreLimitless repository root. The same derived
 # origin token is installed for Caddy and injected into the CDN Worker when
@@ -23,10 +25,10 @@ die() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ -f "$ENV_FILE" ]] || die "Missing $ENV_FILE. Run this from the StoreLimitless repository with its local env.py."
 [[ "$(id -u)" -eq 0 ]] || die "Run with sudo: sudo bash scripts/internal/setup-vm-origin.sh"
 
-# Reject an old CLOUD process that still owns public :8000/:5173. Caddy's
-# own listeners are safe on reruns; any other process must be stopped first.
+# Reject an old CLOUD process that still owns the public API port 8000.
+# Caddy's own listener is safe on reruns; any other process must be stopped first.
 if command -v ss >/dev/null 2>&1; then
-    for port in 8000 5173; do
+    for port in 8000; do
         listeners="$(ss -H -ltnp "sport = :$port" 2>/dev/null || true)"
         conflicts="$(printf '%s\n' "$listeners" | grep -v 'users:(("caddy"' || true)"
         if [[ -n "$conflicts" ]]; then
@@ -115,9 +117,6 @@ https://$ORIGIN_HOST:8000 {
     reverse_proxy 127.0.0.1:8001
 }
 
-https://$ORIGIN_HOST:5173 {
-    reverse_proxy 127.0.0.1:5174
-}
 EOF
 
 touch /etc/caddy/Caddyfile
@@ -137,13 +136,12 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
     ufw allow 80/tcp
     ufw allow 443/tcp
     ufw allow 8000/tcp
-    ufw allow 5173/tcp
 fi
 
 log "VM origin proxy configured"
 printf 'Public FastAPI: https://%s:8000 (Caddy TLS -> 127.0.0.1:8001)\n' "$ORIGIN_HOST"
-printf 'Public frontend: https://%s:5173 (Caddy TLS -> 127.0.0.1:5174)\n' "$ORIGIN_HOST"
+printf 'Frontend: https://storelimitless.vercel.app (hosted independently on Vercel)\n'
 printf 'Certificate issuance requires inbound TCP ports 80 and 443.\n'
-printf 'Also allow inbound TCP ports 8000 and 5173 in your VM provider firewall.\n'
+printf 'Also allow inbound TCP port 8000 in your VM provider firewall.\n'
 printf 'The origin token is installed privately at /etc/storelimitless/origin.env.\n'
 printf 'Now run ./build.sh proxy to deploy the Worker with the matching origin token.\n'
