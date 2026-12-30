@@ -12,7 +12,6 @@ from shutil import which
 from signal import SIGTERM
 from subprocess import DEVNULL, STDOUT, Popen, run as subprocess_run
 from tempfile import gettempdir, mkdtemp
-from time import monotonic
 from threading import Event, Thread
 from typing import cast
 from urllib.error import HTTPError, URLError
@@ -216,37 +215,13 @@ async def main() -> None:
     server: Server | None = None
     server_task: Task[None] | None = None
     registration_task: Task[None] | None = None
-    tunnel_monitor_task: Task[None] | None = None
+    tunnel_task: Task[tuple[Popen[str], str]] | None = None
     tunnel_stop: Event | None = None
     cloudflare_processes: list[Popen[str]] = []
     discord_thread: Thread | None = None
     browser_setup_thread: Thread | None = None
     discord_started: bool = False
     restart_requested: bool = False
-    terminal_prompt_state: dict[str, str | bool] = {
-        "active": False,
-        "prompt": "StoreLimitless> ",
-    }
-
-    def print_terminal_status(message: str) -> None:
-        """Print background status updates without swallowing the interactive prompt."""
-        if sys.stdout.isatty() and terminal_prompt_state["active"]:
-            print(f"\r\n{message}", flush=True)
-            prompt_text = str(terminal_prompt_state["prompt"])
-            if prompt_text:
-                print(prompt_text, end="", flush=True)
-            return
-        print(message, flush=True)
-
-    def read_terminal_command(prompt: str) -> str:
-        """Draw the prompt before marking the input line available for status updates."""
-        if prompt:
-            print(prompt, end="", flush=True)
-        terminal_prompt_state["active"] = True
-        try:
-            return input().strip().lower()
-        finally:
-            terminal_prompt_state["active"] = False
 
     try:
         # The managed Chromium cache and installer are shared with directory
@@ -271,13 +246,19 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # Anonymous, randomly generated Cloudflare Quick Tunnel only.
+            # Bind Uvicorn before starting cloudflared; never publish a URL whose
+            # local upstream is still waiting for port 8000 to start.
             api_url = "http://127.0.0.1:8000"
             website_url = "https://storelimitless.vercel.app"
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
             app.add_middleware(
                 CORSMiddleware,
+                # The hosted frontend sends authenticated file chunks directly to this
+                # Quick Tunnel, so its production origin must be allowed here. The stable
+                # CDN Worker also redirects public byte-range streams to this tunnel;
+                # browsers can send Origin: null on those preflights, so keep null allowed too.
+                # Protected endpoints still enforce their bearer/share-token authorization.
                 allow_origins=[website_url, "null"],
                 allow_credentials=True,
                 allow_methods=["*"],
@@ -349,95 +330,54 @@ async def main() -> None:
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
 
         if HOST == "CLOUD":
-            async def publish_healthy_tunnel(tunnel_url: str) -> None:
-                """Publish a candidate immediately and activate only after public health succeeds."""
-                candidate_registered = False
-                while tunnel_stop is None or not tunnel_stop.is_set():
+            tunnel_stop = Event()
+            tunnel_task = create_task(to_thread(
+                start_cloudflare_tunnel, api_url, "API", stop_event=tunnel_stop,
+            ))
+            try:
+                api_tunnel, public_api_url = await shield(tunnel_task)
+            except CancelledError:
+                tunnel_stop.set()
+                result = await gather(tunnel_task, return_exceptions=True)
+                if result and isinstance(result[0], tuple):
+                    stop_process(result[0][0], timeout=2)
+                raise
+            cloudflare_processes.append(api_tunnel)
+
+            # A Quick Tunnel URL can appear before its Cloudflare edge can reach
+            # the local API. Do not fail all backend startup for that propagation
+            # delay; retry health and publish only after the public API is healthy.
+            api_url = public_api_url
+            environ["STORELIMITLESS_API_URL"] = api_url
+            environ["VITE_API_URL"] = api_url
+
+            async def publish_healthy_tunnel() -> None:
+                while True:
                     if server_task is None or server_task.done():
+                        if server_task is not None:
+                            await server_task
                         return
-                    if not candidate_registered:
-                        candidate_registered = await to_thread(
-                            register_cloudflare_backend_tunnel, tunnel_url, healthy=False,
-                        )
-                    if await to_thread(_http_ready, f"{tunnel_url}/health"):
-                        if await to_thread(
-                            register_cloudflare_backend_tunnel, tunnel_url, healthy=True,
-                        ):
+
+                    if await to_thread(_http_ready, f"{api_url}/health"):
+                        if await to_thread(register_cloudflare_backend_tunnel, api_url):
                             write_log(
                                 "INFO", Database, "LIFECYCLE", "server",
-                                "Quick Tunnel passed public health and was activated",
+                                "Healthy Cloudflare tunnel registered; hosted clients can switch to the new endpoint",
                             )
-                            print_terminal_status(f"Quick Tunnel (active): {tunnel_url}")
                             return
-                    await sleep(1)
+                        # Health is ready, but Worker registration can fail independently.
+                        await sleep(5)
+                    else:
+                        await sleep(1)
 
-            tunnel_stop = Event()
-
-            async def supervise_cloudflare_tunnel() -> None:
-                """Provision and supervise random Quick Tunnels without blocking API startup."""
-                nonlocal api_url, registration_task
-                while not tunnel_stop.is_set():
-                    try:
-                        tunnel_process, tunnel_url = await to_thread(
-                            start_cloudflare_tunnel,
-                            "http://127.0.0.1:8000",
-                            "API",
-                            stop_event=tunnel_stop,
-                        )
-                    except InterruptedError:
-                        return
-                    except Exception as error:
-                        write_log(
-                            "WARNING", Database, "LIFECYCLE", "server",
-                            f"Could not provision Quick Tunnel ({type(error).__name__}); retrying in 3 seconds",
-                        )
-                        await sleep(3)
-                        continue
-
-                    cloudflare_processes.append(tunnel_process)
-                    api_url = tunnel_url
-                    environ["STORELIMITLESS_API_URL"] = api_url
-                    environ["VITE_API_URL"] = api_url
-
-                    registration_task = create_task(
-                        publish_healthy_tunnel(tunnel_url),
-                        name="storelimitless-tunnel-registration",
-                    )
-                    write_log(
-                        "INFO", Database, "LIFECYCLE", "server",
-                        "Random Quick Tunnel created; publishing candidate and checking public health in background",
-                    )
-                    print_terminal_status(f"Quick Tunnel (pending): {tunnel_url}")
-
-                    while not tunnel_stop.is_set() and tunnel_process.poll() is None:
-                        await sleep(2)
-
-                    if registration_task is not None and not registration_task.done():
-                        registration_task.cancel()
-                        await gather(registration_task, return_exceptions=True)
-
-                    if tunnel_stop.is_set():
-                        return
-
-                    write_log(
-                        "WARNING", Database, "LIFECYCLE", "server",
-                        f"Quick Tunnel process exited (code={tunnel_process.returncode}); creating a new random tunnel",
-                    )
-                    print_terminal_status(
-                        f"Quick Tunnel stopped (exit code={tunnel_process.returncode}); provisioning a fresh random tunnel"
-                    )
-
-            tunnel_monitor_task = create_task(
-                supervise_cloudflare_tunnel(),
-                name="storelimitless-tunnel-supervisor",
+            registration_task = create_task(
+                publish_healthy_tunnel(),
+                name="storelimitless-healthy-tunnel-registration",
             )
-
-
             write_log(
                 "INFO", Database, "LIFECYCLE", "server",
-                "Random Quick Tunnel provisioning and health activation continue in the background",
+                "Quick Tunnel provisioned; public health and registry publication are retrying in the background",
             )
-
 
         if HOST == "LOCAL":
             if frozen:
@@ -501,21 +441,26 @@ async def main() -> None:
 
         discord_thread.start()
         discord_started = True
-        write_log(
-            "INFO", Database, "LIFECYCLE", "server",
-            "HTTP API startup completed; Discord gateway connection continues in background",
-        )
 
         try:
-            if HOST == "CLOUD":
-                endpoints: list[tuple[str, str]] = [
-                    ("Backend API", "random Quick Tunnel provisioning in background"),
-                    ("Quick Tunnel", "waiting for generated trycloudflare.com URL"),
-                    ("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"),
-                ]
-            else:
-                endpoints = [("FastAPI", api_url)]
+            while not Discord.ready:
+                if server_task.done():
+                    await server_task
+
+                if Discord.startup_error is not None:
+                    raise RuntimeError("Discord failed to initialize") from Discord.startup_error
+
+                if discord_started and discord_thread is not None and not discord_thread.is_alive():
+                    raise RuntimeError("Discord client stopped before becoming ready")
+
+                await sleep(0.1)
+
+            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, and Discord startup completed")
+            endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
+            if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
+            if HOST == "CLOUD":
+                endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
 
             endpoints.append(("Website", website_url))
 
@@ -531,8 +476,7 @@ async def main() -> None:
             while True:
                 try:
                     prompt: str = "" if server_mode else "StoreLimitless> "
-                    terminal_prompt_state["prompt"] = prompt
-                    command: str = await to_thread(read_terminal_command, prompt)
+                    command: str = (await to_thread(input, prompt)).strip().lower()
 
                     if command == "server":
                         server_mode = not server_mode
@@ -572,16 +516,16 @@ async def main() -> None:
         if frontend_server is not None:
             frontend_server.should_exit = True
 
-        if tunnel_stop is not None:
-            tunnel_stop.set()
-
-        if tunnel_monitor_task is not None:
-            tunnel_monitor_task.cancel()
-            await gather(tunnel_monitor_task, return_exceptions=True)
-
         if registration_task is not None:
             registration_task.cancel()
             await gather(registration_task, return_exceptions=True)
+
+        if tunnel_task is not None and not tunnel_task.done():
+            if tunnel_stop is not None:
+                tunnel_stop.set()
+            result = await gather(tunnel_task, return_exceptions=True)
+            if result and isinstance(result[0], tuple):
+                stop_process(result[0][0], timeout=2)
 
         background_tasks: list[Task[None]] = [task for task in (server_task, frontend_task) if task is not None]
 
