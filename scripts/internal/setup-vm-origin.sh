@@ -103,7 +103,7 @@ https://$ORIGIN_HOST:8000 {
     reverse_proxy 127.0.0.1:8001
 }
 
-http://$ORIGIN_HOST:5173 {
+https://$ORIGIN_HOST:5173 {
     reverse_proxy 127.0.0.1:5174
 }
 EOF
