@@ -64,7 +64,7 @@ def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
     assert "window.setInterval" not in entry
     assert "visibilitychange" not in entry
     assert "pageshow" not in entry
-    assert "await initializeApiUrl();" in entry
+    assert "await initializeApiUrlUntilReady();" in entry
 
 
 def test_upload_retry_probes_existing_backend_before_forced_registry_discovery():
@@ -78,3 +78,16 @@ def test_upload_retry_probes_existing_backend_before_forced_registry_discovery()
 
 
 
+
+
+
+def test_hosted_startup_retries_discovery_until_a_quick_tunnel_is_active():
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    startup = api.split("export async function initializeApiUrlUntilReady", 1)[1].split(
+        "export function", 1
+    )[0]
+    assert "while (!signal?.aborted)" in startup
+    assert "initializeApiUrl({force: true})" in startup
+    assert "if (activeTunnelOrigin) return activeTunnelOrigin" in startup
+    assert "Math.min(delayMs * 1.5, 5000)" in startup
+    assert "response.status === 503" in api
