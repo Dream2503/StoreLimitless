@@ -129,7 +129,7 @@ fi
 
 log "VM origin proxy configured"
 printf 'Public FastAPI: https://%s:8000 (Caddy TLS -> 127.0.0.1:8001)\n' "$ORIGIN_HOST"
-printf 'Public frontend: http://%s:5173 (Caddy -> 127.0.0.1:5174)\n' "$ORIGIN_HOST"
+printf 'Public frontend: https://%s:5173 (Caddy TLS -> 127.0.0.1:5174)\n' "$ORIGIN_HOST"
 printf 'Certificate issuance requires inbound TCP port 80.\n'
 printf 'Also allow inbound TCP ports 8000 and 5173 in your VM provider firewall.\n'
 printf 'The origin token is installed privately at /etc/storelimitless/origin.env.\n'
