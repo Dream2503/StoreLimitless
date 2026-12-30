@@ -99,3 +99,12 @@ def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
     assert "initializeApiUrl({force: true})" in recovery
     assert "RECOVERY_INTERVAL_MS" in recovery
     assert "response.status === 503" in api
+
+
+def test_cloud_and_local_host_configuration_branches_are_mutually_exclusive():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    cloud_start = source.index('        if HOST == "CLOUD":')
+    local_branch = source.index('        elif HOST == "LOCAL":', cloud_start)
+    unsupported = source.index('raise ValueError(f"Unsupported HOST configuration:', local_branch)
+    assert cloud_start < local_branch < unsupported
+    assert source.count('        elif HOST == "LOCAL":') == 1
