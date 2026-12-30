@@ -1647,6 +1647,21 @@ lifecycle in the Android app process.
 Android supports two selectable API-host modes:
 
 - **Cloud mode:** the bundled React UI and all API/media requests use the VM's direct HTTPS FastAPI service.
+- **Local mode:** the app starts its embedded FastAPI backend on the Android device, and the WebView uses the local loopback API.
+
+Both modes use the same VM PostgreSQL database. The VM can keep its private `DATABASE_URL` (including `127.0.0.1` when PostgreSQL is on the same VM). The Android build needs a network-reachable PostgreSQL address for that same database, supplied without changing the VM's environment file:
+
+```bash
+STORELIMITLESS_ANDROID_DATABASE_URL='postgresql://[user]:[password]@[VM_REACHABLE_HOST]:5432/[database]?sslmode=verify-full' ./build.sh android
+```
+
+Replace the placeholders with the existing VM database credentials and a hostname/IP reachable from the phone. The PostgreSQL TLS certificate must be valid for that hostname, and the VM firewall/PostgreSQL access rules must permit the phone to connect. The override is only used to build the Android APK; it does not change the VM backend's own `DATABASE_URL`. Both connection URLs must resolve to the **same PostgreSQL instance and database**, not separate databases. The APK includes the embedded backend's database credentials, so keep the APK private.
+
+
+
+Android supports two selectable API-host modes:
+
+- **Cloud mode:** the bundled React UI and all API/media requests use the VM's direct HTTPS FastAPI service.
 - **Local mode:** the app starts its embedded FastAPI backend and frontend on the Android device, and the WebView uses the local loopback API.
 
 Both modes use the same VM PostgreSQL database configured by the single DATABASE_URL. Local mode changes where FastAPI runs; it does not create an on-device database or a separate data store. The Android builder validates that DATABASE_URL is not localhost/loopback and checks PostgreSQL TLS reachability before packaging the local backend configuration.
