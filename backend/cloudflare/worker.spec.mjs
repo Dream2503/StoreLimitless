@@ -165,3 +165,13 @@ test("public media stays on the last healthy tunnel until candidate promotion", 
   assert.equal(response.status, 307);
   assert.equal(response.headers.get("Location"), API_ORIGIN + "/public/stream/0123456789abcdef?external=1");
 });
+
+
+
+test("empty current-upstream returns 503 until first Quick Tunnel is registered", async () => {
+  const response = await worker.fetch(new Request(
+    "https://cdn.storelimitless.workers.dev/api/current-upstream"
+  ), environment({}));
+  assert.equal(response.status, 503);
+});
+
