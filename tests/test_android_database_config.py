@@ -51,6 +51,25 @@ def test_android_build_rewrites_loopback_to_vm_public_ip_and_preserves_credentia
     assert BUILDER.validate_android_database_url(config["DATABASE_URL"]) == ("129.203.43.21", 5432)
 
 
+def test_android_uses_exact_configured_vm_public_ip_without_rewriting(tmp_path, monkeypatch):
+    env_file = tmp_path / "env.py"
+    database_url = (
+        "postgresql://storelimitless_app:p%3B%27@129.203.43.21:5432/"
+        "storelimitless?sslmode=require"
+    )
+    env_file.write_text(
+        f'DATABASE_URL = "{database_url}"\\n'
+        'SECRET_KEY = "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"\\n'
+        'DISCORD_TOKEN = "discord-token"\\n'
+        'DISCORD_FILE_DUMP_IDS = [123456789]\\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(BUILDER, "ENV_FILE", env_file)
+    config = BUILDER.load_environment()
+    assert config["DATABASE_URL"] == database_url
+    assert BUILDER.validate_android_database_url(config["DATABASE_URL"]) == ("129.203.43.21", 5432)
+
+
 def test_android_build_keeps_existing_non_loopback_database_host(tmp_path, monkeypatch):
     env_file = tmp_path / "env.py"
     env_file.write_text(
