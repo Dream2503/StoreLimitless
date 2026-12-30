@@ -78,7 +78,6 @@ if not ipaddress.IPv4Address(VM_PUBLIC_IP).is_global:
 
 origin_host = VM_PUBLIC_IP.replace(".", "-") + ".sslip.io"
 VM_API_ORIGIN = f"https://{origin_host}:8000"
-VM_FRONTEND_ORIGIN = f"https://{origin_host}:5173"
 def api(method: str, path: str, body=None, content_type: str = "application/json"):
     headers = {"Content-Type": content_type}
     if CLOUDFLARE_EMAIL:
@@ -117,7 +116,6 @@ migration_tag = existing.get("migration_tag")
 
 bindings = [
     {"type": "plain_text", "name": "VM_API_ORIGIN", "text": VM_API_ORIGIN},
-    {"type": "plain_text", "name": "VM_FRONTEND_ORIGIN", "text": VM_FRONTEND_ORIGIN},
     {"type": "secret_text", "name": "ORIGIN_AUTH_TOKEN", "text": ORIGIN_AUTH_TOKEN},
 ]
 metadata = {
@@ -161,6 +159,6 @@ api(
 )
 print("Deployed https://cdn.storelimitless.workers.dev")
 print(f"VM FastAPI origin : {VM_API_ORIGIN}")
-print(f"VM frontend origin: {VM_FRONTEND_ORIGIN}")
+print("Vercel frontend   : https://storelimitless.vercel.app (not deployed by this script)")
 print("Cloudflare credentials were read from core/utils/env.py and were not printed.")
 print("The VM origin authorization token was derived from SECRET_KEY and was not printed.")
