@@ -130,7 +130,7 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     assert "return null" in source
 
 
-def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
+def test_android_keeps_selectable_local_and_cloud_api_modes_on_one_vm_database():
     activity = (
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
@@ -160,16 +160,16 @@ def test_android_always_uses_the_vm_database_and_never_starts_local_servers():
     assert "BackendSelection.discoverHosted()" in startup
     assert "BackendSelection.select(this, selected)" in startup
     assert "showStartupFailure" in startup and "VM backend is unavailable" in startup
-    assert "EmbeddedPythonRuntime.start" not in startup
+    assert "EmbeddedPythonRuntime.start(this)" in startup
     assert "BackendSelection.LOCAL_API" not in activity
-    assert "val isRemote: Boolean get() = true" in backend
+    assert "val isRemote: Boolean get() = apiBase != LOCAL_API" in backend
     assert '.getBoolean(REMOTE, true)' in backend
     assert '.putBoolean(REMOTE, true)' in backend
     assert "Android always uses the VM HTTPS API" in runtime
     assert 'exclude("core/utils/env.py")' in gradle
-    assert "EmbeddedPythonRuntime.start" not in foreground
-    assert "EmbeddedPythonRuntime.start" not in job
-    assert "requestBackendSwitch" not in activity
+    assert "EmbeddedPythonRuntime.start" in foreground
+    assert "EmbeddedPythonRuntime.start" in job
+    assert "requestBackendSwitch" in activity
     assert "127.0.0.1:5432" not in activity
 
 

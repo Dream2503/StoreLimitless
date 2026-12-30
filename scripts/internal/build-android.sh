@@ -2,8 +2,9 @@
 #
 # StoreLimitless Android release builder for Ubuntu/Debian Linux.
 # Installs/downloads missing build tools, installs Android SDK packages,
-# and writes build/releases/android/StoreLimitless.apk. Android talks to the VM API;
-# no local database configuration or server credential is required.
+# builds from local core/utils/env.py, and writes build/releases/android/StoreLimitless.apk.
+#
+# core/utils/env.py is parsed by android/build_android.py; this script never sources it.
 
 set -Eeuo pipefail
 
@@ -31,6 +32,7 @@ on_error() {
 trap on_error ERR
 
 [[ "$(uname -s)" == "Linux" ]] || die "This script currently supports Linux (Ubuntu/Debian)."
+[[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py. Run this from a complete StoreLimitless checkout."
 [[ -f "$ROOT/android/build_android.py" ]] || die "Missing android/build_android.py. Pull the latest main branch."
 mkdir -p "$LOCAL_OPT" "$DOWNLOAD_CACHE"
 
@@ -313,6 +315,17 @@ fi
 [[ -d "$SDK_ROOT/platforms/${ANDROID_PLATFORM}" ]] || die "Android SDK platform ${ANDROID_PLATFORM} was not installed."
 [[ -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}" ]] || die "Android Build Tools ${ANDROID_BUILD_TOOLS} were not installed."
 
+# Build using the local env.py literals
+log "Checking local environment source"
+"$PYTHON_BIN" - <<'PY'
+from pathlib import Path
+path = Path("core/utils/env.py")
+if not path.is_file():
+    raise SystemExit("core/utils/env.py is missing.")
+compile(path.read_text(encoding="utf-8"), str(path), "exec")
+print("core/utils/env.py exists and has valid Python syntax.")
+PY
+
 log "Building StoreLimitless Android release"
 cd "$ROOT"
 
@@ -341,11 +354,15 @@ with zipfile.ZipFile(apk) as archive:
     import json
     mobile_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
     forbidden = {
-        "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
-        "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
+        "ANDROID_DATABASE_URL", "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
     }
     if forbidden.intersection(mobile_config):
-        raise SystemExit("APK must not contain VM database credentials or server signing secrets.")
+        raise SystemExit("APK contains an unsupported legacy Android database setting or CA path.")
+    database_url = str(mobile_config.get("DATABASE_URL", "")).strip()
+    if not database_url.startswith(("postgresql://", "postgres://")):
+        raise SystemExit("APK is missing its bundled PostgreSQL DATABASE_URL.")
+    if len(str(mobile_config.get("SECRET_KEY", ""))) < 32:
+        raise SystemExit("APK is missing its bundled SECRET_KEY.")
     if "assets/runtime/postgres-ca.crt" in names:
         raise SystemExit("APK must not contain the VM PostgreSQL CA certificate.")
 
@@ -362,7 +379,7 @@ with zipfile.ZipFile(apk) as archive:
 
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")
-print("APK archive, ARM64 runtime, and server-credential exclusion verified.")
+print("APK archive, ARM64 runtime, and bundled PostgreSQL configuration verified.")
 PY
 
 APK_SIZE="$(du -h "$APK" | awk '{print $1}')"
@@ -374,4 +391,4 @@ printf 'APK:    %s\n' "$APK"
 printf 'Size:   %s\n' "$APK_SIZE"
 printf 'SHA256: %s\n' "$APK_SHA256"
 printf '\nInstall with:\n  adb install -r "%s"\n' "$APK"
-printf '\nAndroid uses the VM HTTPS API; no PostgreSQL credentials or server signing key are bundled.\n'
+printf '\nThe APK includes DATABASE_URL and SECRET_KEY from core/utils/env.py. Keep this APK private.\n'

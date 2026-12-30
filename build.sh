@@ -550,12 +550,14 @@ try:
             raise SystemExit(f"APK is missing required entries: {', '.join(sorted(missing))}")
         import json
         mobile_config = json.loads(apk.read("assets/runtime/mobile-env.json"))
-        forbidden = {
-            "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
-            "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
-        }
+        forbidden = {"ANDROID_DATABASE_URL", "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH"}
         if forbidden.intersection(mobile_config):
-            raise SystemExit("APK must not contain VM database credentials or server signing secrets.")
+            raise SystemExit("APK contains an unsupported legacy Android database setting or CA path.")
+        database_url = str(mobile_config.get("DATABASE_URL", "")).strip()
+        if not database_url.startswith(("postgresql://", "postgres://")):
+            raise SystemExit("APK is missing its bundled VM PostgreSQL DATABASE_URL.")
+        if len(str(mobile_config.get("SECRET_KEY", ""))) < 32:
+            raise SystemExit("APK is missing its bundled SECRET_KEY.")
         if "assets/runtime/postgres-ca.crt" in names:
             raise SystemExit("APK must not contain PostgreSQL CA material.")
         build_info = json.loads(apk.read("assets/runtime/build-info.json"))
@@ -573,7 +575,7 @@ try:
 except zipfile.BadZipFile as error:
     raise SystemExit(f"Android APK is not a valid ZIP/APK archive: {error}") from error
 
-print("Android APK, VM-credential exclusion, runtime configuration, and ARM64 runtime verified.")
+print("Android APK, VM PostgreSQL configuration, runtime configuration, and ARM64 runtime verified.")
 PY
 }
 

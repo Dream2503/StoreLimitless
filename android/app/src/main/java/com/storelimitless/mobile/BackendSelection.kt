@@ -12,30 +12,28 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-/** Android always uses the VM FastAPI API; the VM alone owns the PostgreSQL connection. */
+/** Choose one backend at startup. Remote native calls and APK-owned UI use the VM directly. */
 internal object BackendSelection {
+    const val LOCAL_API = "http://127.0.0.1:8000"
+    private const val LOCAL_FRONTEND = "http://127.0.0.1:5173"
     private const val HOSTED_FRONTEND = "https://129-203-43-21.sslip.io:8000"
     private const val HEALTH = "$HOSTED_FRONTEND/health"
     private const val PREFS = "storelimitless_backend"
     private const val REMOTE = "remote"
-    @Volatile var apiBase: String = HOSTED_FRONTEND
+    @Volatile var apiBase: String = LOCAL_API
         private set
 
-    val isRemote: Boolean get() = true
-    val frontendOrigin: String get() = HOSTED_FRONTEND
+    val isRemote: Boolean get() = apiBase != LOCAL_API
+    val frontendOrigin: String get() = if (isRemote) HOSTED_FRONTEND else LOCAL_FRONTEND
 
-    /** Read the previous APK mode once so obsolete local jobs are marked interrupted. */
     fun wasRemote(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REMOTE, true)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REMOTE, false)
 
     fun select(context: Context, origin: String) {
-        require(validatedHostedOrigin(origin) == origin) {
-            "StoreLimitless Android must use the VM HTTPS backend."
-        }
+        require(origin == LOCAL_API || validatedHostedOrigin(origin) == origin)
         apiBase = origin
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(REMOTE, true)
-            .commit()
+            .putBoolean(REMOTE, isRemote).commit()
     }
 
     private fun validatedHostedOrigin(value: String): String? {
@@ -77,7 +75,7 @@ internal object BackendSelection {
                 origin
             } else null
         } catch (error: Exception) {
-            Log.i("StoreLimitlessMobile", "Direct VM backend unavailable: " + error.javaClass.simpleName)
+            Log.i("StoreLimitlessMobile", "Direct VM backend unavailable: ${error.javaClass.simpleName}")
             null
         }
     }
@@ -97,6 +95,7 @@ internal object BackendSelection {
 
     fun refreshStreamOrigin(context: Context, uri: Uri): Boolean {
         if (isStreamUrl(uri)) return true
+        if (!isRemote) return false
         val origin = discoverHosted() ?: return false
         if (!matchesOrigin(uri, origin) || !uri.path.orEmpty().startsWith("/public/stream/")) return false
         select(context, origin)
@@ -108,7 +107,7 @@ internal object BackendSelection {
         ByteArrayInputStream("Not found".toByteArray(Charsets.UTF_8))
     )
 
-    /** Serve APK-owned UI under the VM origin. API requests continue to FastAPI. */
+    /** Use only APK-owned HTML/JS under the direct VM origin; no embedded Python server. */
     fun bundledResponse(context: Context, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
         if (!isRemote || !matchesOrigin(uri, HOSTED_FRONTEND)) return null
@@ -116,6 +115,8 @@ internal object BackendSelection {
         if (path.split('/').any { it == "." || it == ".." } ||
             path.contains('\\') || path.contains('\u0000')) return denied()
         val first = path.substringBefore('/')
+        // API and media requests must reach FastAPI on this same VM origin.
+        // Only APK-owned UI documents/config/assets are intercepted locally.
         if (first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")) {
             return null
         }

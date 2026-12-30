@@ -24,10 +24,99 @@ internal object EmbeddedPythonRuntime {
 
     @Synchronized
     fun start(context: Context): PyObject {
-        throw IllegalStateException(
-            "Android always uses the VM HTTPS API and VM PostgreSQL database. " +
-                "The embedded local database backend is disabled."
+        val app = context.applicationContext
+        val config: JSONObject = try {
+            app.assets.open("runtime/mobile-env.json").bufferedReader(Charsets.UTF_8).use { reader ->
+                JSONObject(reader.readText())
+            }
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "Android environment values were not bundled. Run 'python3 android/build_android.py' after configuring core/utils/env.py.",
+                error
+            )
+        }
+        val buildInfo = readBuildInfo(app)
+        val databaseUrl = config.optString("DATABASE_URL").trim()
+        check(databaseUrl.startsWith("postgresql://") || databaseUrl.startsWith("postgres://")) {
+            "This APK is missing a valid bundled DATABASE_URL. Rebuild it with core/utils/env.py configured."
+        }
+        check(config.optString("SECRET_KEY").length >= 32) {
+            "This APK is missing its bundled SECRET_KEY. Rebuild it with core/utils/env.py configured."
+        }
+        val previewMigration = installDirectoryPreviewMigration(app)
+        config.put("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", previewMigration.absolutePath)
+
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(app))
+        }
+
+        val pythonModule = module ?: Python.getInstance().getModule("mobile_runtime").also {
+            module = it
+        }
+
+        val activity = context as? Activity
+            ?: throw IllegalArgumentException("Android's Activity context is required for WebView directory rendering.")
+        val nativeDirectoryRenderer = directoryRenderer ?: AndroidBhadooRenderer().also {
+            directoryRenderer = it
+        }
+        nativeDirectoryRenderer.attach(activity)
+        pythonModule.callAttr("set_android_directory_renderer", nativeDirectoryRenderer)
+        // Use the same visible layout as desktop data/: transfer/, logs.log,
+        // logs.lock. Android's app-specific external
+        // media directory is visible to file managers without broad permissions.
+        val storageRoot = app.externalMediaDirs.firstOrNull()
+            ?: throw IllegalStateException(
+                "Shared Android media storage is unavailable. Check that phone storage is mounted."
+            )
+        check(storageRoot.mkdirs() || storageRoot.isDirectory) {
+            "Could not create StoreLimitless storage at ${storageRoot.absolutePath}."
+        }
+        check(storageRoot.canWrite()) {
+            "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
+        }
+
+        // Older Android builds used a file-based flock lock for logging.
+        // The Android runtime now uses an in-process lock, so remove that
+        // obsolete zero-byte lock file from the visible data directory.
+        File(storageRoot, "logs.lock").delete()
+
+        val transferDirectory = File(storageRoot, "transfer")
+        check(transferDirectory.mkdirs() || transferDirectory.isDirectory) {
+            "Could not create StoreLimitless transfer directory."
+        }
+
+        // Preserve user files, backups, logs, and reusable transfer data from older
+        // layouts. Operational state is volatile process memory and is intentionally
+        // not imported from any legacy on-disk state database.
+        migrateLegacyRuntimeData(app.filesDir, storageRoot, transferDirectory)
+        migratePreviousSharedLayout(storageRoot, transferDirectory)
+
+        // Compare the source-derived backend identity from this APK with the
+        // last successfully started build. If backend code changed, remove
+        // disposable Python/WebView caches before importing any backend module.
+        val backendChanged = prepareRuntimeForBuild(app, transferDirectory, buildInfo)
+        Log.i(
+            TAG,
+            "Runtime build versionCode=${buildInfo.optLong("versionCode")} " +
+                "backendChanged=$backendChanged backend=${buildInfo.getString("backendFingerprint")}"
         )
+
+        // Static frontend assets are packaged with the APK, not user data.
+        // Install them whenever their source fingerprint changes, independent
+        // of the human-readable versionName (which may remain unchanged).
+        val logsDirectory = storageRoot
+        val frontendDirectory = File(app.filesDir, FRONTEND_DIR)
+        installFrontendAssets(app, frontendDirectory, buildInfo.getString("frontendFingerprint"))
+
+        val result = pythonModule.callAttr(
+            "start",
+            storageRoot.absolutePath,
+            frontendDirectory.absolutePath,
+            config.toString(),
+            logsDirectory.absolutePath
+        )
+        Log.i(TAG, "Embedded localhost server start requested: $result")
+        return pythonModule
     }
 
     @Synchronized

@@ -1644,41 +1644,16 @@ lifecycle in the Android app process.
 
 ### Android startup configuration
 
-Android always uses the VM's direct HTTPS FastAPI service. The APK-owned React
-frontend, authentication, file operations, uploads, downloads, shares, previews,
-ZIP requests, and Media3 streams all use that one VM origin. The VM FastAPI
-process owns the only PostgreSQL connection and reads the single server-side
-DATABASE_URL from its private environment.
+Android supports two selectable API-host modes:
 
-The Android app does not connect directly to PostgreSQL and does not start an
-embedded FastAPI/database backend. The APK never contains DATABASE_URL,
-ANDROID_DATABASE_URL, SECRET_KEY, or PostgreSQL certificates. The Android
-build does not need the developer's local core/utils/env.py.
+- **Cloud mode:** the bundled React UI and all API/media requests use the VM's direct HTTPS FastAPI service.
+- **Local mode:** the app starts its embedded FastAPI backend and frontend on the Android device, and the WebView uses the local loopback API.
 
-The Android interface is backed by the same VM database at all times. There is
-no separate Android-local database or local backend mode. If the VM API is
-unavailable, the app displays a retry screen rather than silently starting a
-second backend with a different database. Full offline operation would require
-a genuine on-device database replica and synchronization/conflict handling;
-that subsystem does not exist.
+Both modes use the same VM PostgreSQL database configured by the single DATABASE_URL. Local mode changes where FastAPI runs; it does not create an on-device database or a separate data store. The Android builder validates that DATABASE_URL is not localhost/loopback and checks PostgreSQL TLS reachability before packaging the local backend configuration.
 
-The Android WebView serves APK-owned frontend assets under the VM HTTPS origin,
-so native bridges and same-origin API requests continue to work. Canonical
-public folder/file share URLs on storelimitless.vercel.app are also accepted
-as Android app links and converted to in-app paths; the Activity never loads
-external website HTML into the WebView that owns native bridges.
+The APK includes the DATABASE_URL and SECRET_KEY needed by the embedded local API. Treat the APK as a private credential-bearing artifact and do not distribute it publicly. The app does not switch database endpoints when switching API modes.
 
-### Android VM backend and database
-
-On every launch, MainActivity checks
-https://129-203-43-21.sslip.io:8000/health. The app starts only when the VM
-FastAPI service is healthy. All app API and native requests use that service;
-the VM process uses its private PostgreSQL DATABASE_URL. Android never opens
-port 5432 and never attempts to connect to 127.0.0.1:5432.
-
-If the VM API is unavailable, the app shows its retry screen. Start or restore
-the VM service and retry. Do not add a local database URL, expose PostgreSQL
-directly to the phone, or re-enable an embedded API fallback.
+The selected mode is saved across app restarts. If Cloud mode is selected and the VM is unavailable, Android shows a retry screen. If Local mode is selected, Android starts the embedded API and verifies that it can connect to the same VM PostgreSQL database before exposing the UI.
 
 ### Android-specific backend adaptations
 
