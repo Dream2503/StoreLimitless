@@ -1,4 +1,4 @@
-"""Regression tests for healthy-before-publish Quick Tunnel startup."""
+"""Regression tests for immediate candidate publication and healthy activation."""
 
 from pathlib import Path
 
@@ -12,15 +12,18 @@ def test_cloud_mode_starts_fastapi_before_cloudflare_tunnel():
     assert ready < tunnel
 
 
-def test_public_health_and_registry_registration_retry_in_the_background():
+def test_tunnel_candidate_is_published_before_public_health_verification():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     task = source.index("async def publish_healthy_tunnel")
-    health = source.index('await to_thread(_http_ready, f"{api_url}/health")', task)
-    register = source.index("register_cloudflare_backend_tunnel, api_url", health)
-    scheduled = source.index("registration_task = create_task(", register)
-    assert task < health < register < scheduled
-    assert 'name="storelimitless-healthy-tunnel-registration"' in source
-    assert "within 30 seconds" not in source
+    candidate = source.index("register_cloudflare_backend_tunnel, api_url, healthy=False", task)
+    health = source.index('await to_thread(_http_ready, f"{api_url}/health")', candidate)
+    activation = source.index("register_cloudflare_backend_tunnel, api_url, healthy=True", health)
+    scheduled = source.index("registration_task = create_task(", task)
+    assert task < candidate < health < activation
+    assert scheduled > activation
+    assert 'name="storelimitless-tunnel-registration"' in source
+    assert "await sleep(5)" not in source
+    assert "await sleep(1)" in source
 
 
 def test_frontend_process_is_initialized_before_host_mode_branches():
@@ -31,7 +34,7 @@ def test_frontend_process_is_initialized_before_host_mode_branches():
     assert initialized < local_branch < cleanup
 
 
-def test_recovery_health_checks_the_current_endpoint_until_reachable():
+def test_recovery_discovers_candidate_before_checking_the_previous_tunnel():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     recovery = source.split("async function recoverTunnel", 1)[1].split(
         "export function installApiFetchRecovery", 1
@@ -40,11 +43,22 @@ def test_recovery_health_checks_the_current_endpoint_until_reachable():
     assert 'new URL("/health", origin)' in source
     assert 'probeTunnelHealth(existingOrigin, nativeFetch)' in recovery
     assert 'probeTunnelHealth(candidate, nativeFetch)' in recovery
-    assert recovery.index('probeTunnelHealth(existingOrigin, nativeFetch)') < recovery.index('initializeApiUrl({force: true})')
+    assert recovery.index('initializeApiUrl({force: true})') < recovery.index('probeTunnelHealth(existingOrigin, nativeFetch)')
     assert "RECOVERY_INTERVAL_MS = TUNNEL_DISCOVERY_MIN_INTERVAL_MS" in source
     assert "TUNNEL_DISCOVERY_MIN_INTERVAL_MS = 1000" in source
     assert "while (true)" in recovery
     assert "RECOVERY_WINDOW_MS" not in source
+
+
+def test_discovery_health_checks_candidate_before_switching():
+    source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    discovery = source.split("export async function initializeApiUrl", 1)[1].split(
+        "/**\n * Resolve the API origin for browser-file chunks", 1
+    )[0]
+    assert "payload?.active_api_url" in discovery
+    assert "await probeTunnelHealth(candidateOrigin, probeFetch)" in discovery
+    assert discovery.index("await probeTunnelHealth(candidateOrigin, probeFetch)") < discovery.index("API_URL = candidateOrigin")
+    assert "nativeFetchForRecovery = nativeFetch" in source
 
 
 def test_tunnel_registry_is_not_polled_while_the_api_is_healthy():
