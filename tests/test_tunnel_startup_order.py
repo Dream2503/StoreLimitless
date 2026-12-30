@@ -88,6 +88,10 @@ def test_cloudflare_child_process_is_monitored_and_reprovisioned():
         'if HOST == "LOCAL":', 1
     )[0]
     assert "current_tunnel_process.poll()" in monitor
+    assert '"http://127.0.0.1:8000/health"' in monitor
+    assert 'current_tunnel_url}/health' in monitor
+    assert "unhealthy_since" in monitor
+    assert "monotonic() - unhealthy_since >= 60" in monitor
     assert "start_cloudflare_tunnel" in monitor
     assert "replacement_url" in monitor
     assert "publish_healthy_tunnel(replacement_url)" in monitor
