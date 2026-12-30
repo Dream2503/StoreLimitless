@@ -96,7 +96,9 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     assert "cdn.storelimitless.workers.dev" not in source
     assert "storelimitless.vercel.app" not in source
     assert "trycloudflare.com" not in source
-    assert 'first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")' in source
+    api_passthrough = 'first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")'
+    assert api_passthrough in source
+    assert source.index(api_passthrough) < source.index('if (request.method != "GET") return denied()')
     main_activity = (
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "MainActivity.kt"
