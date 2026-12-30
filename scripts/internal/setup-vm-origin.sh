@@ -136,6 +136,8 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
     ufw allow 80/tcp
     ufw allow 443/tcp
     ufw allow 8000/tcp
+    # Retire the previous VM-hosted frontend listener.
+    ufw --force delete allow 5173/tcp >/dev/null 2>&1 || true
 fi
 
 log "VM origin proxy configured"
