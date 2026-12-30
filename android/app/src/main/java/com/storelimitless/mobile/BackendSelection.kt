@@ -111,7 +111,6 @@ internal object BackendSelection {
     fun bundledResponse(context: Context, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
         if (!isRemote || !matchesOrigin(uri, HOSTED_FRONTEND)) return null
-        if (request.method != "GET") return denied()
         val path = uri.path.orEmpty().trimStart('/')
         if (path.split('/').any { it == "." || it == ".." } ||
             path.contains('\\') || path.contains('\u0000')) return denied()
