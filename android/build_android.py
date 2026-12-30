@@ -154,7 +154,7 @@ def load_environment() -> dict[str, str | list[int]]:
     config["DATABASE_URL"] = android_database_url(str(config["DATABASE_URL"]))
 
     if not config["DATABASE_URL"].startswith(("postgresql://", "postgres://")):
-        raise SystemExit("Configure DATABASE_URL in core/utils/env.py or set STORELIMITLESS_ANDROID_DATABASE_URL for the Android build.")
+        raise SystemExit("Configure a valid PostgreSQL DATABASE_URL in core/utils/env.py for the Android build.")
     if len(config["SECRET_KEY"]) < 32:
         raise SystemExit("Configure SECRET_KEY with at least 32 characters in core/utils/env.py for the embedded Android fallback.")
     if not config["DISCORD_TOKEN"] or not config["DISCORD_FILE_DUMP_IDS"]:
