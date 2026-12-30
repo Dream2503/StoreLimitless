@@ -1,43 +1,26 @@
 /**
- * StoreLimitless uses one permanent public API and frontend gateway.
+ * StoreLimitless clients connect directly to the selected backend.
  *
- * In CLOUD mode, the Vercel frontend sends API traffic to the fixed CDN Worker.
- * The Worker proxies API paths to FastAPI on the VM and serves SPA routes/assets
- * through the existing Vercel deployment. No temporary tunnel discovery is used.
- *
- * LOCAL mode keeps a direct same-host API URL so LAN users do not traverse the
- * public Worker.
+ * CLOUD serves the built React files and API from the same VM FastAPI origin.
+ * There is no Vercel or Cloudflare Worker request proxy in the live path.
+ * LOCAL source mode keeps its Vite-to-FastAPI port mapping.
  */
 const runtimeApiUrl = window.STORELIMITLESS_CONFIG?.API_URL;
 const localApiUrl = window.location.port === "5173"
     ? `${window.location.protocol}//${window.location.hostname}:8000`
     : "";
 
-const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL;
-export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev";
-const FALLBACK_API_URL = String(
-    configuredApiUrl === "https://cdn-storelimitless.vercel.app"
-        ? STABLE_API_PROXY_ORIGIN
-        : configuredApiUrl || STABLE_API_PROXY_ORIGIN,
-).replace(/\/+$/, "");
+const configuredApiUrl = runtimeApiUrl || localApiUrl || import.meta.env.VITE_API_URL || window.location.origin;
+export const API_URL = String(configuredApiUrl).replace(/\/+$/, "");
 
-export const API_URL = FALLBACK_API_URL;
-const usesWorkerGateway = (() => {
-    try {
-        return new URL(API_URL).origin === STABLE_API_PROXY_ORIGIN;
-    } catch {
-        return false;
-    }
-})();
-
-/** Browser-facing share pages stay under the permanent workers.dev hostname. */
+/** Browser-facing share pages use the same direct VM origin as the dashboard. */
 export function publicShareUrl(path) {
-    return new URL(path, usesWorkerGateway ? STABLE_API_PROXY_ORIGIN : window.location.origin).toString();
+    return new URL(path, window.location.origin).toString();
 }
 
-/** Media downloads and byte-range playback use the same gateway origin. */
+/** Media downloads and byte-range playback go directly to the selected backend. */
 export function publicMediaUrl(path) {
-    return new URL(path, usesWorkerGateway ? STABLE_API_PROXY_ORIGIN : API_URL).toString();
+    return new URL(path, API_URL).toString();
 }
 
 /**
@@ -55,9 +38,9 @@ export async function getDirectUploadApiUrl() {
 
 /**
  * Compatibility hook retained for the React bootstrap.
- * The fixed VM gateway owns origin routing and recovery; the browser must not
- * try to discover a new tunnel or replay state-changing requests elsewhere.
+ * Direct VM requests are never retried against a third-party proxy or alternate
+ * backend, which could replay a state-changing request.
  */
 export function installApiFetchRecovery() {
-    // Intentionally empty: all cloud API traffic stays on the stable Worker URL.
+    // Intentionally empty: requests stay on the selected backend origin.
 }
