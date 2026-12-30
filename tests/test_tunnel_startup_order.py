@@ -40,7 +40,7 @@ def test_recovery_uses_new_candidate_and_backs_off_registry_polling_without_heal
     )[0]
     assert "initializeApiUrl({force: true})" in recovery
     assert "currentOrigin !== failedOrigin" in recovery
-    assert "candidateTunnelPending" in recovery
+    assert "candidateTunnelPending" not in api
     assert "RECOVERY_INITIAL_DELAY_MS = 1000" in source
     assert "RECOVERY_MAX_DELAY_MS = 8000" in source
     assert "retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS)" in recovery
@@ -53,7 +53,7 @@ def test_discovery_selects_candidate_immediately_without_browser_health_probe():
         "/**\\n * Resolve the API origin for browser-file chunks", 1
     )[0]
     assert "const discoveredOrigin = validateTunnelUrl(payload?.api_url)" in discovery
-    assert "candidateTunnelPending ? discoveredOrigin : activeOrigin" in discovery
+    assert "payload?.active_api_url || payload?.api_url" in discovery
     assert "activeTunnelOrigin = selectedOrigin" in discovery
     assert "probeTunnelHealth" not in source
     assert 'new URL("/health"' not in source
@@ -144,3 +144,20 @@ def test_cloud_website_startup_does_not_await_tunnel_dns_or_discord_gateway():
     assert "await read_cloudflare_backend_tunnel_registry" not in source
     assert "while not Discord.ready" not in source
     assert "HTTP API startup completed; Discord gateway connection continues in background" in source
+
+
+def test_browser_uses_only_healthy_active_tunnel_during_discovery():
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    assert "payload?.active_api_url || payload?.api_url" in api
+    assert "candidateTunnelPending" not in api
+
+
+def test_browser_receives_websocket_updates_for_tunnel_promotions():
+    worker = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_text(encoding="utf-8")
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    assert 'url.pathname === "/events"' in worker
+    assert 'url.pathname==="/api/tunnel-events"' in worker
+    assert "export function installTunnelUpdates()" in api
+    assert 'new WebSocket(endpoint)' in api
+    assert '["snapshot", "promoted"]' in api
+    assert 'candidateOrigin ||' not in worker

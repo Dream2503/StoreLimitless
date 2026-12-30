@@ -54,8 +54,20 @@ async function readSmallJSON(request) {
 }
 // One strongly consistent registry; KV only bootstraps older installations.
 export class TunnelRegistry {
-  constructor(ctx, env) { this.ctx=ctx; this.env=env; }
+  constructor(ctx, env) { this.ctx=ctx; this.env=env; this.sessions = new Set(); }
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/events" && request.headers.get("Upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+      this.sessions.add(server);
+      server.addEventListener("close", () => this.sessions.delete(server));
+      server.addEventListener("error", () => this.sessions.delete(server));
+      const current = await this.ctx.storage.get(KEY) || await this.env.REGISTRY.get(KEY, {type:"json"}) || {};
+      server.send(JSON.stringify({type:"snapshot", record:current}));
+      return new Response(null, {status:101, webSocket:client});
+    }
     if (request.method==="POST") {
       const incoming=await request.json();
       if (!tunnelOrigin(incoming.api_url)) return json({error:"Invalid origin"},400);
@@ -89,6 +101,13 @@ export class TunnelRegistry {
         };
       }
       await this.ctx.storage.put(KEY,record);
+      if (incoming.healthy !== false) {
+        const event = JSON.stringify({type:"promoted", record});
+        for (const socket of this.sessions) {
+          try { socket.send(event); }
+          catch { this.sessions.delete(socket); }
+        }
+      }
       return json(record);
     }
     let record=await this.ctx.storage.get(KEY);
@@ -106,6 +125,12 @@ export default {
     if (env.ROLE !== "cdn") return json({error:"Worker retired or unconfigured"},410,request);
     try {
       if (url.pathname==="/health") return json({ok:true,worker:"cdn",registryConfigured:/^[a-f0-9]{64}$/.test(env.TUNNEL_REGISTRATION_KEY || "")});
+      if (url.pathname==="/api/tunnel-events" && request.method==="GET") {
+        const socketRequest = new Request("https://registry.internal/events", {
+          headers: {Upgrade: "websocket"},
+        });
+        return registry(env).fetch(socketRequest);
+      }
       if (url.pathname==="/api/register") {
         if (request.method!=="POST") return json({error:"Method not allowed"},405,request);
         if (!(await authorized(request,env))) return json({error:"Unauthorized"},401,request);
@@ -144,21 +169,16 @@ export default {
       const stored=await registry(env).fetch("https://registry.internal/");
       if (!stored.ok) return json({error:"Registry unavailable"},503,request);
       const record=await stored.json();
-      const candidateOrigin=tunnelOrigin(record?.candidate_api_url);
-      const activeOrigin=tunnelOrigin(record?.active_api_url) ||
-        (!candidateOrigin ? tunnelOrigin(record?.api_url) : null);
-      const discoveryOrigin=candidateOrigin || activeOrigin || tunnelOrigin(record?.api_url);
+      const activeOrigin=tunnelOrigin(record?.active_api_url) || tunnelOrigin(record?.api_url);
       if (url.pathname==="/api/current-upstream" && request.method==="GET") {
-        if (!discoveryOrigin) return json({error:"No backend tunnel is registered"},503,request);
-        const updated_at=candidateOrigin
-          ? record.candidate_updated_at
-          : (record.active_updated_at || record.updated_at);
+        if (!activeOrigin) return json({error:"No healthy backend tunnel is registered"},503,request);
+        const updated_at=record.active_updated_at || record.updated_at;
         const updatedAt = Date.parse(updated_at || "");
         const ageMs = Number.isFinite(updatedAt) ? Math.max(0, Date.now() - updatedAt) : null;
         return json({
-          api_url: discoveryOrigin,
+          api_url: activeOrigin,
           active_api_url: activeOrigin,
-          candidate: Boolean(candidateOrigin),
+          candidate: false,
           updated_at: updated_at || null,
           age_ms: ageMs,
           stale: ageMs === null || ageMs > MAX_TUNNEL_RECORD_AGE_MS,
