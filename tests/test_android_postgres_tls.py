@@ -16,26 +16,43 @@ SPEC.loader.exec_module(ANDROID_BUILD)
 
 
 class AndroidVmDatabaseTests(unittest.TestCase):
-    def test_android_mobile_config_contains_no_server_credentials(self) -> None:
-        self.assertEqual(ANDROID_BUILD.load_environment(), {})
+    def test_android_mobile_config_includes_vm_database_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / "env.py"
+            env_file.write_text(
+                'DATABASE_URL = "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full"\n'
+                'SECRET_KEY = "s" * 64\n'
+                'DISCORD_TOKEN = "discord-token"\n'
+                'DISCORD_FILE_DUMP_IDS = [123456789]\n',
+                encoding="utf-8",
+            )
+            with patch.object(ANDROID_BUILD, "ENV_FILE", env_file):
+                config = ANDROID_BUILD.load_environment()
+            self.assertIn("DATABASE_URL", config)
+            self.assertIn("SECRET_KEY", config)
 
-    def test_apk_config_rejects_server_credentials_and_ca_paths(self) -> None:
+    def test_apk_config_rejects_legacy_database_settings_and_ca_paths(self) -> None:
         assets = {"AndroidManifest.xml", "assets/runtime/mobile-env.json"}
-        forbidden = {
-            "DATABASE_URL": "postgresql://user:password@127.0.0.1/db",
+        valid = {
+            "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full",
+            "SECRET_KEY": "s" * 64,
+        }
+        for key, value in {
             "ANDROID_DATABASE_URL": "postgresql://host/db",
-            "SECRET_KEY": "server-signing-key",
             "POSTGRES_CA_CERT_FILE": "/private/ca.pem",
             "POSTGRES_CA_CERT_FILE_PATH": "/private/ca.pem",
-        }
-        for key, value in forbidden.items():
+        }.items():
             with self.subTest(key=key), self.assertRaises(SystemExit):
-                ANDROID_BUILD.validate_bundled_android_config({key: value}, assets)
+                ANDROID_BUILD.validate_bundled_android_config({**valid, key: value}, assets)
 
     def test_apk_config_rejects_postgres_ca_asset(self) -> None:
+        valid = {
+            "DATABASE_URL": "postgresql://user:password@db.example.test:5432/storelimitless?sslmode=verify-full",
+            "SECRET_KEY": "s" * 64,
+        }
         with self.assertRaisesRegex(SystemExit, "must not contain PostgreSQL CA"):
             ANDROID_BUILD.validate_bundled_android_config(
-                {},
+                valid,
                 {"assets/runtime/mobile-env.json", "assets/runtime/postgres-ca.crt"},
             )
 
@@ -51,11 +68,12 @@ class AndroidVmDatabaseTests(unittest.TestCase):
                 second = ANDROID_BUILD.fingerprint_sources([root / "core"])
             self.assertEqual(first, second)
 
-    def test_apk_config_accepts_empty_mobile_config(self) -> None:
-        ANDROID_BUILD.validate_bundled_android_config(
-            {},
-            {"AndroidManifest.xml", "assets/runtime/mobile-env.json"},
-        )
+    def test_apk_config_rejects_empty_mobile_config(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "missing its bundled PostgreSQL DATABASE_URL"):
+            ANDROID_BUILD.validate_bundled_android_config(
+                {},
+                {"AndroidManifest.xml", "assets/runtime/mobile-env.json"},
+            )
 
     def test_write_build_info_does_not_reference_removed_postgres_ca_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
