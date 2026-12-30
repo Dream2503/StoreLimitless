@@ -19,7 +19,7 @@ def affected(path):
     name = path.rsplit("/", 1)[-1]
     if name in {".gitignore", ".gitattributes", "LICENSE", "README.md", "AGENTS.md"} or name.lower().endswith(".md"):
         return set()
-    if path.startswith("backend/cloudflare/") or path == "scripts/internal/deploy-cloudflare.py":
+    if path.startswith("backend/cloudflare/") or path in {"scripts/internal/deploy-cloudflare.py", "scripts/internal/setup-vm-origin.sh"}:
         return {"proxy"}
     if path.startswith("android/") or path == "scripts/internal/build-android.sh":
         return {"android"}
