@@ -501,7 +501,7 @@ PY
 }
 
 echo
-if [[ " ${SELECTED_HOSTS[*]} " == *" LOCAL "* ]]; then
+if [[ "${#SELECTED_HOSTS[@]}" -gt 0 ]]; then
     echo "==> Checking React frontend build cache"
 FRONTEND_BUILD_MARKER="$ROOT/build/frontend-desktop.sha256"
 FRONTEND_BUILD_FINGERPRINT="$(frontend_source_fingerprint)"
@@ -529,8 +529,6 @@ else
     printf '%s\n' "$FRONTEND_BUILD_FINGERPRINT" > "$FRONTEND_BUILD_MARKER"
 fi
 echo "==> Frontend build ready: $FRONTEND_DIST (runtime API configuration enabled)"
-else
-    echo "==> CLOUD-only packaging: no bundled frontend required"
 fi
 
 # --------------------------------------------------
@@ -780,8 +778,7 @@ build_linux_variant() {
     local distpath="$ROOT/build/dist-linux-$host"
     local binary="$distpath/StoreLimitlessServer"
     local output="$LINUX_RELEASE_DIR/$(linux_artifact_name "$host")"
-    local include_frontend=0
-    [[ "$host" == "LOCAL" ]] && include_frontend=1
+    local include_frontend=1
     echo
     echo "==> [Linux/$host] Checking cached executable (worker PID $BASHPID)"
     mkdir -p "$workpath" "$distpath"
@@ -818,8 +815,7 @@ build_windows_variant() {
     local distpath
     local binary="$distpath_unix/StoreLimitlessServer.exe"
     local output="$WINDOWS_RELEASE_DIR/$(windows_artifact_name "$host")"
-    local include_frontend=0
-    [[ "$host" == "LOCAL" ]] && include_frontend=1
+    local include_frontend=1
     overlay_windows="$(winepath -w "$overlay_root")"
     workpath="$(winepath -w "$workpath_unix")"
     distpath="$(winepath -w "$distpath_unix")"
