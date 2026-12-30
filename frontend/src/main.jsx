@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import "./index.css";
 import App from "./App.jsx";
 import {restoreReloadIndicator} from "./pullToRefresh.js";
-import {initializeApiUrl, installApiFetchRecovery} from "./api.js";
+import {initializeApiUrlUntilReady, installApiFetchRecovery} from "./api.js";
 
 const rootElement = document.getElementById("root");
 
@@ -20,7 +20,7 @@ async function startApplication() {
     installApiFetchRecovery();
 
     // Discover the current random Quick Tunnel before React issues API requests.
-    await initializeApiUrl();
+    await initializeApiUrlUntilReady();
 
     // Do not poll the tunnel registry while the API is working. A failed API
     // request activates the fetch recovery layer, which checks the registry
