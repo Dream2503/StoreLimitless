@@ -60,7 +60,7 @@ function isHtmlNavigation(request) {
   return accept.includes("text/html") && !request.headers.has("Range") && !userAgent.includes("vlc");
 }
 
-async function proxy(request, targetUrl, token = "") {
+async function proxy(request, targetUrl, token = "", origins = null) {
   const upstream = new Request(targetUrl, request);
   upstream.headers.delete("Host");
   upstream.headers.set("X-Forwarded-Host", new URL(request.url).host);
@@ -71,7 +71,29 @@ async function proxy(request, targetUrl, token = "") {
     upstream.headers.set("X-Real-IP", clientIp);
   }
   if (token) upstream.headers.set("X-StoreLimitless-Origin-Key", token);
-  return fetch(upstream, {redirect: "manual"});
+
+  const response = await fetch(upstream, {redirect: "manual"});
+  const location = response.headers.get("Location");
+  if (location && origins) {
+    try {
+      const redirectUrl = new URL(location, targetUrl);
+      if (redirectUrl.origin === origins.api || redirectUrl.origin === origins.frontend) {
+        const headers = new Headers(response.headers);
+        headers.set(
+          "Location",
+          WORKER_ORIGIN + redirectUrl.pathname + redirectUrl.search + redirectUrl.hash,
+        );
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+    } catch {
+      // Leave malformed or external redirect targets untouched.
+    }
+  }
+  return response;
 }
 
 function appendPath(origin, path, search) {
@@ -115,18 +137,18 @@ export default {
     if (sharePath && !isHtmlNavigation(request)) {
       const target = appendPath(origins.api, `/public/stream/${sharePath[1]}`, "");
       target.searchParams.set("external", "1");
-      return proxy(request, target, origins.token);
+      return proxy(request, target, origins.token, origins);
     }
 
     // Keep all browser-facing SPA routes, including /view/{id}, on port 5173.
     if (sharePath || (["GET", "HEAD"].includes(request.method)
       && /^\/(f|view)\/[^/]+(?:\/.*)?$/.test(url.pathname))) {
-      return proxy(request, appendPath(origins.frontend, url.pathname, url.search));
+      return proxy(request, appendPath(origins.frontend, url.pathname, url.search), "", origins);
     }
 
     const apiRequest = isApiRequest(request, url);
     const origin = apiRequest ? origins.api : origins.frontend;
     const target = appendPath(origin, url.pathname, url.search);
-    return proxy(request, target, apiRequest ? origins.token : "");
+    return proxy(request, target, apiRequest ? origins.token : "", origins);
   },
 };
