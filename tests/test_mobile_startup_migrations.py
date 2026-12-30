@@ -68,3 +68,43 @@ def test_missing_explicit_android_migration_fails_with_install_path():
             ROOT / "backend" / "database" / "connection.py",
             str(missing),
         )
+
+
+
+def _load_android_mobile_runtime():
+    runtime_path = ROOT / "android" / "app" / "src" / "main" / "python" / "mobile_runtime.py"
+    spec = importlib.util.spec_from_file_location("storelimitless_android_mobile_runtime_test", runtime_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_android_local_cors_extends_existing_hosted_cors_middleware():
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+
+    runtime = _load_android_mobile_runtime()
+    application = FastAPI()
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=["https://storelimitless.vercel.app"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    runtime._configure_local_cors(application)
+
+    cors_config = next(
+        middleware for middleware in application.user_middleware
+        if middleware.cls is CORSMiddleware
+    )
+    cors = CORSMiddleware(application, **cors_config.options)
+
+    assert cors.is_allowed_origin("http://127.0.0.1:5173")
+    assert cors.is_allowed_origin("http://localhost:5173")
+    assert cors.is_allowed_origin("http://192.168.1.25:5173")
+    assert cors.is_allowed_origin("https://storelimitless.vercel.app")
+    assert "Content-Range" in cors_config.options["expose_headers"]
