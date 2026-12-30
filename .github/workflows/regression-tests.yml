@@ -52,6 +52,9 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Run all frontend tests
         run: node --test tests/*.test.js
+      - name: Run Cloudflare Worker tests
+        working-directory: .
+        run: node --test backend/cloudflare/worker.spec.mjs
       - name: Lint frontend
         run: npm run lint
       - name: Build frontend
