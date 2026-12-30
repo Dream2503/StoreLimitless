@@ -123,6 +123,7 @@ systemctl restart caddy
 
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow 80/tcp
+    ufw allow 443/tcp
     ufw allow 8000/tcp
     ufw allow 5173/tcp
 fi
@@ -130,7 +131,7 @@ fi
 log "VM origin proxy configured"
 printf 'Public FastAPI: https://%s:8000 (Caddy TLS -> 127.0.0.1:8001)\n' "$ORIGIN_HOST"
 printf 'Public frontend: https://%s:5173 (Caddy TLS -> 127.0.0.1:5174)\n' "$ORIGIN_HOST"
-printf 'Certificate issuance requires inbound TCP port 80.\n'
+printf 'Certificate issuance requires inbound TCP ports 80 and 443.\n'
 printf 'Also allow inbound TCP ports 8000 and 5173 in your VM provider firewall.\n'
 printf 'The origin token is installed privately at /etc/storelimitless/origin.env.\n'
 printf 'Now run ./build.sh proxy to deploy the Worker with the matching origin token.\n'
