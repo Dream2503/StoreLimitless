@@ -52,11 +52,13 @@ def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
 
 def test_cloud_builds_embed_the_frontend_without_starting_a_second_server():
     source = (ROOT / "scripts" / "internal" / "build-desktop.sh").read_text(encoding="utf-8")
+    root_build = (ROOT / "build.sh").read_text(encoding="utf-8")
     spec = (ROOT / "storelimitless-backend.spec").read_text(encoding="utf-8")
     assert source.count("local include_frontend=1") == 2
     assert "Build frontend assets for both LOCAL and CLOUD executables" in source
     assert 'INCLUDE_FRONTEND", "1"' in spec
     assert 'SELECTED_HOSTS[@]' in source
+    assert 'if [[ "$BUILD_LOCAL" == "1" || "$BUILD_CLOUD" == "1"' in root_build
 
 
 def test_web_client_never_falls_back_to_vercel_or_cloudflare():
@@ -93,6 +95,8 @@ def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     assert "REGISTRY" not in source
     assert "cdn.storelimitless.workers.dev" not in source
     assert "trycloudflare.com" not in source
+    assert 'first in setOf("auth", "public", "health", "openapi.json", "docs", "redoc")' in source
+    assert "return null" in source
 
 def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
     source = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")
