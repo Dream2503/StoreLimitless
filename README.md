@@ -543,8 +543,8 @@ transfer layer.
 5. The frontend divides each local file into **1 MiB browser-to-backend chunks**, sends up to **8 chunks concurrently**
    (up to about 8 MiB in flight), and allows up to **3 total attempts** for each chunk before failing the item. Smaller
    browser chunks make incoming transfer progress more granular; they do not change the separate **10 MiB Discord
-   storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go through the fixed
-   Worker gateway in `CLOUD` mode, with `offset` and `total` query parameters. The dashboard fetches one full tray
+   storage parts** used by the backend. The chunk `PUT /public/upload/{job_id}/chunk` requests go directly to the VM's
+   FastAPI origin in `CLOUD` mode, with `offset` and `total` query parameters. The dashboard fetches one full tray
    snapshot on page load or refresh, then polls `GET /auth/upload-batches?since=REVISION` every **500 ms only while
    a queued/uploading transfer is active**. Idle, paused, awaiting-selection, and terminal trays do not poll. Local
    batch creation and pause/resume actions wake the poller immediately; only changed batches and queue fields are
@@ -799,7 +799,7 @@ original content, then stores only the checksum in process-local state/process m
 cache may still hold Discord chunks, but no ZIP-sized free-space reserve or `zip_downloads` staging directory is required.
 
 The endpoint supports `GET`, `HEAD`, `Range`, `Content-Range`, `If-Range`, and ETag validators. Its attachment response uses the
-`text/event-stream` transport media type for streamed delivery through Caddy and FastAPI without assembling the archive on disk; browsers save it with the requested `.zip`
+`text/event-stream` transport media type for streamed delivery by the direct FastAPI response without assembling the archive on disk; browsers save it with the requested `.zip`
 filename. Public folder links also expose `GET/HEAD /public/download-zip/folder/{share_id}`, so unregistered visitors can download a shared folder
 without an account.
 
@@ -1591,8 +1591,8 @@ For older checkouts, stop running builds and run `./build.sh organize` once to r
 
 The unified builder preserves reusable toolchains and build outputs between runs. The desktop worker retains its Linux virtual environment and pip
 cache, Wine prefix, Windows Python installation and pip cache, per-OS/per-HOST PyInstaller work/dist directories, fingerprinted HOST overlays,
-and generated release/SDK binaries. A desktop executable is reused when its source, frontend (for LOCAL), toolchain, and installed Python package fingerprints match. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. Vercel
-retains its Node.js runtime and local Vite output under `build/vercel-frontend-dist/`, keyed by frontend sources and the pulled production
+and generated release/SDK binaries. A desktop executable is reused when its source, frontend, toolchain, and installed Python package fingerprints match. The desktop frontend dependencies and `frontend/dist/` are reused when source fingerprints match. The optional legacy Vercel deployment
+retains its Node.js runtime and local Vite output under `build/vercel-frontend-dist/`, keyed by frontend sources and its pulled production
 environment. Android uses a separate source/dependency workspace under `build/android/frontend/`; its `node_modules` and `dist` are retained,
 and Gradle outputs/cache remain under `build/android/gradle/`. The Android worker also reuses Gradle, Android SDK, Chaquopy's build interpreter,
 and package/download caches. Vercel's pulled environment files stay under `build/vercel-env/`; Android source and the local-only
