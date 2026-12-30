@@ -101,10 +101,10 @@ def test_android_local_cors_extends_existing_hosted_cors_middleware():
         middleware for middleware in application.user_middleware
         if middleware.cls is CORSMiddleware
     )
-    cors = CORSMiddleware(application, **cors_config.options)
+    cors = CORSMiddleware(application, **cors_config.kwargs)
 
     assert cors.is_allowed_origin("http://127.0.0.1:5173")
     assert cors.is_allowed_origin("http://localhost:5173")
     assert cors.is_allowed_origin("http://192.168.1.25:5173")
     assert cors.is_allowed_origin("https://storelimitless.vercel.app")
-    assert "Content-Range" in cors_config.options["expose_headers"]
+    assert "Content-Range" in cors_config.kwargs["expose_headers"]
