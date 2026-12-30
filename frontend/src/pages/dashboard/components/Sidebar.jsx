@@ -16,7 +16,7 @@ export default function Sidebar({activeTab, onTabSelect, onLogout, onClearCache,
                 setCloudMode(detail.mode === "cloud");
                 setBackendNotice("");
             } else if (detail.status === "offline") {
-                setBackendNotice("Cloud mode is unavailable because the hosted backend or its tunnel is offline. Your local server is still running. Start the cloud backend and tunnel, then retry.");
+                setBackendNotice("Cloud mode is unavailable because the VM backend is offline. Your local server is still running. Start the VM backend, then retry.");
             } else if (detail.status === "busy") {
                 setBackendNotice("Another backend switch is already in progress.");
             } else if (detail.status === "error") {
