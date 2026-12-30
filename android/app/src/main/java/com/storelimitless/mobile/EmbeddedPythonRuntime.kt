@@ -36,6 +36,8 @@ internal object EmbeddedPythonRuntime {
             )
         }
         val buildInfo = readBuildInfo(app)
+        val databaseCaCertificate = installDatabaseCaCertificate(app)
+        config.put("POSTGRES_CA_CERT_FILE_PATH", databaseCaCertificate?.absolutePath ?: "")
         val previewMigration = installDirectoryPreviewMigration(app)
         config.put("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", previewMigration.absolutePath)
 
@@ -67,11 +69,6 @@ internal object EmbeddedPythonRuntime {
         check(storageRoot.canWrite()) {
             "StoreLimitless storage is not writable: ${storageRoot.absolutePath}."
         }
-
-        // Install the bundled Supabase root CA into shared media before Python
-        // initializes the PostgreSQL adapter. Recopying on startup also updates
-        // the file automatically when a future APK bundles a rotated CA.
-        installDatabaseCaCertificate(app, storageRoot)
 
         // Older Android builds used a file-based flock lock for logging.
         // The Android runtime now uses an in-process lock, so remove that
@@ -190,29 +187,48 @@ internal object EmbeddedPythonRuntime {
         File(sharedRoot, "home").deleteRecursively()
     }
 
-    private fun installDatabaseCaCertificate(context: Context, destinationRoot: File) {
-        val certificate = File(destinationRoot, "postgres-ca.crt")
-        val temporary = File(destinationRoot, ".postgres-ca.crt.tmp")
+    private fun installDatabaseCaCertificate(context: Context): File? {
+        // A custom VM CA is optional: public CA chains are verified using
+        // Certifi inside Python. Keep private roots in app-private storage.
+        val directory = File(context.filesDir, "certificates")
+        check(directory.mkdirs() || directory.isDirectory) {
+            "Could not create the private PostgreSQL certificate directory."
+        }
+        val certificate = File(directory, "postgres-ca.crt")
+        val temporary = File(directory, ".postgres-ca.crt.tmp")
+        val input = try {
+            context.assets.open("runtime/postgres-ca.crt")
+        } catch (_: java.io.FileNotFoundException) {
+            // Remove an obsolete CA from an older APK so it cannot override
+            // the current VM's public certificate chain.
+            certificate.delete()
+            return null
+        }
 
         try {
-            context.assets.open("runtime/postgres-ca.crt").use { input ->
+            input.use { source ->
                 FileOutputStream(temporary).use { output ->
-                    input.copyTo(output)
+                    source.copyTo(output)
                     output.fd.sync()
                 }
             }
-
+            val pem = temporary.readText(Charsets.US_ASCII)
+            check(pem.contains("-----BEGIN CERTIFICATE-----") &&
+                pem.contains("-----END CERTIFICATE-----")) {
+                "The bundled VM PostgreSQL CA certificate is not valid PEM."
+            }
             if (certificate.exists()) {
                 check(certificate.delete()) {
-                    "Could not replace the previous Supabase PostgreSQL CA certificate."
+                    "Could not replace the previous VM PostgreSQL CA certificate."
                 }
             }
             check(temporary.renameTo(certificate)) {
-                "Could not install the bundled Supabase PostgreSQL CA certificate."
+                "Could not install the bundled VM PostgreSQL CA certificate."
             }
             check(certificate.isFile && certificate.length() > 0) {
-                "The installed Supabase PostgreSQL CA certificate is empty."
+                "The installed VM PostgreSQL CA certificate is empty."
             }
+            return certificate
         } finally {
             temporary.delete()
         }
