@@ -192,17 +192,17 @@ export async function initializeApiUrl({force = false} = {}) {
  * @returns {Promise<string>}
  */
 export async function getDirectUploadApiUrl(options = {}) {
-    // Reuse the selected, backend-confirmed tunnel unless the caller explicitly
-    // requests rediscovery after a failed transfer request.
-    if (usesDynamicTunnel && activeTunnelOrigin && options.force !== true) {
-        return activeTunnelOrigin;
-    }
+    if (!usesDynamicTunnel) return initializeApiUrl(options);
 
-    const resolvedUrl = await initializeApiUrl(options);
-    if (usesDynamicTunnel && !activeTunnelOrigin) {
+    // Forced upload recovery follows the same registry-only path as API fetches.
+    // It waits for a backend-promoted replacement when a candidate is pending.
+    if (activeTunnelOrigin && options.force !== true) return activeTunnelOrigin;
+
+    const resolvedOrigin = await recoverTunnel(activeTunnelOrigin);
+    if (!resolvedOrigin) {
         throw new Error("The Cloudflare backend tunnel is unavailable. Cannot start a direct upload.");
     }
-    return resolvedUrl;
+    return resolvedOrigin;
 }
 
 /** Cloudflare gateway responses that usually mean the Quick Tunnel is unavailable. */
