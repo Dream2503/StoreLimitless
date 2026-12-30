@@ -483,7 +483,7 @@ prepare_frontend_dependencies() {
     export STORELIMITLESS_FRONTEND_DEPS_READY=1
 }
 
-if [[ "$BUILD_LOCAL" == "1" || -n "$VERCEL_MODE" || "$BUILD_ANDROID" == "1" ]]; then
+if [[ "$BUILD_LOCAL" == "1" || "$BUILD_CLOUD" == "1" || -n "$VERCEL_MODE" || "$BUILD_ANDROID" == "1" ]]; then
     prepare_frontend_dependencies
 fi
 
