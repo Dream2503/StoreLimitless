@@ -132,8 +132,6 @@ class MainActivity : Activity() {
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
         val allowedHosts = setOf(
-            "storelimitless.vercel.app", // legacy shared links
-            "cdn.storelimitless.workers.dev", // legacy shared links
             "129-203-43-21.sslip.io", // direct VM origin
         )
         val expectedPort = if (host == "129-203-43-21.sslip.io") 8000
