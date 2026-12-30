@@ -1,0 +1,67 @@
+"""Regression checks for the fixed VM origin and workers.dev gateway."""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_cloud_mode_uses_the_fixed_workers_dev_gateway_without_tunnel_startup():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'api_url = "https://cdn.storelimitless.workers.dev"' in source
+    assert "start_cloudflare_tunnel" not in source
+    assert "register_cloudflare_backend_tunnel" not in source
+    assert "trycloudflare.com" not in source
+    assert "cloudflared" not in source
+
+
+def test_cloud_mode_keeps_python_listeners_private_behind_caddy():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'api_bind_host = "127.0.0.1"' in source
+    assert "api_bind_port = 8001" in source
+    assert 'frontend_bind_host = "127.0.0.1"' in source
+    assert "frontend_bind_port = 5174" in source
+    assert "Caddy HTTPS :8000 -> loopback :8001" in source
+    assert "Caddy HTTP :5173 -> loopback :5174" in source
+
+
+def test_cloud_mode_builds_and_serves_the_react_frontend_on_the_vm():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'if HOST == "CLOUD" and not frozen:' in source
+    assert '["npm", "run", "build"]' in source
+    assert "storelimitless-cloud-frontend" in source
+    assert "frontend_app" in source
+
+
+def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
+    binaries = (ROOT / "core" / "runtime" / "binaries.py").read_text(encoding="utf-8")
+    runtime = (ROOT / "core" / "runtime" / "__init__.py").read_text(encoding="utf-8")
+    assert "cloudflared" not in binaries
+    assert "start_cloudflare_tunnel" not in binaries
+    assert "register_cloudflare_backend_tunnel" not in runtime
+    assert "TUNNEL_REGISTRATION_KEY" not in runtime
+
+
+def test_cloud_builds_include_the_frontend_bundle():
+    source = (ROOT / "scripts" / "internal" / "build-desktop.sh").read_text(encoding="utf-8")
+    assert 'local include_frontend=1' in source
+    assert "CLOUD-only packaging: no bundled frontend required" not in source
+
+
+def test_frontend_uses_worker_gateway_without_discovery_polling():
+    api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+    assert 'export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev"' in api
+    assert "trycloudflare.com" not in api
+    assert "TUNNEL_DISCOVERY_URL" not in api
+    assert "shouldStartTunnelDiscovery" not in api
+    assert "fetch(" not in api
+
+
+def test_android_uses_worker_gateway_as_hosted_backend_and_frontend():
+    source = (
+        ROOT / "android" / "app" / "src" / "main" / "java"
+        / "com" / "storelimitless" / "mobile" / "BackendSelection.kt"
+    ).read_text(encoding="utf-8")
+    assert 'private const val HOSTED_FRONTEND = "https://cdn.storelimitless.workers.dev"' in source
+    assert "validatedGateway" in source
+    assert "validatedTunnel" not in source
+    assert "trycloudflare.com" not in source
