@@ -424,7 +424,7 @@ async def main() -> None:
                         f"Quick Tunnel process exited (code={tunnel_process.returncode}); creating a new random tunnel",
                     )
                     print_terminal_status(
-                        f"Quick Tunnel stopped (exit code={tunnel_process.returncode}); provisioning a replacement"
+                        f"Quick Tunnel stopped (exit code={tunnel_process.returncode}); provisioning a fresh random tunnel"
                     )
 
             tunnel_monitor_task = create_task(
