@@ -8,7 +8,6 @@ import android.app.job.JobService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 
 /**
  * API 34+ user-initiated data transfer job. It keeps the app process eligible to
@@ -52,23 +51,6 @@ class MobileTransferJobService : JobService() {
             )
         }
 
-        Thread({
-            try {
-                // Remote transfers already run on the selected hosted backend.
-                if (!BackendSelection.wasRemote(applicationContext)) {
-                    EmbeddedPythonRuntime.start(applicationContext)
-                }
-            } catch (error: Exception) {
-                Log.e(TAG, "Could not restore the local StoreLimitless servers for a transfer", error)
-                handler.post {
-                    currentParams?.let { activeParams ->
-                        currentParams = null
-                        jobFinished(activeParams, true)
-                    }
-                }
-            }
-        }, "storelimitless-background-runtime").start()
-
         handler.removeCallbacks(completionCheck)
         handler.post(completionCheck)
         return true
@@ -98,7 +80,6 @@ class MobileTransferJobService : JobService() {
     }
 
     companion object {
-        private const val TAG = "StoreLimitlessTransferJob"
         private const val CHANNEL_ID = "storelimitless-transfer"
         private const val NOTIFICATION_ID = 44022
     }
