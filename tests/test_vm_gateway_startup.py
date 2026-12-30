@@ -1,13 +1,16 @@
-"""Regression checks for the fixed VM origin and workers.dev gateway."""
+"""Regression checks for direct-to-VM CLOUD hosting."""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_cloud_mode_uses_the_fixed_workers_dev_gateway_without_tunnel_startup():
+def test_cloud_mode_uses_a_direct_vm_origin_without_proxy_or_tunnel():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    assert 'api_url = "https://cdn.storelimitless.workers.dev"' in source
+    assert 'STORELIMITLESS_VM_PUBLIC_IP", "129.203.43.21"' in source
+    assert 'default_origin = f"https://' in source
+    assert "cdn.storelimitless.workers.dev" not in source
+    assert "storelimitless.vercel.app" not in source
     assert "start_cloudflare_tunnel" not in source
     assert "register_cloudflare_backend_tunnel" not in source
     assert "trycloudflare.com" not in source
@@ -25,12 +28,15 @@ def test_cloud_mode_exposes_only_the_private_fastapi_listener():
     assert "ufw allow 5173/tcp" not in setup
 
 
-def test_cloud_mode_uses_vercel_and_does_not_build_or_start_the_frontend():
+def test_cloud_serves_the_bundled_frontend_from_the_single_fastapi_process():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    assert 'website_url = "https://storelimitless.vercel.app"' in source
+    app = (ROOT / "backend" / "server" / "app.py").read_text(encoding="utf-8")
+    frontend = (ROOT / "backend" / "server" / "frontend.py").read_text(encoding="utf-8")
     assert 'if not frozen and HOST == "LOCAL":' in source
-    assert 'if HOST == "CLOUD" and not frozen:' not in source
-    assert '["npm", "run", "build"]' not in source
+    assert 'if HOST == "CLOUD":' in app
+    assert 'app.mount("/", frontend_app, name="web-frontend")' in app
+    assert "CLOUD" in frontend
+    assert "STORELIMITLESS_PUBLIC_ORIGIN" in source
     assert "storelimitless-cloud-frontend" not in source
     assert "API and Discord startup completed" in source
 
@@ -44,39 +50,48 @@ def test_runtime_has_no_quick_tunnel_provisioner_or_registry_registration():
     assert "TUNNEL_REGISTRATION_KEY" not in runtime
 
 
-def test_cloud_builds_exclude_the_frontend_bundle():
+def test_cloud_builds_embed_the_frontend_without_starting_a_second_server():
     source = (ROOT / "scripts" / "internal" / "build-desktop.sh").read_text(encoding="utf-8")
     spec = (ROOT / "storelimitless-backend.spec").read_text(encoding="utf-8")
-    assert 'local include_frontend=0' in source
-    assert '[[ "$host" == "LOCAL" ]] && include_frontend=1' in source
-    assert "Build frontend assets only for LOCAL executables" in source
-    assert '"1" if EXPECTED_HOST == "LOCAL" else "0"' in spec
+    assert source.count("local include_frontend=1") == 2
+    assert "Build frontend assets for both LOCAL and CLOUD executables" in source
+    assert 'INCLUDE_FRONTEND", "1"' in spec
+    assert 'SELECTED_HOSTS[@]' in source
 
 
-def test_frontend_uses_worker_gateway_and_existing_vercel_deployment():
+def test_web_client_never_falls_back_to_vercel_or_cloudflare():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
-    worker = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_text(encoding="utf-8")
-    deploy = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")
-    assert 'export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev"' in api
-    assert 'const VERCEL_FRONTEND_ORIGIN = "https://storelimitless.vercel.app"' in worker
-    assert "VM_FRONTEND_ORIGIN" not in worker
-    assert "VM_FRONTEND_ORIGIN" not in deploy
-    assert 'name": "VM_API_ORIGIN"' in deploy
-    assert 'name": "ORIGIN_AUTH_TOKEN"' in deploy
+    assert "cdn.storelimitless.workers.dev" not in api
+    assert "storelimitless.vercel.app" not in api
+    assert "import.meta.env.VITE_API_URL" not in api
+    assert "window.location.origin" in api
+    assert "usesWorkerGateway" not in api
     assert "trycloudflare.com" not in api
     assert "TUNNEL_DISCOVERY_URL" not in api
     assert "shouldStartTunnelDiscovery" not in api
     assert "fetch(" not in api
 
 
-def test_android_uses_worker_gateway_as_hosted_backend_and_frontend():
+def test_vm_setup_serves_direct_https_without_worker_origin_authentication():
+    setup = (ROOT / "scripts" / "internal" / "setup-vm-origin.sh").read_text(encoding="utf-8")
+    assert "reverse_proxy 127.0.0.1:8001" in setup
+    assert "X-StoreLimitless-Origin-Key" not in setup
+    assert "ORIGIN_AUTH_TOKEN" not in setup
+    assert "build.sh proxy" not in setup
+    assert "ufw allow 8000/tcp" in setup
+    assert "ufw --force delete allow 5173/tcp" in setup
+
+
+def test_android_uses_the_direct_vm_as_its_hosted_backend_and_webview_origin():
     source = (
         ROOT / "android" / "app" / "src" / "main" / "java"
         / "com" / "storelimitless" / "mobile" / "BackendSelection.kt"
     ).read_text(encoding="utf-8")
-    assert 'private const val HOSTED_FRONTEND = "https://cdn.storelimitless.workers.dev"' in source
-    assert "validatedGateway" in source
-    assert "validatedTunnel" not in source
+    assert 'private const val HOSTED_FRONTEND = "https://129-203-43-21.sslip.io:8000"' in source
+    assert 'private const val HEALTH = "$HOSTED_FRONTEND/health"' in source
+    assert "validatedHostedOrigin" in source
+    assert "REGISTRY" not in source
+    assert "cdn.storelimitless.workers.dev" not in source
     assert "trycloudflare.com" not in source
 
 def test_cloudflare_worker_deploy_reads_api_key_from_local_env_without_export():
