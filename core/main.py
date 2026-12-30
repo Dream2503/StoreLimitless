@@ -347,7 +347,6 @@ async def main() -> None:
                     await sleep(1)
 
             tunnel_stop = Event()
-            tunnel_stop = Event()
 
             async def supervise_cloudflare_tunnel() -> None:
                 """Provision and supervise random Quick Tunnels without blocking API startup."""
@@ -478,11 +477,15 @@ async def main() -> None:
             "HTTP API startup completed; Discord gateway connection continues in background",
         )
 
-                    endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
-            if HOST == "LOCAL":
-                endpoints.append(("Local API", "follows the browser hostname on port 8000"))
+        try:
             if HOST == "CLOUD":
-                endpoints.append(("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"))
+                endpoints: list[tuple[str, str]] = [
+                    ("Backend API", "random Quick Tunnel provisioning in background"),
+                    ("API discovery", "https://cdn.storelimitless.workers.dev/api/current-upstream"),
+                ]
+            else:
+                endpoints = [("FastAPI", api_url)]
+                endpoints.append(("Local API", "follows the browser hostname on port 8000"))
 
             endpoints.append(("Website", website_url))
 
