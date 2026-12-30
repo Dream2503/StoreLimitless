@@ -23,6 +23,25 @@ die() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ -f "$ENV_FILE" ]] || die "Missing $ENV_FILE. Run this from the StoreLimitless repository with its local env.py."
 [[ "$(id -u)" -eq 0 ]] || die "Run with sudo: sudo ./scripts/internal/setup-vm-origin.sh"
 
+# First installation must not collide with the old CLOUD process that used
+# public :8000/:5173 directly. A running Caddy service is safe to reconfigure.
+if ! systemctl is-active --quiet caddy; then
+    python3 - <<'PY'
+import socket
+for port in (8000, 5173):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("0.0.0.0", port))
+    except OSError as error:
+        raise SystemExit(
+            f"Port {port} is already in use ({error}). Stop the old StoreLimitless "
+            "CLOUD server before installing the VM reverse proxy."
+        )
+    finally:
+        listener.close()
+PY
+fi
+
 python3 - "$VM_PUBLIC_IP" "$ENV_FILE" <<'PY'
 import ast
 import ipaddress
