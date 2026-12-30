@@ -204,7 +204,7 @@ async def main() -> None:
     frontend_dir: Path | None = None
     frontend_process: Popen[bytes] | None = None
 
-    if not frozen:
+    if not frozen and HOST == "LOCAL":
         frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
         await to_thread(ensure_frontend_dependencies, cast("Path", frontend_dir))
 
@@ -241,23 +241,19 @@ async def main() -> None:
             raise ValueError("STORELIMITLESS_LOCAL_IP must be a valid IPv4 address.") from error
 
         if HOST == "CLOUD":
-            # The Worker is the stable public gateway. Caddy on the VM terminates
-            # HTTPS on :8000 and forwards to this loopback-only FastAPI listener.
-            # The Worker separately proxies browser pages to the VM frontend on :5173.
+            # The Worker is the stable public API gateway. Vercel serves the
+            # React frontend independently; the VM runs only this FastAPI listener.
             api_url = "https://cdn.storelimitless.workers.dev"
-            website_url = api_url
+            website_url = "https://storelimitless.vercel.app"
             api_bind_host = "127.0.0.1"
             api_bind_port = 8001
-            frontend_bind_host = "127.0.0.1"
-            frontend_bind_port = 5174
             environ["STORELIMITLESS_API_URL"] = api_url
             environ["VITE_API_URL"] = api_url
             app.add_middleware(
                 CORSMiddleware,
-                # Browser, Android WebView, and raw media clients arrive through
-                # the same HTTPS workers.dev origin. Keep Origin: null for media
-                # clients that issue byte-range CORS preflights.
-                allow_origins=[website_url, "null"],
+                # Vercel frontend and Worker-hosted share pages call the same
+                # API gateway. Keep Origin: null for media clients issuing range preflights.
+                allow_origins=[website_url, api_url, "null"],
                 allow_credentials=True,
                 allow_methods=["*"],
                 allow_headers=["*"],
@@ -298,25 +294,8 @@ async def main() -> None:
         else:
             raise ValueError(f"Unsupported HOST configuration: {HOST!r}")
 
-        # Source-mode CLOUD builds need the same static React assets as frozen
-        # executables. Vercel and random tunnel hosts are no longer part of startup.
-        if HOST == "CLOUD" and not frozen:
-            if frontend_dir is None:
-                raise RuntimeError("Frontend source directory was not initialized.")
-            frontend_env = host_process_env()
-            frontend_env["VITE_API_URL"] = api_url
-            frontend_env["STORELIMITLESS_API_URL"] = api_url
-            await to_thread(
-                subprocess_run,
-                ["npm", "run", "build"],
-                cwd=str(frontend_dir),
-                env=frontend_env,
-                check=True,
-            )
-
-        # Clear stale listeners from an interrupted previous launch. In CLOUD
-        # mode Caddy owns public :8000/:5173; Python listens only on loopback
-        # :8001/:5174 so the origin gateway remains the sole public entry point.
+        # Clear a stale API listener from an interrupted previous launch.
+        # Caddy owns public :8000; Python listens only on loopback :8001.
         _release_port(api_bind_port)
         server = Server(Config(
             app,
@@ -344,29 +323,6 @@ async def main() -> None:
 
         await wait_for(wait_for_api_startup(), timeout=60)
         write_log("INFO", Database, "LIFECYCLE", "server", "API and disk scheduler ready")
-
-        if HOST == "CLOUD":
-            # Serve the prebuilt React bundle through the same VM gateway as the
-            # API. Caddy exposes :5173 and forwards it to this loopback listener.
-            frontend_server = Server(Config(
-                frontend_app,
-                host=frontend_bind_host,
-                port=frontend_bind_port,
-                log_level="warning",
-                timeout_graceful_shutdown=2,
-            ))
-            frontend_task = create_task(frontend_server.serve(), name="storelimitless-cloud-frontend")
-            for _ in range(120):
-                if frontend_task.done():
-                    await frontend_task
-                    raise RuntimeError("Cloud frontend server exited before becoming ready.")
-                if frontend_server.started and await to_thread(
-                    _http_ready, f"http://127.0.0.1:{frontend_bind_port}/"
-                ):
-                    break
-                await sleep(0.25)
-            else:
-                raise RuntimeError("Cloud frontend did not become ready on loopback port 5174.")
 
         if HOST == "LOCAL":
             if frozen:
@@ -444,13 +400,13 @@ async def main() -> None:
 
                 await sleep(0.1)
 
-            write_log("INFO", Database, "LIFECYCLE", "server", "API, frontend, and Discord startup completed")
+            write_log("INFO", Database, "LIFECYCLE", "server", "API and Discord startup completed")
             endpoints: list[tuple[str, str]] = [("FastAPI", api_url)]
             if HOST == "LOCAL":
                 endpoints.append(("Local API", "follows the browser hostname on port 8000"))
             if HOST == "CLOUD":
                 endpoints.append(("VM FastAPI", "Caddy HTTPS :8000 -> loopback :8001"))
-                endpoints.append(("VM frontend", "Caddy HTTPS :5173 -> loopback :5174"))
+                endpoints.append(("Vercel frontend", website_url))
 
             endpoints.append(("Website", website_url))
 
