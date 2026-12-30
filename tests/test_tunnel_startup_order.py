@@ -79,3 +79,18 @@ def test_upload_retry_probes_existing_backend_before_forced_registry_discovery()
     assert "options.force === true && activeTunnelOrigin" in direct_upload
     assert "probeTunnelHealth(currentOrigin" in direct_upload
     assert direct_upload.index("probeTunnelHealth(currentOrigin") < direct_upload.index("initializeApiUrl(options)")
+
+
+
+def test_cloudflare_child_process_is_monitored_and_reprovisioned():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    monitor = source.split("async def monitor_cloudflare_tunnel", 1)[1].split(
+        'if HOST == "LOCAL":', 1
+    )[0]
+    assert "current_tunnel_process.poll()" in monitor
+    assert "start_cloudflare_tunnel" in monitor
+    assert "replacement_url" in monitor
+    assert "publish_healthy_tunnel(replacement_url)" in monitor
+    assert 'name="storelimitless-tunnel-monitor"' in source
+    assert "tunnel_monitor_task.cancel()" in source
+    assert "tunnel_stop.set()" in source
