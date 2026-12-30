@@ -10,8 +10,8 @@ Deployment topology, single-process requirements, build inputs and provider resp
 
 > **Scope:** This document covers the StoreLimitless application, including its internal backend, frontend, storage/transfer code,
 > runtime data, and packaging workflow. The separate Python SDK source package is not part of the tracked application tree. The unified root `build.sh`
-> is the only public release-build entry point: no arguments build four desktop executables, deploy the Vercel frontend, build Android, and produce all
-> five local release artifacts; GitHub publication requires an authenticated writable repository, regardless of visibility; `frontend` updates only the Vercel frontend and APK; `backend` builds all desktop variants without deploying the Vercel frontend, and
+> is the only public release-build entry point: no arguments build four desktop executables, build Android, and produce all
+> five local release artifacts; GitHub publication requires an authenticated writable repository, regardless of visibility; `frontend` is a legacy Vercel-only deployment command; `backend` builds all desktop variants and Android without deploying Vercel, and
 > produces all five local artifacts; `android` builds only the APK. The internal service under `backend/server/` is documented because the frontend, uploads, and streaming depend on it.
 
 
@@ -1471,11 +1471,11 @@ whether those connections are reachable from other machines.
 
 ## Build and packaged distributions
 
-Run **only `./build.sh`** for release builds. It coordinates the desktop PyInstaller workers, the Vercel frontend, Android/Chaquopy, and GitHub release publishing. Implementation scripts live under `scripts/internal/`; they are not separate public entry points.
+Run **only `./build.sh`** for release builds. It coordinates the desktop PyInstaller workers, Android/Chaquopy, and GitHub release publishing. The default and automatic build paths do not deploy Vercel; `./build.sh web` remains an explicit legacy deployment command. Implementation scripts live under `scripts/internal/`; they are not separate public entry points.
 
 ### Build modes
 
-Use `./build.sh web` to retry or deploy only the Vercel website without rebuilding or uploading any of the five binary artifacts. If Vercel reports `TEAM_ACCESS_REQUIRED`, verify the actual Git commit author's GitHub login is connected to the authorized Vercel account and that the account has access to the project. See https://vercel.com/docs/deployments/troubleshoot-project-collaboration. This is a deployment authorization error, not a compiler error.
+Use `./build.sh web` only when deliberately deploying the optional legacy Vercel frontend; the production CLOUD runtime is served by the VM through the CDN Worker. If Vercel reports `TEAM_ACCESS_REQUIRED`, verify the actual Git commit author's GitHub login is connected to the authorized Vercel account and that the account has access to the project. See https://vercel.com/docs/deployments/troubleshoot-project-collaboration. This is a deployment authorization error, not a compiler error.
 
 **Full build without GitHub release uploads:** Run `./build.sh false` to perform the complete `all` build while retaining every generated artifact locally under `build/releases/`. This is equivalent to `./build.sh all false`. The lowercase `false` argument sets `BUILD_PUBLISH=0`, so the script does not create or update a GitHub release and does not upload any release assets. The legacy Vercel frontend is not deployed by the `all` build. The same trailing argument can be appended to another supported mode, such as `./build.sh backend false`, to keep that mode's artifacts local.
 
@@ -1485,20 +1485,20 @@ Use `./build.sh web` to retry or deploy only the Vercel website without rebuildi
 
 | Command | Desktop builds | Vercel deployment | Android APK | GitHub release update |
 |---|---|---|---|---|
-| `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | Frontend project | Always | Replaces all five assets |
-| `./build.sh false` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | Frontend project | Always | No GitHub update; keeps all five artifacts local |
-| `./build.sh frontend` | None | Frontend project | Always | Replaces only `StoreLimitless.apk`; keeps the four desktop assets untouched |
-| `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None (Vercel projects unchanged) | Always | Replaces all five assets |
+| `./build.sh` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | Replaces all five assets |
+| `./build.sh false` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | No GitHub update; keeps all five artifacts local |
+| `./build.sh frontend` | None | Legacy frontend only | None | No release update |
+| `./build.sh backend` | Linux LOCAL/CLOUD + Windows LOCAL/CLOUD | None | Always | Replaces all five assets |
 | `./build.sh android` | None | None | Android only | Replaces only `StoreLimitless.apk`; preserves every other release asset |
-| `./build.sh proxy` | None | API proxy only | None | No release publishing |
+| `./build.sh proxy` | None | CDN Worker only | None | No release publishing |
 
 The no-argument mode starts all four desktop PyInstaller variants and the Android APK build concurrently, then validates the outputs and uploads the four desktop executables plus `StoreLimitless.apk`.
 
-The `frontend` mode is intentionally narrow. It deploys the frontend and builds Android concurrently, then uses GitHub CLI's clobber behavior for the exact `StoreLimitless.apk` filename. It does not run the desktop builder, remove desktop output files, or upload the four desktop assets. It first verifies that the existing GitHub release already has all four Linux/Windows assets, so a partial release cannot be mistaken for a complete one.
+The `frontend` mode is a legacy manual Vercel deployment only. It does not build the VM-hosted frontend bundle or modify GitHub release assets.
 
-The `backend` mode builds all four desktop executables concurrently with the Android APK, leaves the Vercel frontend unchanged, and replaces the five named release assets.
+The `backend` mode builds all four desktop executables concurrently with the Android APK and replaces the five named release assets.
 
-The `android` mode runs only the Android builder. It skips desktop builds and the Vercel frontend deployment, then replaces only `StoreLimitless.apk` on the GitHub release. It does not prune, delete, or re-upload any other release asset.
+The `android` mode runs only the Android builder. It skips desktop and Vercel builds, then replaces only `StoreLimitless.apk` on the GitHub release. It does not prune, delete, or re-upload any other release asset.
 
 ### Configuration and requirements
 
@@ -1508,11 +1508,11 @@ The release version defaults to `0.1.0`; the GitHub tag defaults to `v$VERSION`.
 VERSION=0.2.0 GITHUB_RELEASE_TAG=v0.2.0 BUILD_JOBS=4 ./build.sh
 ```
 
-The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Windows LOCAL/CLOUD PyInstaller variants simultaneously. Set `BUILD_JOBS=1`, `2`, or `3` only when you deliberately want fewer desktop workers. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Modes that deploy the Vercel frontend also require Vercel CLI authentication; the worker starts the login flow when needed. Only store-limitless-frontend is deployed; backend mode does not deploy Vercel.
+The desktop worker limit defaults to `BUILD_JOBS=4`, launching all four Linux/Windows LOCAL/CLOUD PyInstaller variants simultaneously. Set `BUILD_JOBS=1`, `2`, or `3` only when you deliberately want fewer desktop workers. The script requires GitHub CLI authentication with permission to update `Dream2503/Store-Limitless` releases (`gh auth login`). Only the explicit legacy `web` / `frontend` command requires Vercel CLI authentication.
 
 The Android APK and PyInstaller desktop executables are published as GitHub release assets by the unified build script.
 
-Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared before parallel workers start, so desktop and Vercel share a read-only installed dependency tree instead of racing npm installs; Android builds from its own copied frontend workspace.
+Desktop builds automatically install/check the required Linux build packages and use Wine plus Windows Python to generate Windows executables. Android builds install/check JDK 17, Node.js, Gradle 8.13, Android SDK packages, and Chaquopy's Python 3.12 build interpreter. System package installation may require sudo privileges. Root frontend dependencies are prepared before parallel workers start, so Linux/Windows desktop builds share an installed dependency tree instead of racing npm installs; Android builds from its own copied frontend workspace.
 
 ### Release asset names
 
@@ -1623,7 +1623,7 @@ This is a **standalone Android build** of StoreLimitless. The APK contains the
 React frontend, a Chaquopy Python 3.12 runtime, the FastAPI backend, its
 Android-compatible dependencies, and the Android native shell.
 
-At startup it first attempts to discover and verify the hosted API through the CDN registry. When the hosted API is reachable it uses the bundled React assets and communicates directly with the current Quick Tunnel. If the hosted backend is unavailable, it can launch its embedded local runtime.
+At startup it checks the fixed workers.dev gateway and probes the VM FastAPI health endpoint. When the gateway is reachable it uses the bundled React assets inside WebView and sends API, native download/ZIP, and Media3 requests through the Worker to the VM. If the VM is unavailable, it launches its embedded local runtime.
 
 The LOCAL APK also bundles the directory-preview database migration required by older PostgreSQL schemas. The Android shell installs that SQL asset into app-private storage before the embedded Python backend starts and passes the installed path explicitly to the database layer. This is intentional: the Chaquopy runtime does not contain the repository's `supabase/migrations` directory. The Android builder verifies that the packaged SQL matches the checked-in migration, and includes it in the backend fingerprint so a migration change produces a new APK version. Do not work around a startup failure by skipping the schema migration or by editing the database manually.
 
@@ -2263,7 +2263,7 @@ public-token expiry.
   to
   be a downloadable file; ordinary HTML pages and sources requiring unavailable authentication can fail.
 - The Discord is the sole storage backend. Users do not select or configure a storage destination inside the application.
-- Cloud mode tunnels the API and uses the separately hosted Vercel frontend. Cross-device upload-tray synchronization requires all clients to share the same API backend and process-local state data store.
+- Cloud mode serves the VM frontend and API through the fixed workers.dev reverse proxy. Cross-device upload-tray synchronization requires all clients to share the same API backend and process-local state data store.
 - The database backup helper exports data; a matching tested restore/migration process is not established by the supplied code.
 - The README describes the supplied source and repository tree, including the single-request full-tree endpoint (`GET /auth/tree`), targeted directory
   refreshes, current landing/authentication routes, dashboard cache/refresh behavior, move dialog, and mobile touch gestures. Gesture descriptions
@@ -2299,7 +2299,7 @@ For licensing terms, see the repository's `LICENSE` file.
   Cloudflare tunnel. The allowlist is in `backend/server/routers/public_routes.py` and must be kept in sync with the deployed frontend origin.
 - The backend process started by StoreLimitless writes stdout/stderr to `logs.log`; discord.py's default console logging handler is disabled so client and
   gateway messages can flow through the application's file logger. Expected Cloudflare disconnect noise is filtered from application logs.
-- Running `./build.sh` without arguments builds all four desktop variants, deploys the Vercel frontend, builds Android and produces all five local artifacts. The internal desktop builder retains its platform flags.
+- Running `./build.sh` without arguments builds all four desktop variants, builds Android and produces all five local artifacts. It does not deploy Vercel. The internal desktop builder retains its platform flags.
 
 ### Fullscreen and dashboard navigation
 
@@ -2309,7 +2309,7 @@ For licensing terms, see the repository's `LICENSE` file.
 
 ### Linux frozen executable library compatibility
 
-The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, process-local state, cloudflared, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.
+The launcher clears interactive ANSI terminals without invoking the host `clear` command. External startup tools, process-local state, package installation and Chromium subprocesses use a child-only environment that restores `LD_LIBRARY_PATH_ORIG` (or removes the injected `LD_LIBRARY_PATH`) on frozen Linux builds. The parent keeps its PyInstaller library path. If the executable itself or a bundled dependency still needs a newer GLIBC than the target provides, rebuild on an older compatible Linux distribution; do not replace the host's libc manually.
 
 YouTube playlist URLs with a `list` parameter use the same selectable import dialog as torrents and HTTP directories. The backend inspects metadata first, validates selected video IDs against the playlist, and saves each selected video under the playlist title. File sizes become known during download. Individual videos retain the existing YouTube download and storage pipeline.
 
