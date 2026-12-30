@@ -65,6 +65,7 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     directory_preview_migration = str(
         config.get("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", "")
     ).strip()
+    postgres_ca_file = str(config.get("POSTGRES_CA_CERT_FILE_PATH", "")).strip()
 
     if not database_url.startswith(("postgresql://", "postgres://")):
         raise ValueError("DATABASE_URL must be a PostgreSQL connection URL.")
@@ -91,6 +92,14 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
                 "The bundled directory preview schema migration was not installed at "
                 f"{migration_file}"
             )
+    postgres_ca_path = None
+    if postgres_ca_file:
+        postgres_ca_path = Path(postgres_ca_file).expanduser().resolve()
+        if not postgres_ca_path.is_file():
+            raise FileNotFoundError(
+                "The bundled VM PostgreSQL CA certificate was not installed at "
+                f"{postgres_ca_path}"
+            )
 
     # Mirror the desktop layout: transfer owns all temporary/cache data,
     # while logs stay directly under app_data.
@@ -106,9 +115,6 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         "STORELIMITLESS_PLATFORM": "android",
         "STORELIMITLESS_DATA_DIR": str(app_data),
         "STORELIMITLESS_LOG_DIR": str(logs_path),
-        # Optional PEM root/intermediate CA downloaded from the database provider.
-        # It is only loaded when this file exists in Android/media/<package>/.
-        "STORELIMITLESS_POSTGRES_CA_FILE": str(app_data / "postgres-ca.crt"),
         "STORELIMITLESS_FRONTEND_DIR": str(frontend),
         "STORELIMITLESS_API_URL": "http://127.0.0.1:8000",
         "VITE_API_URL": "http://127.0.0.1:8000",
@@ -126,6 +132,10 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
         values["STORELIMITLESS_DIRECTORY_PREVIEW_MIGRATION_PATH"] = str(migration_file)
     else:
         os.environ.pop("STORELIMITLESS_DIRECTORY_PREVIEW_MIGRATION_PATH", None)
+    if postgres_ca_path is not None:
+        values["STORELIMITLESS_POSTGRES_CA_FILE"] = str(postgres_ca_path)
+    else:
+        os.environ.pop("STORELIMITLESS_POSTGRES_CA_FILE", None)
     os.environ.update(values)
 
     # Chaquopy does not reliably expose Android's system CA store to OpenSSL.
