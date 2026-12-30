@@ -76,14 +76,14 @@ class _NoRegistrationRedirect(HTTPRedirectHandler):
         return None
 
 
-def register_cloudflare_backend_tunnel(api_url: str) -> bool:
-    """Register the current Quick Tunnel using the derived signing credential."""
+def register_cloudflare_backend_tunnel(api_url: str, *, healthy: bool = True) -> bool:
+    """Publish a Quick Tunnel candidate or promote it after public health succeeds."""
     from core.storage import BackEnd
 
     try:
         request = URLRequest(
             "https://cdn.storelimitless.workers.dev/api/register",
-            data=json.dumps({"url": api_url.rstrip("/")}).encode("utf-8"),
+            data=json.dumps({"url": api_url.rstrip("/"), "healthy": healthy}).encode("utf-8"),
             headers={
                 "Authorization": f"Bearer {derive_registration_key(SECRET_KEY)}",
                 "User-Agent": "StoreLimitless-Backend/1.0",
@@ -96,8 +96,9 @@ def register_cloudflare_backend_tunnel(api_url: str) -> bool:
             payload = json.loads(response.read(4096))
             if response.status != 200 or not isinstance(payload, dict) or payload.get("registered") is not True:
                 raise ValueError("Registry did not confirm registration")
+        status = "activated" if healthy else "candidate published"
         write_log("INFO", BackEnd, "REGISTER CLOUDFLARE BACKEND TUNNEL", "",
-                  "Current Quick Tunnel registered at https://cdn.storelimitless.workers.dev.")
+                  f"Quick Tunnel {status} at https://cdn.storelimitless.workers.dev.")
         return True
     except HTTPError as exc:
         exc.close()
