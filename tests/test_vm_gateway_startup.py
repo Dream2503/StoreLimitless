@@ -56,8 +56,13 @@ def test_cloud_builds_exclude_the_frontend_bundle():
 def test_frontend_uses_worker_gateway_and_existing_vercel_deployment():
     api = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     worker = (ROOT / "backend" / "cloudflare" / "worker.mjs").read_text(encoding="utf-8")
+    deploy = (ROOT / "scripts" / "internal" / "deploy-cloudflare.py").read_text(encoding="utf-8")
     assert 'export const STABLE_API_PROXY_ORIGIN = "https://cdn.storelimitless.workers.dev"' in api
     assert 'const VERCEL_FRONTEND_ORIGIN = "https://storelimitless.vercel.app"' in worker
+    assert "VM_FRONTEND_ORIGIN" not in worker
+    assert "VM_FRONTEND_ORIGIN" not in deploy
+    assert 'name": "VM_API_ORIGIN"' in deploy
+    assert 'name": "ORIGIN_AUTH_TOKEN"' in deploy
     assert "trycloudflare.com" not in api
     assert "TUNNEL_DISCOVERY_URL" not in api
     assert "shouldStartTunnelDiscovery" not in api
