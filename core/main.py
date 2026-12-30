@@ -330,7 +330,7 @@ async def main() -> None:
         server_task = create_task(server.serve(), name="storelimitless-api")
 
         # Uvicorn can exit without raising when application startup fails.
-        # Never register a tunnel or announce readiness in that situation.
+        # Never announce readiness before the local API and disk scheduler are ready.
         async def wait_for_api_startup() -> None:
             while not server.started:
                 if server_task.done():
