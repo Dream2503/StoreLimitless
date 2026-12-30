@@ -215,11 +215,15 @@ def verify_android_postgres_tls(database_url: str) -> None:
         except ImportError:
             context = ssl.create_default_context()
         ssl_mode = str(parse_qs(urlsplit(database_url).query).get("sslmode", ["require"])[0]).lower()
-        # sslmode=require encrypts and validates the certificate chain but does
-        # not require the certificate to contain the raw public IP as a SAN.
-        # verify-full additionally validates the host/IP identity.
-        context.check_hostname = ssl_mode == "verify-full"
-        context.verify_mode = ssl.CERT_REQUIRED
+        # PostgreSQL sslmode=require means encrypted transport without server
+        # certificate identity validation. This is needed for the VM's current
+        # self-signed certificate. verify-ca and verify-full remain strict.
+        if ssl_mode == "require":
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        else:
+            context.check_hostname = ssl_mode == "verify-full"
+            context.verify_mode = ssl.CERT_REQUIRED
 
         with socket.create_connection((host, port), timeout=10) as raw_socket:
             raw_socket.settimeout(10)
