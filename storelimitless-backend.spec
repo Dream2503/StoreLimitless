@@ -37,9 +37,7 @@ ENTRY_SCRIPT = BUILD_CORE_ROOT / "core" / "main.py"
 if not ENTRY_SCRIPT.is_file():
     raise FileNotFoundError(f"Isolated application entry point is missing: {ENTRY_SCRIPT}")
 
-INCLUDE_FRONTEND: bool = os.environ.get(
-    "INCLUDE_FRONTEND", "1" if EXPECTED_HOST == "LOCAL" else "0"
-) == "1"
+INCLUDE_FRONTEND: bool = os.environ.get("INCLUDE_FRONTEND", "1") == "1"
 frontend_datas: list[tuple[str, str]] = []
 
 if INCLUDE_FRONTEND:
