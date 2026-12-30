@@ -131,9 +131,16 @@ class MainActivity : Activity() {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
+        val allowedHosts = setOf(
+            "storelimitless.vercel.app", // legacy shared links
+            "cdn.storelimitless.workers.dev", // legacy shared links
+            "129-203-43-21.sslip.io", // direct VM origin
+        )
+        val expectedPort = if (host == "129-203-43-21.sslip.io") 8000
+            else if (scheme == "https") 443 else 80
         if (scheme !in setOf("https", "http") ||
-            host !in setOf("storelimitless.vercel.app", "cdn.storelimitless.workers.dev") ||
-            uri.userInfo != null || (uri.port != -1 && uri.port != (if (scheme == "https") 443 else 80))) return null
+            host !in allowedHosts ||
+            uri.userInfo != null || (uri.port != -1 && uri.port != expectedPort)) return null
         val path = uri.path.orEmpty().ifEmpty { "/" }
         val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
         if (!path.startsWith("/") || path.startsWith("//") ||
@@ -145,9 +152,8 @@ class MainActivity : Activity() {
             path.startsWith("/home/") || path.startsWith("/guide/") ||
             Regex("/(?:s|f|view)/[^/]+/?").matches(path)
         if (!supported) return null
-        // The legacy CDN host serves API and raw media, not the full SPA.
-        if (host == "cdn.storelimitless.workers.dev" &&
-            !Regex("/(?:s|f|view)/[^/]+/?").matches(path)) return null
+        // Legacy Worker links are accepted only as in-app navigation; the
+        // content is always rendered from the APK-owned bundle under the VM origin.
         return rawPath + (uri.rawQuery?.let { "?$it" } ?: "") +
             (uri.rawFragment?.let { "#$it" } ?: "")
     }
