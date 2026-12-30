@@ -79,15 +79,6 @@ if not ipaddress.IPv4Address(VM_PUBLIC_IP).is_global:
 origin_host = VM_PUBLIC_IP.replace(".", "-") + ".sslip.io"
 VM_API_ORIGIN = f"https://{origin_host}:8000"
 VM_FRONTEND_ORIGIN = f"https://{origin_host}:5173"
-secret_key = read_secret_key()
-ORIGIN_AUTH_TOKEN = hmac.new(
-    secret_key.encode("utf-8"),
-    b"storelimitless-vm-origin-v1",
-    hashlib.sha256,
-).hexdigest()
-del secret_key
-
-
 def api(method: str, path: str, body=None, content_type: str = "application/json"):
     headers = {"Content-Type": content_type}
     if CLOUDFLARE_EMAIL:
