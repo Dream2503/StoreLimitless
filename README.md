@@ -2,7 +2,7 @@
 
 StoreLimitless is a self-hosted personal cloud-storage application. It combines a React/Vite web interface, a Python/FastAPI service layer, PostgreSQL
 metadata, process-local Python state management shared by desktop and Android, and Discord as the sole remote storage backend. It supports multi-file and nested-folder uploads, globally scheduled remote imports, browsable folder-tree selection for torrent and HTTP directory files, resumable downloads, seekable HTTP
-streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. In `CLOUD` mode, the VM's single FastAPI process serves the built frontend and API directly; Vercel and Cloudflare Workers are not in the live request path.
+streaming, on-the-fly multi-file ZIP downloads, file previews, folder/trash management, keyboard and touch workflows, a process-local **Upload tray**, native browser downloads, and custom video controls. In `CLOUD` mode, the VM's single FastAPI process serves the built frontend and API directly. The installable site at `https://storelimitless.vercel.app` may be used as the static web-app entry point, but every feature request (authentication, directory/file actions, uploads, downloads, shares, previews, and media) goes from the browser directly to the VM API. Vercel does not proxy those requests, and Cloudflare Workers are not in their request path.
 
 The web UI is branded **DriveBot** in places, while the overall application and server are called **StoreLimitless**.
 
@@ -56,7 +56,7 @@ The current published release is **StoreLimitless Server v0.1.0**. Download the 
 | Windows | CLOUD | [`StoreLimitlessServer.CLOUD._0.1.0.exe`](https://github.com/Dream2503/Store-Limitless/releases/download/v0.1.0/StoreLimitlessServer.CLOUD._0.1.0.exe) |
 
 - **LOCAL** bundles the built web frontend with the Python server. Use it when the same executable should serve the dashboard and API.
-- **CLOUD** packages the React static assets with the server executable. Caddy exposes one HTTPS origin on port `8000`; the single FastAPI process on loopback `127.0.0.1:8001` serves both the UI and API, including uploads and media ranges. It starts no second frontend server, Vite process, or Node.js runtime. Browser and Android requests go directly to the VM, not Vercel or a Cloudflare Worker.
+- **CLOUD** packages the React static assets with the server executable. Caddy exposes one HTTPS origin on port `8000`; the single FastAPI process on loopback `127.0.0.1:8001` serves both the UI and API, including uploads and media ranges. It starts no second frontend server, Vite process, or Node.js runtime. Browser clients may load the static installable shell from Vercel, but feature/API/upload/share/download/media requests go directly to the VM. Android connects to the VM directly. No backend request passes through Vercel rewrites or a Cloudflare Worker.
 - Both modes require the external services and Discord storage setup described below. A packaged executable does not automatically configure PostgreSQL, process-local state, Discord credentials, firewall rules, or a secure public deployment.
 
 See the [v0.1.0 release page](https://github.com/Dream2503/Store-Limitless/releases/tag/v0.1.0) for all assets and the release summary.
@@ -157,22 +157,15 @@ CLOUD traffic goes directly to the VM at `https://129-203-43-21.sslip.io:8000`
 (or the configured public origin). Caddy terminates TLS and forwards to the one
 FastAPI process on private loopback `127.0.0.1:8001`. That process serves the packaged
 React files and all API routes, including authentication, uploads, streaming, public
-shares, and byte ranges. Browser static assets, API calls, media requests, and Android
-native requests do not pass through Vercel or Cloudflare Workers, so they do not consume
-those accounts' request quotas. The `sslip.io` hostname resolves the VM's public IP;
+shares, and byte ranges. Vercel may serve the optional static web-app shell, but it does not proxy API or media traffic. API calls, upload bytes, media ranges, shares, and downloads from the installed app connect directly to the VM. Cloudflare Workers are not in this request path. The `sslip.io` hostname resolves the VM's public IP;
 it does not route application traffic through a Cloudflare account.
 
-The frontend derives its API/share/media origin from the URL used to open the site.
-There is no Worker registry lookup, tunnel polling, Vercel API origin, or retry against
-a third-party proxy. If the VM is offline, the direct origin is unavailable; Android
+The frontend resolves its API/share/media origin separately from the page origin: the Vercel shell uses the direct VM API URL from its runtime/build configuration, while the VM-hosted bundle uses its same-origin API. There is no Worker registry lookup, tunnel polling, Vercel API proxy, or retry against a third-party proxy. If the VM is offline, the direct origin is unavailable; Android
 can use its existing embedded localhost fallback.
 
 **Backend process constraint:** the hosted VM must run exactly one FastAPI process with one Uvicorn worker and one active backend instance. FastAPI serves both the static React frontend and API in that same process; Caddy only terminates TLS and proxies to loopback. FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
-The frontend uses the same direct VM HTTPS origin for hosted API, upload, clipboard,
-media, and share requests. It does not call `/api/current-upstream`, a Cloudflare Worker,
-or a Vercel deployment. There are no tunnel polling timers, DNS propagation retries, or
-automatic host switching. When the VM is offline, the direct origin is unavailable and
+The frontend uses the direct VM HTTPS origin for hosted API, upload, clipboard, media, and share requests. It does not call `/api/current-upstream`, a Cloudflare Worker, or Vercel API routes. Vercel may serve the installable static shell, but all feature/data requests bypass it and go directly to the VM. There are no tunnel polling timers, DNS propagation retries, or automatic host switching. When the VM is offline, the direct origin is unavailable and
 Android can use its existing embedded localhost fallback. Requests are never replayed
 against a different backend.
 
