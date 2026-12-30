@@ -332,7 +332,9 @@ ANDROID_BUILDER="$ROOT/scripts/internal/build-android.sh"
 [[ "$BUILD_ANDROID" == "0" || -f "$ANDROID_BUILDER" ]] || die "Missing Android builder."
 PUBLISH_RELEASE=0
 if [[ "$BUILD_DESKTOP" == "1" || "$BUILD_ANDROID" == "1" ]]; then
-    [[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
+    if [[ "$BUILD_DESKTOP" == "1" ]]; then
+        [[ -f "$ROOT/core/utils/env.py" ]] || die "Missing core/utils/env.py."
+    fi
     for tool in bash python3 git; do
         command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' is missing."
     done
@@ -546,15 +548,16 @@ try:
         missing = required - names
         if missing:
             raise SystemExit(f"APK is missing required entries: {', '.join(sorted(missing))}")
-        certificate_asset = "assets/runtime/postgres-ca.crt"
-        if certificate_asset in names:
-            certificate = apk.read(certificate_asset)
-            if not certificate.startswith(b"-----BEGIN CERTIFICATE-----") or b"-----END CERTIFICATE-----" not in certificate:
-                raise SystemExit("APK contains an invalid VM PostgreSQL CA certificate.")
         import json
         mobile_config = json.loads(apk.read("assets/runtime/mobile-env.json"))
-        if "POSTGRES_CA_CERT_FILE" in mobile_config:
-            raise SystemExit("APK leaks the build machine's PostgreSQL CA file path.")
+        forbidden = {
+            "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
+            "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
+        }
+        if forbidden.intersection(mobile_config):
+            raise SystemExit("APK must not contain VM database credentials or server signing secrets.")
+        if "assets/runtime/postgres-ca.crt" in names:
+            raise SystemExit("APK must not contain PostgreSQL CA material.")
         build_info = json.loads(apk.read("assets/runtime/build-info.json"))
         from datetime import datetime
         for key in ("backendFingerprint", "frontendFingerprint"):
@@ -570,7 +573,7 @@ try:
 except zipfile.BadZipFile as error:
     raise SystemExit(f"Android APK is not a valid ZIP/APK archive: {error}") from error
 
-print("Android APK, runtime configuration, PostgreSQL TLS configuration, and ARM64 runtime verified.")
+print("Android APK, VM-credential exclusion, runtime configuration, and ARM64 runtime verified.")
 PY
 }
 
