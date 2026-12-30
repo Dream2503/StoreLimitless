@@ -238,6 +238,16 @@ async def main() -> None:
             return
         print(message, flush=True)
 
+    def read_terminal_command(prompt: str) -> str:
+        """Draw the prompt before marking the input line available for status updates."""
+        if prompt:
+            print(prompt, end="", flush=True)
+        terminal_prompt_state["active"] = True
+        try:
+            return input().strip().lower()
+        finally:
+            terminal_prompt_state["active"] = False
+
     try:
         # The managed Chromium cache and installer are shared with directory
         # imports. A dedicated daemon thread avoids blocking the event loop or
@@ -522,11 +532,7 @@ async def main() -> None:
                 try:
                     prompt: str = "" if server_mode else "StoreLimitless> "
                     terminal_prompt_state["prompt"] = prompt
-                    terminal_prompt_state["active"] = True
-                    try:
-                        command: str = (await to_thread(input, prompt)).strip().lower()
-                    finally:
-                        terminal_prompt_state["active"] = False
+                    command: str = await to_thread(read_terminal_command, prompt)
 
                     if command == "server":
                         server_mode = not server_mode
