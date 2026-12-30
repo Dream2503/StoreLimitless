@@ -111,8 +111,25 @@ def test_cloud_and_local_host_configuration_branches_are_mutually_exclusive():
 
 
 
-def test_main_imports_quick_tunnel_registry_reader():
-    main = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
-    runtime = (ROOT / "core" / "runtime" / "__init__.py").read_text(encoding="utf-8")
-    assert "def read_cloudflare_backend_tunnel_registry" in runtime
-    assert "read_cloudflare_backend_tunnel_registry" in main.splitlines()[0:60][:]
+
+
+def test_cloud_startup_does_not_wait_for_dns_or_worker_activation():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    cloud = source.split('if HOST == "CLOUD":', 2)[-1].split(
+        'if HOST == "LOCAL":', 1
+    )[0]
+    assert "supervise_cloudflare_tunnel" in cloud
+    assert 'name="storelimitless-tunnel-supervisor"' in cloud
+    assert "read_cloudflare_backend_tunnel_registry" not in source
+    assert "while True:" not in cloud or "while not tunnel_stop.is_set()" in cloud
+    assert "Quick Tunnel provisioning and health activation continue in the background" in cloud
+
+
+def test_discord_gateway_readiness_does_not_block_website_startup():
+    source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    startup = source.split("discord_thread.start()", 1)[1].split(
+        'endpoints: list[tuple[str, str]]', 1
+    )[0]
+    assert "discord_thread.start()" not in startup
+    assert "while not Discord.ready" not in startup
+    assert "continues in background" in startup
