@@ -76,7 +76,7 @@ def test_upload_retry_uses_registry_without_extra_health_probe():
         "/** Cloudflare gateway responses", 1
     )[0]
     assert "activeTunnelOrigin && options.force !== true" in direct_upload
-    assert "initializeApiUrl(options)" in direct_upload
+    assert "recoverTunnel(activeTunnelOrigin)" in direct_upload
     assert "probeTunnelHealth" not in api
 
 def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
