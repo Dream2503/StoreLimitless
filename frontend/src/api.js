@@ -191,28 +191,6 @@ export async function initializeApiUrl({force = false} = {}) {
 }
 
 
-/**
- * Keep hosted startup usable while the backend is generating/publishing its first
- * anonymous Quick Tunnel. Retry discovery without sending ordinary API requests
- * to the stable Worker as though it were the backend.
- */
-export async function initializeApiUrlUntilReady({signal} = {}) {
-    if (!usesDynamicTunnel) return API_URL;
-    let delayMs = 1000;
-    while (!signal?.aborted) {
-        await initializeApiUrl({force: true});
-        if (activeTunnelOrigin) return activeTunnelOrigin;
-        await new Promise(resolve => {
-            const timeout = window.setTimeout(resolve, delayMs);
-            signal?.addEventListener("abort", () => {
-                window.clearTimeout(timeout);
-                resolve();
-            }, {once: true});
-        });
-        delayMs = Math.min(delayMs * 1.5, 5000);
-    }
-    return API_URL;
-}
 
 /**
  * Resolve the API origin for browser-file chunks and clipboard payloads.
@@ -283,40 +261,37 @@ async function recoverTunnel(failedOrigin, nativeFetch) {
     if (!usesDynamicTunnel) return "";
     if (recoveryPromise) return recoveryPromise;
     if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin) return activeTunnelOrigin;
+
     recoveryPromise = (async () => {
-        const existingOrigin = activeTunnelOrigin || failedOrigin;
-
-        // On a gateway/network failure, query the registry first. This discovers
-        // the newly published candidate immediately instead of spending a health
-        // probe cycle on the old URL before asking the control plane for updates.
         while (true) {
-            const previousOrigin = activeTunnelOrigin || existingOrigin;
-            const candidate = await initializeApiUrl({force: true});
-
-            // initializeApiUrl only changes activeTunnelOrigin after /health passes.
-            if (candidate !== STABLE_API_PROXY_ORIGIN
-                && candidate !== previousOrigin
-                && activeTunnelOrigin === candidate) {
-                return candidate;
+            if (activeTunnelOrigin && activeTunnelOrigin !== failedOrigin
+                && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
+                return activeTunnelOrigin;
             }
 
-            // If the registry has not changed, or its candidate is not ready,
-            // retain the previous endpoint if it is still serving requests.
-            if (candidate !== STABLE_API_PROXY_ORIGIN
-                && await probeTunnelHealth(candidate, nativeFetch)) {
-                API_URL = candidate;
-                activeTunnelOrigin = candidate;
-                return candidate;
+            const previousOrigin = activeTunnelOrigin || failedOrigin;
+            await initializeApiUrl({force: true});
+
+            // initializeApiUrl promotes a candidate only after its public /health
+            // endpoint succeeds, so activeTunnelOrigin is the only valid target.
+            if (activeTunnelOrigin
+                && activeTunnelOrigin !== previousOrigin
+                && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
+                return activeTunnelOrigin;
             }
-            if (existingOrigin && await probeTunnelHealth(existingOrigin, nativeFetch)) {
-                API_URL = existingOrigin;
-                activeTunnelOrigin = existingOrigin;
-                return existingOrigin;
+
+            // During first boot the registry may return 503 until the backend
+            // registers its random candidate. During DNS propagation it may return
+            // a candidate that is not healthy yet. Keep retrying without rotating
+            // the backend tunnel or routing API traffic through the Worker.
+            if (activeTunnelOrigin && await probeTunnelHealth(activeTunnelOrigin, nativeFetch)) {
+                return activeTunnelOrigin;
             }
 
             await new Promise(resolve => window.setTimeout(resolve, RECOVERY_INTERVAL_MS));
         }
     })();
+
     try { return await recoveryPromise; }
     finally { recoveryPromise = null; }
 }
@@ -365,7 +340,7 @@ export function installApiFetchRecovery() {
             await recoverTunnel("", nativeFetch);
         }
         if (!activeTunnelOrigin) {
-            throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless could not discover a direct API connection.");
+            throw new TypeError("The Cloudflare backend tunnel is unavailable. StoreLimitless is still waiting for its random Quick Tunnel.");
         }
 
         // A URL may have been constructed just before a background refresh
