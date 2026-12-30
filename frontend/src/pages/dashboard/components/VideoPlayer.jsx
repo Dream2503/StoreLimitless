@@ -841,7 +841,7 @@ export function VideoPlayer({file, streamUrl, active = true, onFullscreenChange,
         if (!context || !source || !compressor) return false;
 
         // Do not rely on the asynchronous Matroska header scan to discover the
-        // channel count. That scan can fail or finish late through hosted tunnels.
+        // channel count. That scan can fail or finish late through the hosted gateway.
         // A ChannelSplitterNode exposes eight discrete outputs; outputs beyond
         // the media's actual channel count are silent, so stereo remains stereo
         // while 5.1/7.1 dialogue is available on its own center channel.
