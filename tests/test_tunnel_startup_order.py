@@ -33,26 +33,26 @@ def test_quick_tunnel_supervisor_recreates_only_after_process_exit():
     assert "start_named_cloudflare_tunnel" not in monitor
 
 
-def test_recovery_uses_new_candidate_and_backs_off_registry_polling_without_health_probes():
+def test_recovery_uses_active_tunnel_and_backs_off_registry_discovery():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     recovery = source.split("async function recoverTunnel", 1)[1].split(
-        "export function installApiFetchRecovery", 1
+        "/** Subscribe to active-tunnel snapshots", 1
     )[0]
     assert "initializeApiUrl({force: true})" in recovery
     assert "currentOrigin !== failedOrigin" in recovery
-    assert "candidateTunnelPending" not in api
+    assert "candidateTunnelPending" not in source
     assert "RECOVERY_INITIAL_DELAY_MS = 1000" in source
     assert "RECOVERY_MAX_DELAY_MS = 8000" in source
     assert "retryDelay = Math.min(retryDelay * 2, RECOVERY_MAX_DELAY_MS)" in recovery
     assert "probeTunnelHealth" not in source
     assert 'new URL("/health"' not in source
 
-def test_discovery_selects_candidate_immediately_without_browser_health_probe():
+def test_discovery_selects_only_the_active_healthy_tunnel():
     source = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
     discovery = source.split("export async function initializeApiUrl", 1)[1].split(
         "/**\\n * Resolve the API origin for browser-file chunks", 1
     )[0]
-    assert "const discoveredOrigin = validateTunnelUrl(payload?.api_url)" in discovery
+    assert "const selectedOrigin = validateTunnelUrl(payload?.active_api_url || payload?.api_url)" in discovery
     assert "payload?.active_api_url || payload?.api_url" in discovery
     assert "activeTunnelOrigin = selectedOrigin" in discovery
     assert "probeTunnelHealth" not in source
@@ -74,7 +74,7 @@ def test_upload_retry_uses_candidate_aware_backoff_without_extra_health_probe():
         "/** Cloudflare gateway responses", 1
     )[0]
     recovery = api.split("async function recoverTunnel", 1)[1].split(
-        "export function installApiFetchRecovery", 1
+        "/** Subscribe to active-tunnel snapshots", 1
     )[0]
     assert "activeTunnelOrigin && options.force !== true" in direct_upload
     assert "recoverTunnel(activeTunnelOrigin)" in direct_upload
@@ -87,7 +87,7 @@ def test_hosted_frontend_mounts_immediately_and_waits_in_fetch_recovery():
     assert "createRoot(rootElement).render(" in entry
     assert "initializeApiUrlUntilReady" not in entry
     recovery = api.split("async function recoverTunnel", 1)[1].split(
-        "export function installApiFetchRecovery", 1
+        "/** Subscribe to active-tunnel snapshots", 1
     )[0]
     assert "while (true)" in recovery
     assert "initializeApiUrl({force: true})" in recovery
