@@ -156,15 +156,15 @@ The application provides these user-facing capabilities:
 The Cloudflare CDN Worker stores the active Quick Tunnel and any pending candidate in a
 strongly consistent Durable Object registry, with Workers KV retained as a legacy bootstrap source.
 The Python process first waits for local FastAPI health, then provisions the Quick Tunnel and
-publishes its candidate immediately. It separately checks public tunnel health and promotes the
-candidate only after the public /health endpoint responds. While a candidate is propagating, public
-media redirects continue using the last active tunnel. Browser sessions discover the candidate
-through GET /api/current-upstream and verify its /health endpoint before switching. On a network
-or gateway failure, clients query the registry before retrying the previous tunnel, then retry
-discovery at most once per second until a reachable endpoint is found. No periodic discovery runs
-while the API is healthy. The permanent CDN redirects anonymous public media reads to the active
-healthy tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts the static React
-application. No private API response is cached.
+publishes its candidate immediately. It is the sole owner of the public tunnel health check and
+promotes the candidate only after the public /health endpoint responds. While a candidate is
+propagating, public media redirects continue using the last active tunnel. Browser sessions read
+GET /api/current-upstream and connect only to active_api_url; they never probe candidate or active
+tunnels with their own /health requests. On a network or gateway failure, clients query the registry
+at most once per second until the backend promotes a reachable candidate. No periodic discovery
+runs while the API is healthy. The permanent CDN redirects anonymous public media reads to the
+active healthy tunnel and /s and /f share pages to the Vercel frontend. Vercel only hosts the static
+React application. No private API response is cached.
 
 **Backend process constraint:** the API must run as exactly one process with one Uvicorn worker and one active backend instance. Both supported startup paths explicitly set `workers=1`; FastAPI startup rejects spawned worker processes and rejects any nonempty `WEB_CONCURRENCY` value other than `1`. Upload jobs, download coordination, sessions, progress, locks, and queues are held in process-local Python memory and are not shared between workers or replicas. Do not use Gunicorn at all, Uvicorn `--workers` greater than one, multiple replicas, or horizontal autoscaling. Vercel hosts only the static frontend and the Cloudflare Worker is a routing layer, not a shared job-state service. The memory manager periodically removes expired TTL entries and idle lock objects; upload workers explicitly remove their session/staging state when jobs finish or are cancelled.
 
