@@ -16,11 +16,13 @@ SPEC.loader.exec_module(ANDROID_BUILD)
 
 
 class AndroidRuntimeConfigTests(unittest.TestCase):
-    def test_android_config_excludes_server_only_database_credentials(self) -> None:
-        source = '''
-DATABASE_URL = "postgresql://private:password@localhost/storelimitless"
-ANDROID_DATABASE_URL = "postgresql://private:password@db.example.test/storelimitless"
-SECRET_KEY = "server-signing-key"
+    def test_android_config_bundles_database_credentials_for_embedded_runtime(self) -> None:
+        database_url = "postgresql://private:password@db.example.test:5432/storelimitless"
+        secret_key = "s" * 48
+        source = f'''
+DATABASE_URL = "{database_url}"
+SECRET_KEY = "{secret_key}"
+ANDROID_DATABASE_URL = "postgresql://legacy.example.test/storelimitless"
 POSTGRES_CA_CERT_FILE = "/private/ca.pem"
 GOOGLE_API_KEY = "google-key"
 DISCORD_TOKEN = "discord-token"
@@ -31,18 +33,36 @@ DISCORD_FILE_DUMP_IDS = [123456789]
             env.write_text(source, encoding="utf-8")
             with patch.object(ANDROID_BUILD, "ENV_FILE", env):
                 config = ANDROID_BUILD.load_environment()
+        self.assertEqual(config["DATABASE_URL"], database_url)
+        self.assertEqual(config["SECRET_KEY"], secret_key)
         self.assertEqual(config["GOOGLE_API_KEY"], "google-key")
         self.assertEqual(config["DISCORD_TOKEN"], "discord-token")
         self.assertEqual(config["DISCORD_FILE_DUMP_IDS"], [123456789])
-        forbidden = {"DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY", "POSTGRES_CA_CERT_FILE"}
-        self.assertTrue(forbidden.isdisjoint(config))
+        self.assertNotIn("ANDROID_DATABASE_URL", config)
+        self.assertNotIn("POSTGRES_CA_CERT_FILE", config)
+
+    def test_android_config_requires_database_url_and_secret_key(self) -> None:
+        for missing_key in ("DATABASE_URL", "SECRET_KEY"):
+            assignments = {
+                "DATABASE_URL": 'DATABASE_URL = "postgresql://db.example.test/app"',
+                "SECRET_KEY": 'SECRET_KEY = "' + "s" * 48 + '"',
+                "DISCORD_TOKEN": 'DISCORD_TOKEN = "discord-token"',
+                "DISCORD_FILE_DUMP_IDS": "DISCORD_FILE_DUMP_IDS = [123456789]",
+            }
+            assignments.pop(missing_key)
+            with self.subTest(missing_key=missing_key), tempfile.TemporaryDirectory() as temporary:
+                env = Path(temporary) / "env.py"
+                env.write_text("\n".join(assignments.values()) + "\n", encoding="utf-8")
+                with patch.object(ANDROID_BUILD, "ENV_FILE", env):
+                    with self.assertRaises(SystemExit):
+                        ANDROID_BUILD.load_environment()
 
     def test_write_build_info_does_not_reference_removed_postgres_ca_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = root / "mobile-env.json"
             build_info_path = root / "build-info.json"
-            config_path.write_text('{"DISCORD_TOKEN": "redacted"}', encoding="utf-8")
+            config_path.write_text('{"DATABASE_URL": "redacted"}', encoding="utf-8")
             with (
                 patch.object(ANDROID_BUILD, "GENERATED_CONFIG", config_path),
                 patch.object(ANDROID_BUILD, "GENERATED_BUILD_INFO", build_info_path),
@@ -55,7 +75,11 @@ DISCORD_FILE_DUMP_IDS = [123456789]
     def test_android_config_requires_discord_fallback_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             env = Path(temporary) / "env.py"
-            env.write_text('DATABASE_URL = "postgresql://db/app"\nSECRET_KEY = "key"\n', encoding="utf-8")
+            env.write_text(
+                'DATABASE_URL = "postgresql://db/app"\n'
+                'SECRET_KEY = "' + "s" * 48 + '"\n',
+                encoding="utf-8",
+            )
             with patch.object(ANDROID_BUILD, "ENV_FILE", env):
                 with self.assertRaises(SystemExit):
                     ANDROID_BUILD.load_environment()
@@ -63,7 +87,13 @@ DISCORD_FILE_DUMP_IDS = [123456789]
     def test_android_config_rejects_duplicate_dump_ids(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             env = Path(temporary) / "env.py"
-            env.write_text('DISCORD_TOKEN = "token"\nDISCORD_FILE_DUMP_IDS = [123, 123]\n', encoding="utf-8")
+            env.write_text(
+                'DATABASE_URL = "postgresql://db/app"\n'
+                'SECRET_KEY = "' + "s" * 48 + '"\n'
+                'DISCORD_TOKEN = "token"\n'
+                "DISCORD_FILE_DUMP_IDS = [123, 123]\n",
+                encoding="utf-8",
+            )
             with patch.object(ANDROID_BUILD, "ENV_FILE", env):
                 with self.assertRaises(SystemExit):
                     ANDROID_BUILD.load_environment()

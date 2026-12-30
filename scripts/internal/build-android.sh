@@ -354,11 +354,15 @@ with zipfile.ZipFile(apk) as archive:
     import json
     mobile_config = json.loads(archive.read("assets/runtime/mobile-env.json"))
     forbidden = {
-        "DATABASE_URL", "ANDROID_DATABASE_URL", "SECRET_KEY",
-        "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
+        "ANDROID_DATABASE_URL", "POSTGRES_CA_CERT_FILE", "POSTGRES_CA_CERT_FILE_PATH",
     }
     if forbidden.intersection(mobile_config):
-        raise SystemExit("APK must not contain server-only database credentials.")
+        raise SystemExit("APK contains an unsupported legacy Android database setting or CA path.")
+    database_url = str(mobile_config.get("DATABASE_URL", "")).strip()
+    if not database_url.startswith(("postgresql://", "postgres://")):
+        raise SystemExit("APK is missing its bundled PostgreSQL DATABASE_URL.")
+    if len(str(mobile_config.get("SECRET_KEY", ""))) < 32:
+        raise SystemExit("APK is missing its bundled SECRET_KEY.")
     if "assets/runtime/postgres-ca.crt" in names:
         raise SystemExit("APK must not contain the VM PostgreSQL CA certificate.")
 
@@ -375,7 +379,7 @@ with zipfile.ZipFile(apk) as archive:
 
     if not any(name.startswith("lib/arm64-v8a/") for name in names):
         raise SystemExit("APK does not contain the ARM64 Android runtime.")
-print("APK archive, ARM64 runtime, and server-secret exclusion verified.")
+print("APK archive, ARM64 runtime, and bundled PostgreSQL configuration verified.")
 PY
 
 APK_SIZE="$(du -h "$APK" | awk '{print $1}')"
@@ -387,4 +391,4 @@ printf 'APK:    %s\n' "$APK"
 printf 'Size:   %s\n' "$APK_SIZE"
 printf 'SHA256: %s\n' "$APK_SHA256"
 printf '\nInstall with:\n  adb install -r "%s"\n' "$APK"
-printf '\nServer-only PostgreSQL credentials and signing secrets are excluded from the APK.\n'
+printf '\nThe APK includes DATABASE_URL and SECRET_KEY from core/utils/env.py. Keep this APK private.\n'

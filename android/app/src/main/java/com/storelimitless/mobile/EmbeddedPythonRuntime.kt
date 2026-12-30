@@ -36,8 +36,12 @@ internal object EmbeddedPythonRuntime {
             )
         }
         val buildInfo = readBuildInfo(app)
-        check(!config.has("DATABASE_URL") && !config.has("ANDROID_DATABASE_URL") && !config.has("SECRET_KEY")) {
-            "This APK contains legacy server-only database credentials. Rebuild it from current source."
+        val databaseUrl = config.optString("DATABASE_URL").trim()
+        check(databaseUrl.startsWith("postgresql://") || databaseUrl.startsWith("postgres://")) {
+            "This APK is missing a valid bundled DATABASE_URL. Rebuild it with core/utils/env.py configured."
+        }
+        check(config.optString("SECRET_KEY").length >= 32) {
+            "This APK is missing its bundled SECRET_KEY. Rebuild it with core/utils/env.py configured."
         }
         val previewMigration = installDirectoryPreviewMigration(app)
         config.put("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", previewMigration.absolutePath)

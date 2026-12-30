@@ -60,17 +60,17 @@ def _load_environment(data_dir: str, frontend_dir: str, config_json: str, logs_d
     os.environ["STORELIMITLESS_ANDROID_RUNTIME"] = "1"
     os.environ["STORELIMITLESS_PLATFORM"] = "android"
     config = json.loads(config_json)
-    database_url = os.environ.get("DATABASE_URL", "").strip()
-    secret_key = os.environ.get("SECRET_KEY", "").strip()
+    database_url = str(config.get("DATABASE_URL", "")).strip()
+    secret_key = str(config.get("SECRET_KEY", "")).strip()
     directory_preview_migration = str(
         config.get("DIRECTORY_PREVIEW_SCHEMA_MIGRATION_PATH", "")
     ).strip()
     postgres_ca_file = str(config.get("POSTGRES_CA_CERT_FILE_PATH", "")).strip()
 
     if not database_url.startswith(("postgresql://", "postgres://")):
-        raise ValueError("The embedded fallback requires DATABASE_URL securely injected at runtime; it is not bundled in the APK.")
+        raise ValueError("The APK is missing a valid bundled DATABASE_URL. Rebuild it with core/utils/env.py configured.")
     if len(secret_key) < 32:
-        raise ValueError("The embedded fallback requires SECRET_KEY securely injected at runtime; it is not bundled in the APK.")
+        raise ValueError("The APK is missing a valid bundled SECRET_KEY. Rebuild it with core/utils/env.py configured.")
 
     discord_token = str(config.get("DISCORD_TOKEN", "")).strip()
     discord_dump_ids = config.get("DISCORD_FILE_DUMP_IDS")

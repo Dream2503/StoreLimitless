@@ -46,7 +46,7 @@ GENERATED_BUILD_INFO = GENERATED_RUNTIME_ASSETS / "build-info.json"
 APK_OUTPUT_DIR = ROOT / "build" / "releases" / "android"
 APK_OUTPUT = APK_OUTPUT_DIR / "StoreLimitless.apk"
 
-STRING_KEYS = ("GOOGLE_API_KEY", "DISCORD_TOKEN")
+STRING_KEYS = ("DATABASE_URL", "SECRET_KEY", "GOOGLE_API_KEY", "DISCORD_TOKEN")
 LIST_KEYS = ("DISCORD_FILE_DUMP_IDS",)
 ALL_KEYS = STRING_KEYS + LIST_KEYS
 
@@ -78,7 +78,7 @@ class EnvLiteralVisitor(ast.NodeVisitor):
 
 
 def load_environment() -> dict[str, str | list[int]]:
-    """Read only non-database settings needed by the optional Android fallback."""
+    """Read the literal settings required by the embedded Android runtime."""
     if not ENV_FILE.is_file():
         raise SystemExit(f"Environment file not found: {ENV_FILE}")
     try:
@@ -89,6 +89,8 @@ def load_environment() -> dict[str, str | list[int]]:
     visitor.visit(tree)
     found = visitor.values
     config: dict[str, str | list[int]] = {
+        "DATABASE_URL": "",
+        "SECRET_KEY": "",
         "GOOGLE_API_KEY": "",
         "DISCORD_TOKEN": "",
         "DISCORD_FILE_DUMP_IDS": [],
@@ -105,6 +107,10 @@ def load_environment() -> dict[str, str | list[int]]:
                 or len(set(ids)) != len(ids)):
             raise SystemExit(f"DISCORD_FILE_DUMP_IDS must be a nonempty list of unique positive integers in {ENV_FILE}.")
         config["DISCORD_FILE_DUMP_IDS"] = ids
+    if not config["DATABASE_URL"].startswith(("postgresql://", "postgres://")):
+        raise SystemExit("Configure DATABASE_URL as a PostgreSQL URL in core/utils/env.py for the embedded Android fallback.")
+    if len(config["SECRET_KEY"]) < 32:
+        raise SystemExit("Configure SECRET_KEY with at least 32 characters in core/utils/env.py for the embedded Android fallback.")
     if not config["DISCORD_TOKEN"] or not config["DISCORD_FILE_DUMP_IDS"]:
         raise SystemExit("Configure DISCORD_TOKEN and DISCORD_FILE_DUMP_IDS for the embedded Android fallback.")
     return config
