@@ -19,9 +19,11 @@ const vercelApiUrl = isVercelHost ? VM_API_URL : "";
 const configuredApiUrl = runtimeApiUrl || buildApiUrl || localApiUrl || vercelApiUrl || window.location.origin;
 export const API_URL = String(configuredApiUrl).replace(/\/+$/, "");
 
-/** Shared pages open from the VM origin, not the Vercel frontend origin. */
+/** Public links always use the stable, human-facing website hostname. */
+const PUBLIC_APP_ORIGIN = "https://storelimitless.vercel.app";
+
 export function publicShareUrl(path) {
-    return new URL(path, API_URL).toString();
+    return new URL(path, PUBLIC_APP_ORIGIN).toString();
 }
 
 /** Media downloads and byte-range playback go directly to the selected backend. */
