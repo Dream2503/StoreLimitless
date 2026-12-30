@@ -49,3 +49,28 @@ def test_directory_counter_cleanup_does_not_broadly_drop_json_statistics_trigger
         "$drop_legacy_count_triggers$;", 1
     )[0]
     assert "proc.prosrc ILIKE '%file_count%'" not in trigger_cleanup
+
+
+def test_preview_readiness_compares_function_argument_types_without_parameter_names():
+    connection = (
+        ROOT / "backend" / "database" / "connection.py"
+    ).read_text(encoding="utf-8")
+
+    readiness = connection.split("def _ensure_preview_metadata_schema", 1)[1].split(
+        "\\n\\ntry:", 1
+    )[0]
+    assert "pg_catalog.oidvectortypes(proc.proargtypes) = 'text, bigint, text'" in readiness
+    assert "pg_catalog.oidvectortypes(proc.proargtypes) = 'text, bigint'" in readiness
+    assert (
+        "pg_catalog.oidvectypes(proc.proargtypes) NOT IN"
+        not in readiness
+    )
+    assert "pg_catalog.pg_get_function_identity_arguments(proc.oid)" not in readiness
+
+
+def test_file_links_startup_migration_does_not_transfer_ownership_to_postgres():
+    connection = (
+        ROOT / "backend" / "database" / "connection.py"
+    ).read_text(encoding="utf-8")
+
+    assert "ALTER TABLE public.file_links OWNER TO postgres" not in connection
