@@ -110,14 +110,3 @@ def register_cloudflare_backend_tunnel(api_url: str, *, healthy: bool = True) ->
     return False
 
 
-
-def read_cloudflare_backend_tunnel_registry() -> dict[str, object]:
-    """Read active/candidate Quick Tunnel state from the CDN Worker."""
-    from urllib.request import urlopen
-
-    try:
-        with urlopen("https://cdn.storelimitless.workers.dev/api/current-upstream", timeout=10) as response:
-            payload = json.loads(response.read(4096))
-        return payload if isinstance(payload, dict) else {}
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError, RuntimeError):
-        return {}
