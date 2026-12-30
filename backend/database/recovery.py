@@ -1,7 +1,9 @@
 """Non-destructive PostgreSQL recovery archives. Run from repository root.
 
 Requires matching PostgreSQL client utilities (pg_dump, pg_restore, psql).
-Source: DATABASE_URL. Restore destination: RESTORE_DATABASE_URL.
+Source: the application's DATABASE_URL (the VM primary). Restore destination:
+RESTORE_DATABASE_URL must identify a separate, fresh non-Supabase database.
+Supabase is reserved for scripts/backup_to_supabase.py.
 No application services, database ID renumbering, or in-memory state writes are needed.
 """
 from __future__ import annotations
@@ -21,6 +23,20 @@ ARCHIVE = "metadata.dump"
 MANIFEST = "manifest.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE_TABLES = ("users", "directories", "files", "file_links")
+
+# Supabase is an on-demand backup destination, not a normal recovery endpoint.
+# Reject common Supabase database and pooler hostnames unless an operator
+# explicitly opts into an exceptional restore operation.
+def _reject_supabase_endpoint(environment: dict[str, str], label: str, *, allow: bool) -> None:
+    if allow:
+        return
+    host = environment.get("PGHOST", "").strip().lower().rstrip(".")
+    if host == "supabase.com" or host.endswith(".supabase.com"):
+        raise ValueError(
+            f"{label} resolves to a Supabase database host. "
+            "Supabase is reserved for scripts/backup_to_supabase.py. "
+            "Use the VM PostgreSQL endpoint, or pass --allow-supabase only for an explicitly intended emergency operation."
+        )
 
 
 def _digest(path: Path) -> str:
@@ -92,9 +108,10 @@ def _private_destination(path: Path) -> Path:
     return target
 
 
-def create_archive(destination: Path) -> Path:
-    """Write a new checksummed archive without mutating source metadata."""
+def create_archive(destination: Path, *, allow_supabase: bool = False) -> Path:
+    """Write a new checksummed archive from the configured primary database."""
     environment = _database_env("DATABASE_URL")
+    _reject_supabase_endpoint(environment, "Backup source", allow=allow_supabase)
     target = _private_destination(destination)
     staging = Path(tempfile.mkdtemp(prefix=".storelimitless-backup-", dir=target.parent))
     try:
@@ -141,12 +158,15 @@ def verify_archive(directory: Path) -> Path:
     return archive
 
 
-def restore_archive(directory: Path, *, confirmed: bool) -> dict[str, int]:
+def restore_archive(
+    directory: Path, *, confirmed: bool, allow_supabase: bool = False
+) -> dict[str, int]:
     """Restore only to an explicitly selected, fresh database; never drop data."""
     if not confirmed:
         raise ValueError("Specify --confirm-empty-target after preparing a fresh database")
     archive = verify_archive(directory)
     environment = _database_env("RESTORE_DATABASE_URL")
+    _reject_supabase_endpoint(environment, "Restore destination", allow=allow_supabase)
     if os.environ.get("DATABASE_URL", "").strip() and (
             _database_env("DATABASE_URL").get("PGHOST"), _database_env("DATABASE_URL").get("PGPORT", "5432"),
             _database_env("DATABASE_URL").get("PGDATABASE")) == (
@@ -180,19 +200,29 @@ def main() -> int:
     for action in ("backup", "verify", "restore"):
         sub = actions.add_parser(action)
         sub.add_argument("directory", type=Path)
+        if action in ("backup", "restore"):
+            sub.add_argument(
+                "--allow-supabase",
+                action="store_true",
+                help="Emergency override allowing a Supabase endpoint; never use for routine backups.",
+            )
         if action == "restore":
             sub.add_argument("--confirm-empty-target", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "backup":
-            target = create_archive(args.directory)
+            target = create_archive(args.directory, allow_supabase=args.allow_supabase)
             verify_archive(target)
             print(f"Metadata backup saved and archive verified: {target}")
         elif args.action == "verify":
             verify_archive(args.directory)
             print("Metadata archive checksum and required table entries verified.")
         else:
-            counts = restore_archive(args.directory, confirmed=args.confirm_empty_target)
+            counts = restore_archive(
+                args.directory,
+                confirmed=args.confirm_empty_target,
+                allow_supabase=args.allow_supabase,
+            )
             print("Restored metadata row counts:", json.dumps(counts, sort_keys=True))
             print("Before production use, verify actual file downloads with the restored database.")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
