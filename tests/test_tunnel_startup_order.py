@@ -161,3 +161,10 @@ def test_browser_receives_websocket_updates_for_tunnel_promotions():
     assert 'new WebSocket(endpoint)' in api
     assert '["snapshot", "promoted"]' in api
     assert 'candidateOrigin ||' not in worker
+
+
+def test_hosted_bootstrap_installs_live_tunnel_updates_before_react_mount():
+    entry = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    assert "installTunnelUpdates" in entry
+    assert "installTunnelUpdates();" in entry
+    assert entry.index("installTunnelUpdates();") < entry.index("createRoot(rootElement).render(")
