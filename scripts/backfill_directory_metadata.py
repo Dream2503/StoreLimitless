@@ -414,6 +414,24 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
             if abs(measured_rate - parsed_rate) > max(0.75, parsed_rate * 0.05):
                 return False
 
+        if legacy_v2 and not sample_rates:
+            # V2 did not persist per-sample rates. For constant-rate sources,
+            # the recorded frame counts and durations still let us verify each
+            # clip's cadence without assuming a nominal rate for VFR sources.
+            source_avg_rate = _rate_value(video_metadata.get("source_frame_rate"))
+            source_nominal_rate = _rate_value(video_metadata.get("source_r_frame_rate"))
+            if (
+                source_avg_rate and source_nominal_rate
+                and abs(source_avg_rate - source_nominal_rate)
+                <= max(0.05, source_avg_rate * 0.01)
+            ):
+                for count, duration in zip(sample_counts, sample_durations):
+                    if duration <= 0:
+                        return False
+                    measured_rate = count / duration
+                    if abs(measured_rate - source_avg_rate) > max(0.75, source_avg_rate * 0.05):
+                        return False
+
         if shutil.which("ffprobe") is None:
             return False
         with tempfile.TemporaryDirectory(prefix="sl-retry-video-check-") as temporary:
