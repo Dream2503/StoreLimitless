@@ -135,7 +135,14 @@ export default function WinterEffects() {
                     surface = createSurface(element, key, Math.max(1, rect.width));
                     surfaces.set(key, surface);
                 } else if (surface.element !== element) {
-                    if (surface.element) resizeObserver?.unobserve(surface.element);
+                    const previousElement = surface.element;
+                    const previousOpacity = previousElement?.style.opacity;
+                    const previousWasDragged = previousOpacity !== "" && Number(previousOpacity) <= 0.05
+                        && previousElement.style.pointerEvents === "none";
+                    if (previousWasDragged && !surface.released) {
+                        spillSurfaceSnow(surface, surface.rect || previousElement.getBoundingClientRect());
+                    }
+                    if (previousElement) resizeObserver?.unobserve(previousElement);
                     surface.element = element;
                     resizeObserver?.observe(element);
                 }
@@ -378,6 +385,7 @@ export default function WinterEffects() {
                 previousY = y;
             }
 
+            context.quadraticCurveTo(previousX, previousY, right, previousY);
             context.lineTo(right, baseline + 2);
             context.closePath();
             const gradient = context.createLinearGradient(0, baseline - maximumHeight, 0, baseline + 3);
