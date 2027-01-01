@@ -965,8 +965,11 @@ def test_short_range_sample_retry_pads_one_source_frame_without_changing_fps(mon
     retry_command = first_sample_commands[1]
     assert retry_command.index("-t") < retry_command.index("-i")
     retry_filter = retry_command[retry_command.index("-vf") + 1]
-    assert "tpad=start_mode=clone:start_duration=0.041666667" in retry_filter
+    assert "tpad=start=2:start_mode=clone" in retry_filter
     assert "trim=duration=1.000000" in retry_filter
+    time_positions = [index for index, value in enumerate(retry_command) if value == "-t"]
+    assert len(time_positions) == 2
+    assert time_positions[0] < retry_command.index("-i") < time_positions[1]
     assert retry_command[retry_command.index("-fps_mode") + 1] == "passthrough"
     assert "-r" not in retry_command
     assert record["video_metadata"]["sample_actual_durations_seconds"][0] == 1.0
