@@ -621,7 +621,7 @@ async def generate_range_video_preview(
                     sample_frame_counts: list[int] = [0] * len(preview_segments)
                     sample_actual_durations: list[float] = [0.0] * len(preview_segments)
                     sample_actual_frame_rates: list[str | None] = [None] * len(preview_segments)
-                    sample_retry_padding_durations: list[float] = [0.0] * len(preview_segments)
+                    sample_retry_padding_frames: list[int] = [0] * len(preview_segments)
                     source_frame_duration = _frame_duration_seconds(primary_video)
 
                     failed_samples: list[tuple[int, float, float, str]] = []
@@ -649,15 +649,15 @@ async def generate_range_video_preview(
                                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
                             )
                             if preview_mode == "sampled_montage":
-                                padding_duration = sample_retry_padding_durations[index]
-                                if retry and padding_duration > 0:
+                                padding_frames = sample_retry_padding_frames[index]
+                                if retry and padding_frames > 0:
                                     # The first encode can be short when the seek lands
-                                    # partway through a source-frame interval. Clone the
-                                    # first decoded frame backward by only the missing
-                                    # source-frame interval, then trim to one second.
-                                    # The remaining source timestamps/cadence are untouched.
+                                    # partway through a source-frame interval. Clone only
+                                    # enough leading source frames to cover the measured
+                                    # shortfall, then trim to one second. The output -t
+                                    # below caps the packet timeline without resampling.
                                     sample_filter += (
-                                        f",tpad=start_mode=clone:start_duration={padding_duration:.9f},"
+                                        f",tpad=start={padding_frames}:start_mode=clone,"
                                         f"trim=duration={clip_duration:.6f}"
                                     )
                                 else:
@@ -668,7 +668,12 @@ async def generate_range_video_preview(
                                 *(["-t", f"{clip_duration:.6f}"] if preview_mode == "sampled_montage" else []),
                                 "-seekable", "1", "-rw_timeout", "15000000",
                                 "-i", input_url,
-                                *(["-t", f"{clip_duration:.6f}"] if preview_mode == "full_video" else []),
+                                *(
+                                    ["-t", f"{clip_duration:.6f}"]
+                                    if preview_mode == "full_video"
+                                    or (retry and sample_retry_padding_frames[index] > 0)
+                                    else []
+                                ),
                                 "-map", video_stream_selector, "-an", "-sn",
                                 "-vf", sample_filter,
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
@@ -713,11 +718,9 @@ async def generate_range_video_preview(
                                             missing_duration = clip_duration - encoded_duration
                                             padding_frames = max(
                                                 1,
-                                                int((missing_duration / source_frame_duration) + 0.999999),
+                                                int(round(missing_duration / source_frame_duration)) + 1,
                                             )
-                                            sample_retry_padding_durations[index] = (
-                                                padding_frames * source_frame_duration
-                                            )
+                                            sample_retry_padding_frames[index] = padding_frames
                                         raise RuntimeError(
                                             f"sample duration is {encoded_duration:.3f}s; expected 1.000s"
                                         )
