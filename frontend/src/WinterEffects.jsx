@@ -24,6 +24,7 @@ export default function WinterEffects() {
         const snowGrains = [];
         const pointer = {
             x: -1000, y: -1000, vx: 0, vy: 0, lastAt: 0, activeAt: 0,
+            brushSegments: [],
         };
 
         let width = 0;
@@ -396,6 +397,88 @@ export default function WinterEffects() {
             return false;
         };
 
+        const brushSnowSurfaces = () => {
+            if (!pointer.brushSegments.length) return;
+
+            // A soft round brush clears only the snow mound under the cursor.
+            const brushRadius = window.innerWidth <= 700 ? 21 : 27;
+            const segments = pointer.brushSegments.splice(0, 24);
+            let emittedGrains = 0;
+            const grainBudget = window.innerWidth <= 700 ? 10 : 22;
+
+            for (const surface of surfaces.values()) {
+                if (surface.released || !surface.rect || !surface.element) continue;
+                const rect = surface.rect;
+                if (rect.bottom < -brushRadius || rect.top > height + brushRadius) continue;
+
+                const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+                const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
+                const span = Math.max(1, right - left);
+                const heights = surface.heights;
+                const last = heights.length - 1;
+
+                for (const segment of segments) {
+                    if (emittedGrains >= grainBudget) break;
+                    const dx = segment.x2 - segment.x1;
+                    const dy = segment.y2 - segment.y1;
+                    const lengthSquared = dx * dx + dy * dy;
+                    if (lengthSquared < 2.5) continue;
+                    const length = Math.sqrt(lengthSquared);
+                    const directionX = dx / length;
+                    const directionY = dy / length;
+                    const speed = clamp(length / 9, 0.55, 2.2);
+
+                    const minX = Math.max(left, Math.min(segment.x1, segment.x2) - brushRadius);
+                    const maxX = Math.min(right, Math.max(segment.x1, segment.x2) + brushRadius);
+                    if (maxX <= minX) continue;
+
+                    const firstIndex = clamp(Math.floor(((minX - left) / span) * last), 0, last);
+                    const finalIndex = clamp(Math.ceil(((maxX - left) / span) * last), 0, last);
+
+                    for (let index = firstIndex; index <= finalIndex; index += 1) {
+                        const snowHeight = heights[index];
+                        if (snowHeight < 0.18) continue;
+
+                        const x = left + (index / last) * span;
+                        const y = rect.top - snowHeight;
+                        const t = lengthSquared > 0
+                            ? clamp(((x - segment.x1) * dx + (y - segment.y1) * dy) / lengthSquared, 0, 1)
+                            : 0;
+                        const nearestX = segment.x1 + dx * t;
+                        const nearestY = segment.y1 + dy * t;
+                        const distance = Math.hypot(x - nearestX, y - nearestY);
+                        if (distance >= brushRadius) continue;
+
+                        const influence = 1 - distance / brushRadius;
+                        // A pass removes only a little powder, so the user can
+                        // brush repeatedly and reveal the card gradually.
+                        const removed = Math.min(
+                            snowHeight,
+                            (0.12 + influence * 0.56) * speed,
+                        );
+                        if (removed < 0.12) continue;
+                        heights[index] = Math.max(0, snowHeight - removed);
+
+                        // A few nearby profile cells are combined into each
+                        // grain. This looks like powder scattering without
+                        // spawning an excessive number of particles.
+                        if ((index % 3 === 0 || removed > 0.72) && emittedGrains < grainBudget) {
+                            const kick = 0.9 + influence * 2.0;
+                            const grain = makeSnowGrain(
+                                x,
+                                y,
+                                clamp(removed * 1.25, 0.12, 1.65),
+                                directionX * kick + randomBetween(-0.45, 0.45),
+                                -0.45 - influence * 1.2 + randomBetween(-0.35, 0.3) + directionY * 0.35,
+                            );
+                            addGrain(grain);
+                            emittedGrains += 1;
+                        }
+                    }
+                }
+            }
+        };
+
         const drawSnowProfile = (context, heights, left, right, baseline, maximumHeight, alpha = 1) => {
             if (!heights.length || right <= left) return;
             let accumulatedHeight = 0;
@@ -547,6 +630,7 @@ export default function WinterEffects() {
             if (surfacesDirty || timestamp - lastSurfaceSyncAt > 650) syncFolderSurfaces();
             updateSurfaceBounds();
             updateFlakes(timestamp, delta);
+            brushSnowSurfaces();
             updateSnowGrains(delta);
 
             surfaceContext.clearRect(0, 0, width, height);
@@ -563,6 +647,7 @@ export default function WinterEffects() {
             if (frameId) window.cancelAnimationFrame(frameId);
             frameId = 0;
             lastFrameAt = 0;
+            pointer.brushSegments.length = 0;
             snowfallContext.clearRect(0, 0, width, height);
             surfaceContext.clearRect(0, 0, width, height);
         };
@@ -594,9 +679,27 @@ export default function WinterEffects() {
 
         const handlePointerMove = event => {
             const now = performance.now();
+            const previousX = pointer.x;
+            const previousY = pointer.y;
             const elapsed = Math.max(8, now - (pointer.lastAt || now));
             pointer.vx = clamp(((event.clientX - pointer.x) / elapsed) * 16.67, -18, 18);
             pointer.vy = clamp(((event.clientY - pointer.y) / elapsed) * 16.67, -18, 18);
+
+            if ((event.pointerType === "mouse" || event.pointerType === "pen")
+                && previousX > -500
+                && Math.hypot(event.clientX - previousX, event.clientY - previousY) > 1) {
+                pointer.brushSegments.push({
+                    x1: previousX,
+                    y1: previousY,
+                    x2: event.clientX,
+                    y2: event.clientY,
+                });
+                // Bound queued input when a tab is briefly busy.
+                if (pointer.brushSegments.length > 96) {
+                    pointer.brushSegments.splice(0, pointer.brushSegments.length - 96);
+                }
+            }
+
             pointer.x = event.clientX;
             pointer.y = event.clientY;
             pointer.lastAt = now;
