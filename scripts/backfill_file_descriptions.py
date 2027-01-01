@@ -36,7 +36,7 @@ def _set_lowest_script_priority() -> None:
     if sys.platform != "linux":
         return
     try:
-        os.nice(19)
+        os.setpriority(os.PRIO_PROCESS, 0, 19)
     except OSError:
         pass
     ionice = shutil.which("ionice")
