@@ -92,6 +92,7 @@ export default function WinterEffects() {
                 next[index] = previous[left] * (1 - mix) + previous[right] * mix;
             }
             surface.heights = next;
+            surface.scratch = new Float32Array(nextBins);
             surface.width = nextWidth;
         };
 
@@ -102,7 +103,7 @@ export default function WinterEffects() {
             for (let index = 0; index < bins; index += 1) {
                 heights[index] = 0.18 + Math.random() * 0.45;
             }
-            const surface = {element, width: measuredWidth, heights, rect: null};
+            const surface = {element, width: measuredWidth, heights, scratch: new Float32Array(bins), rect: null};
             resizeObserver?.observe(element);
             return surface;
         };
@@ -164,7 +165,7 @@ export default function WinterEffects() {
 
         const settleSnow = (surface) => {
             const current = surface.heights;
-            const next = new Float32Array(current.length);
+            const next = surface.scratch;
             for (let index = 0; index < current.length; index += 1) {
                 const left = current[Math.max(0, index - 1)];
                 const right = current[Math.min(current.length - 1, index + 1)];
@@ -172,6 +173,7 @@ export default function WinterEffects() {
                 next[index] = clamp(current[index] + ((left + right) * 0.5 - current[index]) * 0.018, 0, 10.5);
             }
             surface.heights = next;
+            surface.scratch = current;
         };
 
         const collideWithFolders = (particle, previousY) => {
