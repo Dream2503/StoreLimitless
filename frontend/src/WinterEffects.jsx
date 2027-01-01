@@ -56,7 +56,7 @@ export default function WinterEffects() {
                 x: Math.random() * width,
                 y: initialY,
                 radius: 0.55 + depth * 1.55,
-                speed: 0.58 + depth * 1.14,
+                speed: 0.82 + depth * 1.38,
                 vx: randomBetween(-0.12, 0.12),
                 vy: 0,
                 wind: randomBetween(-0.018, 0.018),
@@ -72,8 +72,8 @@ export default function WinterEffects() {
             const cores = Number(navigator.hardwareConcurrency) || 8;
             const memory = Number(navigator.deviceMemory) || 8;
             const lowPower = cores <= 4 || memory <= 4;
-            if (compact) return lowPower ? 20 : 32;
-            return lowPower ? 76 : 132;
+            if (compact) return lowPower ? 28 : 48;
+            return lowPower ? 112 : 210;
         };
 
         const resizeCanvas = (canvas, context) => {
@@ -263,7 +263,7 @@ export default function WinterEffects() {
                 if (surface.released) {
                     // A cancelled/re-shown folder starts clean; its old snow
                     // is already falling independently through the scene.
-                    surface.heights.fill(0.025);
+                    surface.heights.fill(0);
                     surface.released = false;
                 }
 
@@ -329,7 +329,7 @@ export default function WinterEffects() {
                 if (previousY + flake.radius <= top + 1
                     && flake.y + flake.radius >= top
                     && flake.y < rect.top + 4) {
-                    depositProfile(surface.heights, index, 1.35 + flake.radius * 0.32, 30);
+                    depositProfile(surface.heights, index, 2.65 + flake.radius * 0.62, 30);
                     return true;
                 }
             }
@@ -353,7 +353,7 @@ export default function WinterEffects() {
                 if (grain.previousY + grain.radius <= top + 1
                     && grain.y + grain.radius >= top
                     && grain.vy >= 0) {
-                    depositProfile(surface.heights, index, grain.mass * 1.2, 30);
+                    depositProfile(surface.heights, index, grain.mass * 1.55, 30);
                     return true;
                 }
             }
@@ -381,12 +381,16 @@ export default function WinterEffects() {
 
         const drawSnowProfile = (context, heights, left, right, baseline, maximumHeight, alpha = 1) => {
             if (!heights.length || right <= left) return;
+            let accumulatedHeight = 0;
+            for (const value of heights) accumulatedHeight = Math.max(accumulatedHeight, value);
+            // No snow means no painted baseline, shadow or placeholder stripe.
+            if (accumulatedHeight < 0.28) return;
             const last = heights.length - 1;
             const xAt = index => left + (index / last) * (right - left);
             const yAt = index => baseline - heights[index];
 
             context.beginPath();
-            context.moveTo(left, baseline + 2);
+            context.moveTo(left, baseline);
             context.lineTo(left, yAt(0));
             let previousX = left;
             let previousY = yAt(0);
@@ -400,7 +404,7 @@ export default function WinterEffects() {
             }
 
             context.quadraticCurveTo(previousX, previousY, right, previousY);
-            context.lineTo(right, baseline + 2);
+            context.lineTo(right, baseline);
             context.closePath();
             const gradient = context.createLinearGradient(0, baseline - maximumHeight, 0, baseline + 3);
             gradient.addColorStop(0, "rgba(255, 255, 255, 0.98)");
