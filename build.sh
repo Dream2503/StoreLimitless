@@ -17,6 +17,17 @@
 
 set -Eeuo pipefail
 
+# Keep release/build orchestration at the lowest normal Linux CPU and I/O
+# priority, including the child build tools it launches.
+if [[ "$(uname -s)" == "Linux" ]]; then
+    if command -v renice >/dev/null 2>&1; then
+        renice -n 19 -p "$" >/dev/null 2>&1 || true
+    fi
+    if command -v ionice >/dev/null 2>&1; then
+        ionice -c 3 -p "$" >/dev/null 2>&1 || true
+    fi
+fi
+
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # Optional CLI publishing flag. A lone lowercase 'false' is shorthand for a
