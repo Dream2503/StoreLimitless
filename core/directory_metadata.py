@@ -624,12 +624,23 @@ async def generate_range_video_preview(
                                     attempt=2 if retry else 1,
                                 )
                             clip.unlink(missing_ok=True)
+                            sample_filter = (
+                                f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':"
+                                f"force_original_aspect_ratio=decrease,"
+                                f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+                            )
+                            if preview_mode == "sampled_montage":
+                                # A VFR one-second interval can contain one fewer
+                                # source frame when its boundaries fall between frames.
+                                # Hold only its last frame to fill the remaining time;
+                                # do not change the source cadence or force an FPS.
+                                sample_filter += ",tpad=stop_mode=clone:stop_duration=1"
                             command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                 "-ss", f"{timestamp:.3f}", "-seekable", "1",
                                 "-rw_timeout", "15000000", "-i", input_url,
                                 "-t", f"{clip_duration:.6f}", "-map", video_stream_selector, "-an", "-sn",
-                                "-vf", f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                                "-vf", sample_filter,
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                                 "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
                             ]
@@ -667,7 +678,7 @@ async def generate_range_video_preview(
                                     frame_count = _int_or_none(video_streams[0].get("nb_read_frames")) or 0
                                     if frame_count <= 0:
                                         raise RuntimeError("sample contains no counted video frames")
-                                    if preview_mode == "sampled_montage" and abs(encoded_duration - 1.0) > 0.05:
+                                    if preview_mode == "sampled_montage" and abs(encoded_duration - 1.0) > 0.02:
                                         raise RuntimeError(
                                             f"sample duration is {encoded_duration:.3f}s; expected 1.000s"
                                         )
@@ -814,7 +825,7 @@ async def generate_range_video_preview(
                         if len(clips) != 9 or len(preview_segments) != 9 or failed_samples:
                             preview.unlink(missing_ok=True)
                             raise RuntimeError("Refusing to publish an incomplete nine-sample montage")
-                        if abs(final_duration - 9.0) > 0.15:
+                        if abs(final_duration - 9.0) > 0.05:
                             preview.unlink(missing_ok=True)
                             raise RuntimeError(
                                 f"Montage duration is {final_duration:.3f}s; expected 9.000s"
@@ -892,12 +903,16 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
         preview_mode, preview_segments = _preview_plan(duration)
         for index, (start, clip_duration) in enumerate(preview_segments):
             output = clip_dir / f"{index:02d}.mp4"
+            sample_filter = (
+                f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,"
+                f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+            )
+            if preview_mode == "sampled_montage":
+                sample_filter += ",tpad=stop_mode=clone:stop_duration=1"
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{clip_duration:.6f}",
-                "-an", "-vf",
-                f"scale='min({VIDEO_WIDTH},iw)':'min({VIDEO_HEIGHT},ih)':force_original_aspect_ratio=decrease,"
-                f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+                "-an", "-vf", sample_filter,
                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 "-threads", "1", str(output),
@@ -915,7 +930,7 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
             sample_duration = float((sample_data.get("format") or {}).get("duration") or 0)
             if not sample_streams or not sample_streams[0].get("width") or not sample_streams[0].get("height"):
                 raise RuntimeError(f"Sample {index + 1} contains no valid video stream")
-            if preview_mode == "sampled_montage" and abs(sample_duration - 1.0) > 0.05:
+            if preview_mode == "sampled_montage" and abs(sample_duration - 1.0) > 0.02:
                 raise RuntimeError(
                     f"Sample {index + 1} is {sample_duration:.3f}s instead of 1.000s"
                 )
@@ -947,7 +962,7 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
         final_duration = float((final_data.get("format") or {}).get("duration") or 0)
         if not final_streams or not final_streams[0].get("width") or not final_streams[0].get("height"):
             raise RuntimeError("Final preview contains no valid video stream")
-        if preview_mode == "sampled_montage" and abs(final_duration - 9.0) > 0.15:
+        if preview_mode == "sampled_montage" and abs(final_duration - 9.0) > 0.05:
             raise RuntimeError(
                 f"Final montage is {final_duration:.3f}s instead of 9.000s"
             )
