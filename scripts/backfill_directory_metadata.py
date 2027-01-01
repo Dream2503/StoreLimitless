@@ -529,6 +529,10 @@ def _read_retry_archive(
                     if isinstance(document_preview, dict) and int(document_preview.get("slide") or 0) != 1:
                         raise ValueError("PowerPoint thumbnail is not declared as the first slide")
 
+                if file_id in records:
+                    records.pop(file_id, None)
+                    raise ValueError("duplicate file ID appears more than once in this archive shard")
+
                 if kind == "video":
                     video_member = _safe_member(record.get("video_preview") or "")
                     preview_payload = record_assets.get(video_member)
