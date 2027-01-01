@@ -915,10 +915,11 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
     assert len(sample_commands) == 9
     assert all(command[command.index("-fps_mode") + 1] == "passthrough" for command in sample_commands)
     assert all(
-        "tpad=stop_mode=clone:stop_duration=1"
+        "tpad=stop_mode=clone:stop_duration=1,trim=duration=1"
         in command[command.index("-vf") + 1]
         for command in sample_commands
     )
+    assert all(command.index("-t") < command.index("-i") for command in sample_commands)
     concat_command = next(
         command for command in commands
         if command[0] == "ffmpeg" and "-f" in command and command[command.index("-f") + 1] == "concat"
@@ -1031,6 +1032,12 @@ def test_long_video_preview_keeps_one_second_montage_samples(monkeypatch, tmp_pa
     assert len(video_commands) == 9
     assert all(
         command[command.index("-t") + 1] == "1.000000"
+        for command in video_commands
+    )
+    assert all(command.index("-t") < command.index("-i") for command in video_commands)
+    assert all(
+        "tpad=stop_mode=clone:stop_duration=1,trim=duration=1"
+        in command[command.index("-vf") + 1]
         for command in video_commands
     )
     assert all("-r" not in command for command in video_commands)
