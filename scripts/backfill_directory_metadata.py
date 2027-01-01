@@ -53,7 +53,12 @@ import tempfile
 
 from core.directory_metadata import (
     _kind,
+    _sample_times,
     MAX_PREVIEW_ASSET_BYTES,
+    MAX_THUMBNAIL_EDGE,
+    VIDEO_WIDTH,
+    VIDEO_HEIGHT,
+    VIDEO_SAMPLE_FRACTIONS,
     VIDEO_PREVIEW_CONTRACT_VERSION,
     BACKFILL_VIDEO_SAMPLE_CONCURRENCY,
     generate_range_video_preview,
@@ -184,8 +189,247 @@ async def _clear_account(username: str) -> None:
     await MemoryManager.delete(f"user:{username}", "User")
 
 
-def _read_retry_archive(archive_path: str | Path, directory_id: int, current_files: dict[int, object]) -> tuple[dict[int, dict], dict[str, bytes]]:
-    """Read only valid current-file entries and their declared ZIP assets."""
+def _valid_archived_thumbnail(payload: bytes, metadata_record: dict) -> bool:
+    """Decode a preview image and enforce the reduced-dimension contract."""
+    if not payload:
+        return False
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(payload)) as image:
+            image.verify()
+        with Image.open(BytesIO(payload)) as image:
+            if image.format != "WEBP":
+                return False
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                return False
+            if max(width, height) > MAX_THUMBNAIL_EDGE:
+                return False
+
+        image_metadata = metadata_record.get("image_metadata")
+        if isinstance(image_metadata, dict):
+            source_width = int(image_metadata.get("source_width") or 0)
+            source_height = int(image_metadata.get("source_height") or 0)
+            declared_width = int(image_metadata.get("preview_width") or 0)
+            declared_height = int(image_metadata.get("preview_height") or 0)
+            if source_width <= 0 or source_height <= 0:
+                return False
+            if (declared_width, declared_height) != (width, height):
+                return False
+            source_ratio = source_width / source_height
+            preview_ratio = width / height
+            if abs(source_ratio - preview_ratio) > max(0.01, source_ratio * 0.01):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _valid_archived_text_preview(payload: bytes, metadata_record: dict) -> bool:
+    """Ensure the visible text excerpt is readable and within its display bounds."""
+    try:
+        text = payload.decode("utf-8-sig")
+        if not text or not text.strip() or "\x00" in text:
+            return False
+        lines = text.splitlines()
+        if len(lines) > 12 or len(text) > 4000:
+            return False
+        declared = metadata_record.get("text_preview_metadata")
+        if isinstance(declared, dict):
+            if int(declared.get("preview_lines") or -1) != len(lines):
+                return False
+            if int(declared.get("preview_characters") or -1) != len(text):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _rate_value(value) -> float | None:
+    """Parse an ffprobe rational frame-rate value without accepting 0/0."""
+    try:
+        text = str(value or "").strip()
+        if "/" in text:
+            numerator, denominator = text.split("/", 1)
+            denominator_value = float(denominator)
+            if denominator_value == 0:
+                return None
+            result = float(numerator) / denominator_value
+        else:
+            result = float(text)
+        return result if result > 0 else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes) -> bool:
+    """Validate the actual MP4 against the current nine-point source-FPS contract."""
+    from core.directory_metadata import _run
+
+    video_metadata = metadata_record.get("video_metadata")
+    if not isinstance(video_metadata, dict):
+        return False
+    if video_metadata.get("preview_contract_version") != VIDEO_PREVIEW_CONTRACT_VERSION:
+        return False
+    if video_metadata.get("frame_rate_policy") != "source_passthrough_vfr":
+        return False
+    if (metadata_record.get("preview_warnings") or {}).get("video_preview"):
+        return False
+    if metadata_record.get("video_preview") is None or not preview_payload:
+        return False
+
+    try:
+        source_duration = float(video_metadata.get("duration_seconds") or 0)
+        declared_duration = float(video_metadata.get("preview_duration_seconds") or 0)
+        declared_frame_count = int(video_metadata.get("preview_frame_count") or 0)
+        sample_counts = [int(value) for value in video_metadata.get("sample_frame_counts") or []]
+        sample_durations = [
+            float(value)
+            for value in video_metadata.get("sample_actual_durations_seconds") or []
+        ]
+        sample_rates = video_metadata.get("sample_actual_frame_rates") or []
+        if source_duration <= 0 or declared_duration <= 0 or declared_frame_count <= 0:
+            return False
+        if not sample_counts or sum(sample_counts) != declared_frame_count:
+            return False
+        if any(value <= 0 for value in sample_counts):
+            return False
+
+        if source_duration > 9.0:
+            timestamps = [float(value) for value in video_metadata.get("sample_timestamps_seconds") or []]
+            point_timestamps = [
+                float(value)
+                for value in video_metadata.get("sample_point_timestamps_seconds") or []
+            ]
+            percentages = [
+                int(value) for value in video_metadata.get("sample_points_percent") or []
+            ]
+            methods = video_metadata.get("sample_selection_methods") or []
+            expected_points = [source_duration * fraction for fraction in VIDEO_SAMPLE_FRACTIONS]
+            expected_starts = _sample_times(source_duration)
+            if video_metadata.get("preview_mode") != "sampled_montage":
+                return False
+            if (
+                int(video_metadata.get("requested_samples") or 0) != 9
+                or int(video_metadata.get("completed_samples") or 0) != 9
+                or video_metadata.get("failed_samples")
+                or percentages != [10, 20, 30, 40, 50, 60, 70, 80, 90]
+                or len(timestamps) != 9
+                or len(point_timestamps) != 9
+                or len(methods) != 9
+                or len(sample_counts) != 9
+                or len(sample_durations) != 9
+                or len(sample_rates) != 9
+            ):
+                return False
+            if any(method != "timeline_percentage_centered" for method in methods):
+                return False
+            if any(
+                abs(actual - expected) > 0.08
+                for actual, expected in zip(timestamps, expected_starts)
+            ):
+                return False
+            if any(
+                abs(actual - expected) > max(0.08, source_duration * 0.001)
+                for actual, expected in zip(point_timestamps, expected_points)
+            ):
+                return False
+            if any(abs(value - 1.0) > 0.05 for value in sample_durations):
+                return False
+            if abs(declared_duration - 9.0) > 0.15:
+                return False
+        else:
+            if video_metadata.get("preview_mode") != "full_video":
+                return False
+            if len(sample_counts) != 1 or len(sample_durations) != 1 or len(sample_rates) != 1:
+                return False
+            if abs(declared_duration - source_duration) > max(0.25, source_duration * 0.02):
+                return False
+
+        # Every independently encoded sample must retain its own decoded frame
+        # cadence. The final montage frame count must equal their sum; this
+        # catches forced-FPS conversion and dropped/duplicated frames.
+        for count, duration, rate in zip(sample_counts, sample_durations, sample_rates):
+            parsed_rate = _rate_value(rate)
+            if parsed_rate is None or duration <= 0:
+                return False
+            measured_rate = count / duration
+            if abs(measured_rate - parsed_rate) > max(0.75, parsed_rate * 0.05):
+                return False
+
+        if shutil.which("ffprobe") is None:
+            return False
+        with tempfile.TemporaryDirectory(prefix="sl-retry-video-check-") as temporary:
+            preview_path = Path(temporary) / "preview.mp4"
+            preview_path.write_bytes(preview_payload)
+            result = _run([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_read_frames:format=duration",
+                "-of", "json", str(preview_path),
+            ], timeout=45)
+            data = json.loads(result.stdout.decode("utf-8", "replace"))
+
+        streams = data.get("streams") or []
+        if not streams:
+            return False
+        stream = streams[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        if (width, height) != (VIDEO_WIDTH, VIDEO_HEIGHT):
+            return False
+
+        actual_duration = float((data.get("format") or {}).get("duration") or 0)
+        actual_frame_count = int(stream.get("nb_read_frames") or 0)
+        if actual_duration <= 0 or actual_frame_count != declared_frame_count:
+            return False
+
+        if source_duration > 9.0:
+            if abs(actual_duration - 9.0) > 0.15:
+                return False
+        elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
+            return False
+
+        actual_rate = _rate_value(stream.get("avg_frame_rate"))
+        declared_rate = _rate_value(video_metadata.get("preview_frame_rate"))
+        if actual_rate is None or declared_rate is None:
+            return False
+        if abs(actual_rate - declared_rate) > max(0.05, actual_rate * 0.01):
+            return False
+        measured_final_rate = actual_frame_count / actual_duration
+        if abs(measured_final_rate - actual_rate) > max(0.75, actual_rate * 0.05):
+            return False
+
+        # For constant-frame-rate sources, require the output average cadence to
+        # match the source. For VFR sources, the per-sample frame counts/rates
+        # above are the meaningful invariant, not the container's nominal rate.
+        source_avg_rate = _rate_value(video_metadata.get("source_frame_rate"))
+        source_nominal_rate = _rate_value(video_metadata.get("source_r_frame_rate"))
+        if source_avg_rate and source_nominal_rate:
+            source_rate_is_constant = (
+                abs(source_avg_rate - source_nominal_rate)
+                <= max(0.05, source_avg_rate * 0.01)
+            )
+            if source_rate_is_constant and (
+                abs(actual_rate - source_avg_rate) > max(0.5, source_avg_rate * 0.02)
+            ):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _read_retry_archive(
+    archive_path: str | Path,
+    directory_id: int,
+    current_files: dict[int, object],
+    *,
+    rejections: dict[int, str] | None = None,
+) -> tuple[dict[int, dict], dict[str, bytes]]:
+    """Read only current-file entries whose metadata and actual preview assets are valid."""
     from core.directory_archive_manager import _safe_member
 
     manifest = read_archive_manifest(archive_path)
@@ -195,6 +439,7 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
     assets: dict[str, bytes] = {}
     with zipfile.ZipFile(archive_path, "r") as zipped:
         for raw_record in manifest.get("files") or []:
+            file_id = 0
             try:
                 file_id = int(raw_record.get("file_id") or 0)
                 current = current_files.get(file_id)
@@ -209,11 +454,19 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
                     or str(record.get("type") or "") != expected_type
                     or int(record.get("size") or 0) != expected_size
                 ):
-                    continue
+                    raise ValueError("manifest identity differs from the current file record")
+
+                expected_kind = _kind(expected_name, expected_type)
+                kind = str(record.get("kind") or "").casefold()
+                if kind != expected_kind:
+                    raise ValueError(
+                        f"preview kind mismatch: archive={kind or 'missing'} current={expected_kind}"
+                    )
+
                 metadata_member = _safe_member(record.get("metadata") or "")
                 metadata_info = zipped.getinfo(metadata_member)
-                if metadata_info.file_size > MAX_PREVIEW_ASSET_BYTES:
-                    continue
+                if metadata_info.file_size <= 0 or metadata_info.file_size > MAX_PREVIEW_ASSET_BYTES:
+                    raise ValueError("metadata JSON asset has an invalid size")
                 metadata_record = json.loads(zipped.read(metadata_info))
                 if (
                     not isinstance(metadata_record, dict)
@@ -221,13 +474,11 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
                     or str(metadata_record.get("name") or "") != expected_name
                     or str(metadata_record.get("type") or "") != expected_type
                     or int(metadata_record.get("size") or 0) != expected_size
+                    or str(metadata_record.get("kind") or "").casefold() != expected_kind
                     or metadata_record.get("preview_error")
                 ):
-                    continue
-                kind = str(record.get("kind") or metadata_record.get("kind") or "").casefold()
-                # A metadata JSON without its visible preview assets is incomplete.
-                # Treat it as missing so --retry regenerates it instead of silently
-                # preserving a card that the frontend must label PREVIEW UNAVAILABLE.
+                    raise ValueError("per-file metadata JSON is missing, stale, or reports a preview error")
+
                 required_assets = {
                     "video": ("thumbnail", "video_preview"),
                     "image": ("thumbnail",),
@@ -238,39 +489,52 @@ def _read_retry_archive(archive_path: str | Path, directory_id: int, current_fil
                 record_assets: dict[str, bytes] = {}
                 for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
                     member = record.get(key)
+                    metadata_member_value = metadata_record.get(key)
+                    if key != "metadata" and member != metadata_member_value:
+                        raise ValueError(f"{key} path differs between manifest and per-file metadata")
                     if not member:
                         if key in required_assets:
-                            raise ValueError(f"Missing required {key} asset for file_id={file_id}")
+                            raise ValueError(f"missing required {key} asset")
                         continue
                     safe = _safe_member(member)
                     info = zipped.getinfo(safe)
                     if info.file_size <= 0 or info.file_size > MAX_PREVIEW_ASSET_BYTES:
-                        raise ValueError(f"Invalid archive asset size for file_id={file_id}: {key}")
+                        raise ValueError(f"{key} asset has an invalid size")
                     payload = zipped.read(info)
                     if not payload:
-                        raise ValueError(f"Empty archive asset for file_id={file_id}: {key}")
+                        raise ValueError(f"{key} asset is empty")
                     record_assets[safe] = payload
+
                 metadata_path = _safe_member(record.get("metadata") or "")
                 if metadata_path not in record_assets:
-                    raise ValueError(f"Missing metadata payload for file_id={file_id}")
+                    raise ValueError("metadata JSON payload is missing")
+
+                if kind in {"image", "pdf", "presentation", "video"}:
+                    thumbnail_member = _safe_member(record.get("thumbnail") or "")
+                    thumbnail_payload = record_assets.get(thumbnail_member)
+                    if not _valid_archived_thumbnail(thumbnail_payload or b"", metadata_record):
+                        raise ValueError("thumbnail is not a valid reduced-dimension WebP image")
+                elif kind == "text":
+                    text_member = _safe_member(record.get("text_preview") or "")
+                    text_payload = record_assets.get(text_member)
+                    if not _valid_archived_text_preview(text_payload or b"", metadata_record):
+                        raise ValueError("text preview is unreadable or exceeds 12 lines / 4000 characters")
+
                 if kind == "video":
                     video_member = _safe_member(record.get("video_preview") or "")
                     preview_payload = record_assets.get(video_member)
-                    if record.get("video_preview") != metadata_record.get("video_preview"):
-                        raise ValueError(f"Video preview manifest mismatch for file_id={file_id}")
                     if not _valid_archived_video_preview(metadata_record, preview_payload or b""):
                         raise ValueError(
-                            f"Stale or invalid video montage for file_id={file_id}; "
-                            "requires the current nine-sample/source-FPS preview contract"
+                            "video preview fails the nine-point / one-second / nine-second / "
+                            "reduced-dimension / source-frame-cadence contract"
                         )
                 records[file_id] = record
                 assets.update(record_assets)
-            except Exception:
-                # A missing/corrupt per-file metadata member is exactly what
-                # --retry repairs. Other valid records in the same shard survive.
+            except Exception as error:
+                if rejections is not None and file_id > 0:
+                    rejections[file_id] = f"{type(error).__name__}: {str(error)[:240]}"
                 continue
     return records, assets
-
 
 def _prune_retry_assets(records: dict[int, dict], assets: dict[str, bytes]) -> dict[str, bytes]:
     """Keep only assets referenced by the records that will be republished."""
@@ -505,6 +769,7 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
     assets: dict[str, bytes] = {}
     archive_errors: list[str] = []
     duplicate_ids: set[int] = set()
+    rejections: dict[int, str] = {}
 
     with tempfile.TemporaryDirectory(prefix=f"sl-dir-retry-{directory_id}-") as temporary:
         root = Path(temporary)
@@ -515,7 +780,8 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
             try:
                 zip_path = await download_archive_shard(archive, existing_root)
                 shard_records, shard_assets = await asyncio.to_thread(
-                    _read_retry_archive, zip_path, directory_id, current_files
+                    _read_retry_archive, zip_path, directory_id, current_files,
+                    rejections=rejections,
                 )
                 for file_id, record in shard_records.items():
                     if file_id in records or file_id in duplicate_ids:
@@ -535,6 +801,13 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
         for file_id in duplicate_ids:
             records.pop(file_id, None)
         assets = _prune_retry_assets(records, assets)
+        for rejected_file_id, reason in sorted(rejections.items()):
+            print(json.dumps({
+                "directory_id": directory_id,
+                "file_id": rejected_file_id,
+                "status": "existing_preview_rejected",
+                "reason": reason,
+            }, separators=(",", ":")), flush=True)
         missing_files = [item for item in files if int(item.id) not in records]
         metadata_ready = (
             current_metadata.get("status") == "ready"
@@ -620,7 +893,10 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
 
 
 async def _process_directory(row, args: argparse.Namespace) -> str:
-    if getattr(args, "retry", False):
+    # Reconcile existing per-file archive entries on every normal run, not just
+    # when --retry is supplied. This makes stopping/restarting idempotent:
+    # valid files are reused and only missing/invalid previews are regenerated.
+    if not getattr(args, "force", False):
         return await _retry_directory(row, args)
 
     from backend.database.models import Directory, File
