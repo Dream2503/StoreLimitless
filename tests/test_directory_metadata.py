@@ -1673,6 +1673,26 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
     probe_state.update(duration="9.0", frames="270", rate="30/1")
     assert backfill._valid_archived_video_preview(short_metadata, b"mp4-bytes") is True
 
+    # Older short-video previews already preserved the full source timeline and
+    # can remain valid even though they predate per-sample frame-rate fields.
+    legacy_short = {
+        "video_preview": "files/8/preview.mp4",
+        "video_metadata": {
+            "preview_contract_version": 2,
+            "frame_rate_policy": "source_passthrough_vfr",
+            "duration_seconds": 9.0,
+            "preview_mode": "full_video",
+            "preview_duration_seconds": 9.0,
+            "preview_frame_count": 270,
+            "preview_frame_rate": "30/1",
+            "source_frame_rate": "30/1",
+            "source_r_frame_rate": "30/1",
+            "sample_frame_counts": [270],
+            "sample_actual_durations_seconds": [9.0],
+        },
+    }
+    assert backfill._valid_archived_video_preview(legacy_short, b"mp4-bytes") is True
+
     # A forced 24-FPS encode must fail when the source sample cadence is 30 FPS.
     probe_state.update(duration="9.0", frames="216", rate="24/1")
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
