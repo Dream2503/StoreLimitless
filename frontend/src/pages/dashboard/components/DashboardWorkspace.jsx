@@ -562,7 +562,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openFolder(path);
                                     }}
-                                    className={`group relative min-w-0 select-none cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none ${isFolderDropTarget ? "border-[#3ecf8e] bg-[#3ecf8e]/[0.14] ring-2 ring-[#3ecf8e]/30" : isSelected ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30" : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]"}`}
+                                    className={`sl-winter-folder group relative min-w-0 select-none cursor-default rounded-lg border p-4 text-left transition-all duration-200 ease-out motion-reduce:transition-none ${isFolderDropTarget ? "border-[#3ecf8e] bg-[#3ecf8e]/[0.14] ring-2 ring-[#3ecf8e]/30" : isSelected ? "border-[#3ecf8e]/60 bg-[#3ecf8e]/[0.08] ring-1 ring-[#3ecf8e]/30" : "border-[#2e2e2e] bg-[#1f1f1f] hover:border-[#4d4d4d] hover:bg-[#232323]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.985)", pointerEvents: "none",
                                     } : undefined}
@@ -715,7 +715,7 @@ export default function DashboardWorkspace(props) {
                                     onPointerLeave={(event) => {
                                         if (event.pointerType === "mouse" && !isTouchLayout) setHoveredPreviewId(null);
                                     }}
-                                    className={isSelected ? "group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
+                                    className={isSelected ? "sl-winter-protected group relative min-w-0 overflow-hidden rounded-xl border border-[#3ecf8e] bg-[#1c1c1c] text-left ring-1 ring-[#3ecf8e]/40" : "sl-winter-protected group relative min-w-0 overflow-hidden rounded-xl border border-[#303030] bg-[#1c1c1c] text-left transition-colors hover:border-[#4a4a4a]"}>
                                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[#111511]">
                                         {thumbnail ? <img
                                             src={thumbnail} alt="" loading="lazy" decoding="async"
@@ -922,7 +922,7 @@ export default function DashboardWorkspace(props) {
                                         event.preventDefault();
                                         openSelectedItem(selectionItem);
                                     }}
-                                    className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
+                                    className={`sl-winter-protected group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isSelected ? "bg-[#3ecf8e]/[0.08] ring-1 ring-inset ring-[#3ecf8e]/35" : "hover:bg-[#232323]"} ${isLast ? "" : "border-b border-[#2e2e2e]"}`}
                                     style={draggingKeys.has(itemKey) ? {
                                         opacity: 0, transform: "scale(0.995)", pointerEvents: "none",
                                     } : undefined}
@@ -1051,7 +1051,7 @@ export default function DashboardWorkspace(props) {
                                     {favoriteFolders.map(folder => {
                                         const displayName = String(folder.path || "").split("/").pop();
                                         return <div key={"favorite-folder:" + folder.id}
-                                            className="group relative min-h-[112px] min-w-0 select-none rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4 text-left transition-colors hover:border-[#4d4d4d] hover:bg-[#232323]">
+                                            className="sl-winter-folder group relative min-h-[112px] min-w-0 select-none rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4 text-left transition-colors hover:border-[#4d4d4d] hover:bg-[#232323]">
                                             <button type="button" onClick={() => openFolder(folder.path)}
                                                 className="block w-full min-w-0 select-none text-left">
                                                 <span className="material-symbols-outlined text-[36px] text-[#898989] transition-colors group-hover:text-[#3ecf8e]" style={{fontVariationSettings: "'FILL' 1"}} aria-hidden="true">folder</span>
@@ -1094,7 +1094,7 @@ export default function DashboardWorkspace(props) {
                                             const descriptionLabel = formatFileDescription(file.description);
                                             const isLast = index === favoriteFiles.length - 1;
                                             return <div key={"favorite-file:" + file.id}
-                                                className={`group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
+                                                className={`sl-winter-protected group relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-3 select-none cursor-default transition-all duration-200 ease-out motion-reduce:transition-none sm:min-w-[1280px] sm:grid-cols-[64px_minmax(280px,1fr)_124px_180px_110px_150px_100px_72px] sm:px-4 sm:py-2.5 ${isLast ? "" : "border-b border-[#2e2e2e]"}`}>
                                                 <div className="hidden font-mono text-xs tabular-nums text-[#898989] sm:block">{file.id ?? "—"}</div>
                                                 <button type="button" onClick={() => openSelectedItem(item)}
                                                     className="flex min-w-0 items-center gap-3 text-left">
