@@ -6,7 +6,7 @@ import subprocess
 import sys
 from ipaddress import IPv4Address
 from asyncio import CancelledError, Task, create_task, gather, run, sleep, to_thread, wait_for
-from os import environ, execv, kill, replace
+from os import PRIO_PROCESS, environ, execv, getpriority, kill, replace, setpriority
 from pathlib import Path
 from shutil import which
 from signal import SIGTERM
@@ -531,7 +531,35 @@ async def main() -> None:
             execv(sys.executable, [sys.executable, *original_args])
 
 
+def _raise_server_priority() -> None:
+    """Give the StoreLimitless entry-point thread the highest normal CPU priority.
+
+    Linux nice values range from -20 (highest) to 19 (lowest). Raising priority
+    requires CAP_SYS_NICE or root; if unavailable, startup continues at the
+    current priority instead of failing.
+    """
+
+    if sys.platform != "linux":
+        return
+
+    try:
+        current_priority = getpriority(PRIO_PROCESS, 0)
+        if current_priority > -20:
+            setpriority(PRIO_PROCESS, 0, -20)
+        effective_priority = getpriority(PRIO_PROCESS, 0)
+        print(
+            f"StoreLimitless CPU scheduling priority: nice {effective_priority}"
+            + (" (maximum)" if effective_priority == -20 else "")
+        )
+    except (OSError, PermissionError) as error:
+        print(
+            "Could not raise StoreLimitless to maximum CPU priority "
+            f"(requires CAP_SYS_NICE/root): {error}. Continuing with normal priority."
+        )
+
+
 if __name__ == "__main__":
+    _raise_server_priority()
     try:
         run(main())
 
