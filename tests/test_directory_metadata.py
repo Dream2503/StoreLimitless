@@ -1747,6 +1747,7 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
 def test_retry_thumbnail_and_text_validators_check_real_assets(tmp_path):
     from io import BytesIO
     from PIL import Image
+    from core.directory_metadata import MAX_THUMBNAIL_EDGE
     from scripts.backfill_directory_metadata import (
         _valid_archived_thumbnail,
         _valid_archived_text_preview,
