@@ -550,6 +550,7 @@ export default function DashboardWorkspace(props) {
                                 return (<div
                                     key={path}
                                     data-selection-id={itemKey}
+                                    data-winter-surface-key={itemKey}
                                     onMouseDown={(event) => beginMoveDrag(event, selectionItem)}
                                     onTouchStart={(event) => handleTouchItemStart(event, selectionItem)}
                                     onDragStart={(event) => event.preventDefault()}
@@ -1051,6 +1052,7 @@ export default function DashboardWorkspace(props) {
                                     {favoriteFolders.map(folder => {
                                         const displayName = String(folder.path || "").split("/").pop();
                                         return <div key={"favorite-folder:" + folder.id}
+                                            data-winter-surface-key={"favorite-folder:" + folder.id}
                                             className="sl-winter-folder group relative min-h-[112px] min-w-0 select-none rounded-lg border border-[#2e2e2e] bg-[#1f1f1f] p-4 text-left transition-colors hover:border-[#4d4d4d] hover:bg-[#232323]">
                                             <button type="button" onClick={() => openFolder(folder.path)}
                                                 className="block w-full min-w-0 select-none text-left">
