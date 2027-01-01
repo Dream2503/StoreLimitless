@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Demote this script and all child processes on Linux. nice 19 is the
+# lowest normal CPU priority; ionice idle class (3) is the lowest I/O class.
+if [[ "$(uname -s)" == "Linux" ]]; then
+    if command -v renice >/dev/null 2>&1; then
+        renice -n 19 -p "$" >/dev/null 2>&1 || true
+    fi
+    if command -v ionice >/dev/null 2>&1; then
+        ionice -c 3 -p "$" >/dev/null 2>&1 || true
+    fi
+fi
+
 usage() {
   echo "Usage: $0 <python-pid> [duration-seconds] [output.svg]" >&2
   echo "Example: $0 12345 90 /tmp/storelimitless-torrent.svg" >&2
