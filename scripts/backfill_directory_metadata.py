@@ -264,8 +264,40 @@ def _rate_value(value) -> float | None:
         return None
 
 
+def _valid_legacy_v2_sample_positions(
+    source_duration: float, timestamps: list[float], methods: list[str],
+) -> bool:
+    """Validate the scene-aware timestamp contract written by preview schema v2."""
+    if len(timestamps) != 9 or len(methods) != 9:
+        return False
+
+    final_start = max(0.0, source_duration - 1.0)
+    selected: list[float] = []
+    for index, (timestamp, method) in enumerate(zip(timestamps, methods)):
+        remaining = 8 - index
+        minimum = selected[-1] + 1.0 if selected else 0.0
+        maximum = max(minimum, final_start - remaining)
+        anchor = min(max(0.0, source_duration * VIDEO_SAMPLE_FRACTIONS[index]), final_start)
+        target = min(max(anchor, minimum), maximum)
+
+        if timestamp < minimum - 0.002 or timestamp > maximum + 0.002:
+            return False
+        if method == "timeline_fallback":
+            if abs(timestamp - round(target, 3)) > 0.002:
+                return False
+        elif method == "scene_change":
+            low = max(minimum, target - 0.65)
+            high = min(maximum, target + 0.65)
+            if timestamp < low - 0.01 or timestamp > high + 0.01:
+                return False
+        else:
+            return False
+        selected.append(timestamp)
+    return True
+
+
 def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes) -> bool:
-    """Validate the actual MP4 against the current nine-point source-FPS contract."""
+    """Validate each archived MP4 using the exact schema that produced its sidecar."""
     from core.directory_metadata import _run
 
     video_metadata = metadata_record.get("video_metadata")
@@ -281,12 +313,7 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
     try:
         contract_version = int(video_metadata.get("preview_contract_version") or 0)
         source_duration = float(video_metadata.get("duration_seconds") or 0)
-        # Contract v2 already used the complete source video for short files.
-        # Preserve those after validating their actual MP4; v2 long montages used
-        # scene-shifted starts and cannot satisfy the exact centred-point contract.
         if contract_version not in {2, VIDEO_PREVIEW_CONTRACT_VERSION}:
-            return False
-        if contract_version == 2 and source_duration > 9.0:
             return False
 
         declared_duration = float(video_metadata.get("preview_duration_seconds") or 0)
@@ -304,48 +331,66 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         if any(value <= 0 for value in sample_counts):
             return False
 
+        legacy_v2 = contract_version == 2
         if source_duration > 9.0:
-            timestamps = [float(value) for value in video_metadata.get("sample_timestamps_seconds") or []]
-            point_timestamps = [
-                float(value)
-                for value in video_metadata.get("sample_point_timestamps_seconds") or []
-            ]
-            percentages = [
-                int(value) for value in video_metadata.get("sample_points_percent") or []
+            timestamps = [
+                float(value) for value in video_metadata.get("sample_timestamps_seconds") or []
             ]
             methods = video_metadata.get("sample_selection_methods") or []
-            expected_points = [source_duration * fraction for fraction in VIDEO_SAMPLE_FRACTIONS]
-            expected_starts = _sample_times(source_duration)
             if video_metadata.get("preview_mode") != "sampled_montage":
                 return False
             if (
                 int(video_metadata.get("requested_samples") or 0) != 9
                 or int(video_metadata.get("completed_samples") or 0) != 9
                 or video_metadata.get("failed_samples")
-                or percentages != [10, 20, 30, 40, 50, 60, 70, 80, 90]
                 or len(timestamps) != 9
-                or len(point_timestamps) != 9
                 or len(methods) != 9
                 or len(sample_counts) != 9
                 or len(sample_durations) != 9
-                or len(sample_rates) != 9
             ):
                 return False
-            if any(method != "timeline_percentage_centered" for method in methods):
+
+            if legacy_v2:
+                # V2 selected nearby scene changes (or the exact timeline
+                # fallback) around the old 10%-90% start-time anchors. It did
+                # not write v3's centred-point arrays or per-sample FPS list.
+                if sample_rates and len(sample_rates) != 9:
+                    return False
+                if not _valid_legacy_v2_sample_positions(source_duration, timestamps, methods):
+                    return False
+                sample_duration_tolerance = 0.05
+                montage_duration_tolerance = 0.15
+            else:
+                point_timestamps = [
+                    float(value)
+                    for value in video_metadata.get("sample_point_timestamps_seconds") or []
+                ]
+                percentages = [
+                    int(value) for value in video_metadata.get("sample_points_percent") or []
+                ]
+                expected_points = [source_duration * fraction for fraction in VIDEO_SAMPLE_FRACTIONS]
+                expected_starts = _sample_times(source_duration)
+                if (
+                    percentages != [10, 20, 30, 40, 50, 60, 70, 80, 90]
+                    or len(point_timestamps) != 9
+                    or len(sample_rates) != 9
+                    or any(method != "timeline_percentage_centered" for method in methods)
+                    or any(
+                        abs(actual - expected) > 0.08
+                        for actual, expected in zip(timestamps, expected_starts)
+                    )
+                    or any(
+                        abs(actual - expected) > max(0.08, source_duration * 0.001)
+                        for actual, expected in zip(point_timestamps, expected_points)
+                    )
+                ):
+                    return False
+                sample_duration_tolerance = 0.02
+                montage_duration_tolerance = 0.05
+
+            if any(abs(value - 1.0) > sample_duration_tolerance for value in sample_durations):
                 return False
-            if any(
-                abs(actual - expected) > 0.08
-                for actual, expected in zip(timestamps, expected_starts)
-            ):
-                return False
-            if any(
-                abs(actual - expected) > max(0.08, source_duration * 0.001)
-                for actual, expected in zip(point_timestamps, expected_points)
-            ):
-                return False
-            if any(abs(value - 1.0) > 0.02 for value in sample_durations):
-                return False
-            if abs(declared_duration - 9.0) > 0.05:
+            if abs(declared_duration - 9.0) > montage_duration_tolerance:
                 return False
         else:
             if video_metadata.get("preview_mode") != "full_video":
@@ -359,9 +404,8 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
             if abs(declared_duration - source_duration) > max(0.25, source_duration * 0.02):
                 return False
 
-        # Every available independently encoded sample must retain its decoded
-        # frame cadence. Legacy short-video records predate per-sample rate fields;
-        # their actual MP4 cadence is checked below against the source metadata.
+        # V3 records include per-sample rates. V2 did not; for those legacy
+        # entries, the actual MP4 cadence is checked against the source below.
         for count, duration, rate in zip(sample_counts, sample_durations, sample_rates):
             parsed_rate = _rate_value(rate)
             if parsed_rate is None or duration <= 0:
@@ -399,7 +443,8 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
             return False
 
         if source_duration > 9.0:
-            if abs(actual_duration - 9.0) > 0.05:
+            montage_duration_tolerance = 0.15 if legacy_v2 else 0.05
+            if abs(actual_duration - 9.0) > montage_duration_tolerance:
                 return False
         elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
             return False
@@ -415,8 +460,8 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
             return False
 
         # For constant-frame-rate sources, require the output average cadence to
-        # match the source. For VFR sources, the per-sample frame counts/rates
-        # above are the meaningful invariant, not the container's nominal rate.
+        # match the source. For VFR sources, use per-sample rates when available;
+        # older V2 records only contain the source and final preview rates.
         source_avg_rate = _rate_value(video_metadata.get("source_frame_rate"))
         source_nominal_rate = _rate_value(video_metadata.get("source_r_frame_rate"))
         if source_avg_rate and source_nominal_rate:
