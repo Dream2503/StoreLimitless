@@ -1902,38 +1902,41 @@ textarea.source-syntax-input::selection {
 
 
 /* --------------------------------------------------------------------------
-   Winter Special: subtle viewport snowfall and card-attached snow caps.
-   The canvas is a single pointer-transparent layer; real folder cards own
-   their snow cap so it follows scrolling, resizing, selection and pagination.
+   Winter Special: natural snowfall and simulated snow resting on folder tops.
+   Two transparent canvases keep falling flakes behind the UI and snow surfaces
+   above only the folders they belong to.
 -------------------------------------------------------------------------- */
 :root {
     --sl-winter-particle: rgba(255, 255, 255, 0.86);
-    --sl-winter-snow-top: #ffffff;
-    --sl-winter-snow-mid: #edf5fb;
-    --sl-winter-snow-shadow: rgba(0, 0, 0, 0.25);
 }
 html[data-theme="light"] {
-    --sl-winter-particle: rgba(139, 164, 187, 0.74);
-    --sl-winter-snow-top: #ffffff;
-    --sl-winter-snow-mid: #edf5fb;
-    --sl-winter-snow-shadow: rgba(50, 72, 91, 0.2);
+    --sl-winter-particle: rgba(139, 164, 187, 0.76);
 }
 
-.sl-winter-snowfall {
+.sl-winter-snowfall,
+.sl-winter-surfaces {
     position: fixed;
     inset: 0;
-    z-index: 30;
     display: block;
     width: 100vw;
     height: 100vh;
     pointer-events: none;
-    opacity: 0.74;
     contain: strict;
 }
-.sl-winter-snowfall[hidden] { display: none; }
+.sl-winter-snowfall {
+    z-index: 30;
+    opacity: 0.76;
+}
+.sl-winter-surfaces {
+    z-index: 32;
+}
+.sl-winter-snowfall[hidden],
+.sl-winter-surfaces[hidden] {
+    display: none;
+}
 
-/* Protect the actual folder/file surfaces from being visually dusted over by
-   the viewport canvas. Folder caps are painted inside the folder's own box. */
+/* Keep folder stacking stable; the actual snow shape is painted from a live
+   height profile on the transparent surface canvas, never as a CSS border. */
 .sl-winter-protected,
 .sl-winter-folder {
     position: relative;
@@ -1942,100 +1945,10 @@ html[data-theme="light"] {
 .sl-winter-folder {
     isolation: isolate;
 }
-.sl-winter-folder::before,
-.sl-winter-folder::after {
-    position: absolute;
-    z-index: 1;
-    content: "";
-    pointer-events: none;
-}
-.sl-winter-folder::before {
-    top: var(--sl-winter-cap-offset, -9px);
-    right: 46px;
-    left: 3px;
-    height: var(--sl-winter-cap-height, 18px);
-    border-radius: 12px 13px 5px 5px;
-    background: linear-gradient(180deg, var(--sl-winter-snow-top) 0%, #f9fcff 42%, #edf5fb 76%, var(--sl-winter-snow-mid) 100%);
-    clip-path: polygon(
-        0 64%, 5% 43%, 12% 52%, 19% 20%, 26% 43%, 34% 12%,
-        42% 48%, 50% 27%, 58% 55%, 66% 14%, 74% 43%, 82% 22%,
-        90% 48%, 96% 29%, 100% 46%, 100% 100%, 0 100%
-    );
-    filter: drop-shadow(0 -1px 1px rgba(255, 255, 255, 0.34))
-        drop-shadow(0 3px 2px var(--sl-winter-snow-shadow));
-    opacity: 0.98;
-    transform: scaleY(0.12);
-    transform-origin: top center;
-    animation: sl-winter-snow-settle var(--sl-winter-build-duration, 11s) cubic-bezier(0.18, 0.72, 0.28, 1) both;
-}
-.sl-winter-folder::after {
-    top: calc(var(--sl-winter-cap-offset, -9px) + 2px);
-    left: 12px;
-    width: 19px;
-    height: 3px;
-    border-radius: 99px;
-    background: rgba(255, 255, 255, 0.98);
-    box-shadow:
-        24px 2px 0 -1px rgba(255, 255, 255, 0.9),
-        43px -1px 0 -1px rgba(255, 255, 255, 0.82),
-        63px 2px 0 -1px rgba(255, 255, 255, 0.76);
-    opacity: 0;
-    animation: sl-winter-snow-glint 7.5s ease-out both;
-}
-.sl-winter-folder:nth-child(4n + 2) {
-    --sl-winter-cap-offset: -7px;
-    --sl-winter-cap-height: 15px;
-    --sl-winter-build-duration: 13s;
-}
-.sl-winter-folder:nth-child(4n + 2)::before {
-    clip-path: polygon(
-        0 58%, 8% 31%, 17% 58%, 25% 18%, 34% 44%, 43% 24%,
-        52% 54%, 62% 14%, 71% 45%, 81% 22%, 91% 50%, 100% 34%,
-        100% 100%, 0 100%
-    );
-}
-.sl-winter-folder:nth-child(4n + 3) {
-    --sl-winter-cap-offset: -10px;
-    --sl-winter-cap-height: 21px;
-    --sl-winter-build-duration: 15s;
-}
-.sl-winter-folder:nth-child(4n + 3)::before {
-    clip-path: polygon(
-        0 70%, 8% 45%, 16% 57%, 27% 15%, 36% 44%, 45% 25%,
-        55% 55%, 65% 10%, 74% 41%, 83% 23%, 92% 55%, 100% 32%,
-        100% 100%, 0 100%
-    );
-}
-.sl-winter-folder:nth-child(4n + 4) {
-    --sl-winter-cap-offset: -8px;
-    --sl-winter-cap-height: 17px;
-    --sl-winter-build-duration: 10s;
-}
-.sl-winter-folder:nth-child(4n + 4)::before {
-    clip-path: polygon(
-        0 59%, 11% 35%, 20% 54%, 30% 24%, 41% 50%, 52% 12%,
-        61% 44%, 72% 25%, 81% 55%, 91% 19%, 100% 45%, 100% 100%, 0 100%
-    );
-}
-@keyframes sl-winter-snow-settle {
-    0% { opacity: 0.16; transform: scaleY(0.12); }
-    42% { opacity: 0.72; transform: scaleY(0.72); }
-    100% { opacity: 0.98; transform: scaleY(1); }
-}
-@keyframes sl-winter-snow-glint {
-    0%, 24% { opacity: 0; transform: translateY(-2px); }
-    100% { opacity: 0.76; transform: translateY(0); }
-}
+
 @media (prefers-reduced-motion: reduce) {
-    .sl-winter-snowfall { display: none !important; }
-    .sl-winter-folder::before {
-        animation: none;
-        opacity: 0.94;
-        transform: none;
-    }
-    .sl-winter-folder::after {
-        animation: none;
-        opacity: 0.68;
-        transform: none;
+    .sl-winter-snowfall,
+    .sl-winter-surfaces {
+        display: none !important;
     }
 }
