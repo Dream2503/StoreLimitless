@@ -12,6 +12,32 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import os
+import shutil
+import subprocess
+import sys
+
+
+def _set_lowest_script_priority() -> None:
+    """Run this maintenance script at the lowest normal Linux CPU/I/O priority."""
+    if sys.platform != "linux":
+        return
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    ionice = shutil.which("ionice")
+    if ionice:
+        subprocess.run(
+            [ionice, "-c", "3", "-p", str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+_set_lowest_script_priority()
+
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "2df465f0d79bee90d527cb3c0aeeb30a")
 VM_PUBLIC_IP = os.getenv("STORELIMITLESS_VM_PUBLIC_IP", "129.203.43.21").strip()
