@@ -766,13 +766,34 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
             and bool(current_metadata.get("archives"))
         )
         repair_needed = bool(
-            missing_files or archive_errors or duplicate_ids
-            or sidecar_repairs or not metadata_ready
+            missing_files or archive_errors or duplicate_ids or sidecar_repairs
+            or not current_metadata.get("archives")
         )
         if not repair_needed:
+            if not metadata_ready:
+                # The process may have been stopped after archive upload but
+                # before the directory status was finalized. All archive shards
+                # and every current file have now been validated, so finalize
+                # the existing references without rebuilding or uploading them.
+                repaired_manifest = {
+                    "schema_version": 2,
+                    "directory_id": directory_id,
+                    "directory_path": str(directory.path),
+                    "statistics": {
+                        "total_files": len(records),
+                        "total_directories": len(direct_folders),
+                    },
+                    "files": sorted(records.values(), key=lambda item: int(item["file_id"])),
+                }
+                await Directory.set_metadata_archives(
+                    username, directory_id, list(current_metadata.get("archives") or []),
+                    repaired_manifest,
+                )
             print(json.dumps({
                 "directory_id": directory_id, "status": "retry_complete",
-                "changed": False, "files_checked": len(expected_ids), "files_repaired": 0,
+                "changed": not metadata_ready, "files_checked": len(expected_ids),
+                "files_valid": len(records), "files_repaired": 0,
+                "metadata_sidecars_repaired": 0,
             }, separators=(",", ":")), flush=True)
             return "unchanged"
 
