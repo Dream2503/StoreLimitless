@@ -72,8 +72,8 @@ export default function WinterEffects() {
             const cores = Number(navigator.hardwareConcurrency) || 8;
             const memory = Number(navigator.deviceMemory) || 8;
             const lowPower = cores <= 4 || memory <= 4;
-            if (compact) return lowPower ? 14 : 24;
-            return lowPower ? 34 : 72;
+            if (compact) return lowPower ? 20 : 32;
+            return lowPower ? 76 : 132;
         };
 
         const resizeCanvas = (canvas, context) => {
@@ -109,7 +109,6 @@ export default function WinterEffects() {
         const createSurface = (element, key, measuredWidth) => {
             const count = clamp(Math.ceil(measuredWidth / 4), 32, 192);
             const heights = new Float32Array(count);
-            for (let index = 0; index < count; index += 1) heights[index] = randomBetween(0.02, 0.12);
 
             const surface = {
                 key, element, width: measuredWidth, heights,
@@ -184,11 +183,11 @@ export default function WinterEffects() {
             wobble: Math.random() * Math.PI * 2,
         });
 
-        const depositProfile = (heights, position, amount, maximum = 12) => {
+        const depositProfile = (heights, position, amount, maximum = 30) => {
             const centre = clamp(Math.round(position), 0, heights.length - 1);
             const spread = [
-                [-4, 0.08], [-3, 0.16], [-2, 0.34], [-1, 0.68],
-                [0, 1], [1, 0.68], [2, 0.34], [3, 0.16], [4, 0.08],
+                [-5, 0.06], [-4, 0.13], [-3, 0.26], [-2, 0.48], [-1, 0.76],
+                [0, 1], [1, 0.76], [2, 0.48], [3, 0.26], [4, 0.13], [5, 0.06],
             ];
             for (const [offset, weight] of spread) {
                 const index = centre + offset;
@@ -286,14 +285,29 @@ export default function WinterEffects() {
         const relaxProfile = (surface, delta) => {
             const current = surface.heights;
             const next = surface.scratch;
-            const amount = 0.012 * delta;
+            next.set(current);
 
-            for (let index = 0; index < current.length; index += 1) {
-                const left = current[Math.max(0, index - 1)];
-                const right = current[Math.min(current.length - 1, index + 1)];
-                // Granular creep redistributes sharp deposits without flattening the pile.
-                next[index] = clamp(current[index] + ((left + right) * 0.5 - current[index]) * amount, 0, 12);
+            // Snow only slumps when a local slope becomes too steep. Moving
+            // material downhill conserves the pile instead of fading it into
+            // an artificial flat line.
+            const criticalSlope = 1.05;
+            const flow = Math.min(0.22, 0.085 * delta);
+            for (let pass = 0; pass < 2; pass += 1) {
+                for (let index = 0; index < next.length - 1; index += 1) {
+                    const difference = next[index] - next[index + 1];
+                    const excess = Math.abs(difference) - criticalSlope;
+                    if (excess <= 0) continue;
+                    const moved = Math.min(excess * flow, Math.abs(difference) * 0.24);
+                    if (difference > 0) {
+                        next[index] -= moved;
+                        next[index + 1] += moved;
+                    } else {
+                        next[index] += moved;
+                        next[index + 1] -= moved;
+                    }
+                }
             }
+
             surface.heights = next;
             surface.scratch = current;
         };
@@ -315,7 +329,7 @@ export default function WinterEffects() {
                 if (previousY + flake.radius <= top + 1
                     && flake.y + flake.radius >= top
                     && flake.y < rect.top + 4) {
-                    depositProfile(surface.heights, index, 0.22 + flake.radius * 0.12, 12);
+                    depositProfile(surface.heights, index, 1.35 + flake.radius * 0.32, 30);
                     return true;
                 }
             }
@@ -339,7 +353,7 @@ export default function WinterEffects() {
                 if (grain.previousY + grain.radius <= top + 1
                     && grain.y + grain.radius >= top
                     && grain.vy >= 0) {
-                    depositProfile(surface.heights, index, grain.mass * 0.9, 12);
+                    depositProfile(surface.heights, index, grain.mass * 1.2, 30);
                     return true;
                 }
             }
@@ -409,7 +423,7 @@ export default function WinterEffects() {
             if (rect.bottom < -12 || rect.top > height + 8) return;
             const left = rect.left + 3;
             const right = rect.right - Math.min(76, rect.width * 0.42);
-            drawSnowProfile(surfaceContext, surface.heights, left, right, rect.top, 12);
+            drawSnowProfile(surfaceContext, surface.heights, left, right, rect.top, 30);
         };
 
         const drawGround = () => {
