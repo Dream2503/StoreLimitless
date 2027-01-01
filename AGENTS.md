@@ -397,5 +397,3 @@ Required maintenance procedure:
 
 
 
-
-- **2027-01-01:** Directory video montage samples use source-frame passthrough with a terminal-frame hold only when a VFR one-second interval ends before its full duration. This prevents concat from shortening the nine-second montage without forcing a frame rate. Keep sample duration and final montage checks tight enough to reject cumulative truncation.
