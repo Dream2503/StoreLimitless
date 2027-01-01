@@ -802,6 +802,7 @@ def test_regular_video_stream_is_not_mistaken_for_embedded_artwork():
 
 def _run_video_thumbnail_preview_test(
     monkeypatch, tmp_path, streams, file_id, expected_source, duration=20,
+    retry_short_sample=False,
 ):
     import asyncio
     from contextlib import asynccontextmanager
@@ -809,6 +810,7 @@ def _run_video_thumbnail_preview_test(
     import core.directory_metadata as metadata
 
     commands = []
+    sample_probe_counts = {}
 
     class FakeFile:
         size = 1000
@@ -831,9 +833,17 @@ def _run_video_thumbnail_preview_test(
             target = str(command[-1])
             is_encoded_asset = "-count_frames" in command
             if is_encoded_asset:
+                sample_name = Path(target).name
+                sample_probe_counts[sample_name] = sample_probe_counts.get(sample_name, 0) + 1
+                is_preview = target.endswith("/preview.mp4")
+                is_first_sample_short = (
+                    retry_short_sample and sample_name == "00.mp4"
+                    and sample_probe_counts[sample_name] == 1 and not is_preview
+                )
                 encoded_duration = (
-                    "9.0" if target.endswith("/preview.mp4") and duration >= 9.0
-                    else str(duration) if target.endswith("/preview.mp4")
+                    "9.0" if is_preview and duration >= 9.0
+                    else str(duration) if is_preview
+                    else "0.958333" if is_first_sample_short
                     else "1.0" if target.endswith(".mp4")
                     else str(duration)
                 )
@@ -848,7 +858,11 @@ def _run_video_thumbnail_preview_test(
                 rate = source_video.get("avg_frame_rate") or "24/1"
                 nominal_rate = source_video.get("r_frame_rate") or rate
                 frame_count = (
-                    "9" if target.endswith("/preview.mp4") and duration > 9.0 else "1"
+                    "216" if is_preview and duration > 9.0
+                    else "1" if is_preview
+                    else "23" if is_first_sample_short
+                    else "24" if target.endswith(".mp4")
+                    else "1"
                 )
                 encoded_streams = [{
                     "codec_type": "video", "width": 426, "height": 240,
@@ -930,6 +944,33 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
         command[command.index("-map") + 1] == "0:1"
         for command in sample_commands
     )
+
+
+def test_short_range_sample_retry_pads_one_source_frame_without_changing_fps(monkeypatch, tmp_path):
+    streams = [
+        {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+         "avg_frame_rate": "24/1", "r_frame_rate": "24/1",
+         "disposition": {"attached_pic": 0}},
+    ]
+    commands, _thumbnail_command, record = _run_video_thumbnail_preview_test(
+        monkeypatch, tmp_path, streams, 1998, "generated_frame",
+        duration=20.0, retry_short_sample=True,
+    )
+
+    first_sample_commands = [
+        command for command in commands
+        if command[0] == "ffmpeg" and command[-1].endswith("/00.mp4")
+    ]
+    assert len(first_sample_commands) == 2
+    retry_command = first_sample_commands[1]
+    assert retry_command.index("-t") < retry_command.index("-i")
+    retry_filter = retry_command[retry_command.index("-vf") + 1]
+    assert "tpad=start_mode=clone:start_duration=0.041666667" in retry_filter
+    assert "trim=duration=1.000000" in retry_filter
+    assert retry_command[retry_command.index("-fps_mode") + 1] == "passthrough"
+    assert "-r" not in retry_command
+    assert record["video_metadata"]["sample_actual_durations_seconds"][0] == 1.0
+    assert record["video_metadata"]["preview_duration_seconds"] == 9.0
 
 
 def test_video_thumbnail_skips_remote_matroska_attachment_extraction(monkeypatch, tmp_path):
