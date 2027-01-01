@@ -489,10 +489,18 @@ def test_kind_detection_covers_frontend_text_and_backfill_video_extensions():
 
 
 
-def test_video_sample_positions_are_one_second_at_ten_percent_intervals():
-    from core.directory_metadata import _sample_times
+def test_video_sample_positions_center_one_second_clips_on_ten_to_ninety_percent_points():
+    from core.directory_metadata import _sample_times, VIDEO_SAMPLE_FRACTIONS
 
-    assert _sample_times(9.0) == pytest.approx([0.9, 1.8, 2.7, 3.6, 4.5, 5.4, 6.3, 7.2, 8.0])
+    assert _sample_times(9.0) == pytest.approx(
+        [0.4, 1.3, 2.2, 3.1, 4.0, 4.9, 5.8, 6.7, 7.6]
+    )
+    assert _sample_times(120.0) == pytest.approx(
+        [11.5, 23.5, 35.5, 47.5, 59.5, 71.5, 83.5, 95.5, 107.5]
+    )
+    points = [120.0 * fraction for fraction in VIDEO_SAMPLE_FRACTIONS]
+    starts = _sample_times(120.0)
+    assert [start + 0.5 for start in starts] == pytest.approx(points)
     assert _sample_times(0.5) == [0.0]
     assert _sample_times(0.0) == []
 
@@ -514,7 +522,10 @@ def test_videos_longer_than_nine_seconds_keep_nine_one_second_samples():
     assert len(segments) == 9
     assert all(duration == 1.0 for _, duration in segments)
     assert [start for start, _ in segments] == pytest.approx(
-        [0.901, 1.802, 2.703, 3.604, 4.505, 5.406, 6.307, 7.208, 8.01]
+        [0.401, 1.302, 2.203, 3.104, 4.005, 4.906, 5.807, 6.708, 7.609]
+    )
+    assert [start + 0.5 for start, _ in segments] == pytest.approx(
+        [9.01 * fraction for fraction in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]
     )
 
 
@@ -1641,7 +1652,8 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
         return type("Result", (), {"stdout": json.dumps({
             "format": {"duration": probe_state["duration"]},
             "streams": [{
-                "codec_type": "video", "width": 426, "height": 240,
+                "codec_type": "video", "width": metadata.VIDEO_WIDTH,
+                "height": metadata.VIDEO_HEIGHT,
                 "avg_frame_rate": probe_state["rate"],
                 "r_frame_rate": probe_state["rate"],
                 "nb_read_frames": probe_state["frames"],
@@ -1649,6 +1661,7 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
         }).encode()})()
 
     monkeypatch.setattr(metadata, "_run", fake_run)
+    sample_counts = [30] * 9
     video_metadata = {
         "preview_contract_version": metadata.VIDEO_PREVIEW_CONTRACT_VERSION,
         "frame_rate_policy": "source_passthrough_vfr",
@@ -1657,12 +1670,16 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
         "requested_samples": 9,
         "completed_samples": 9,
         "failed_samples": [],
-        "sample_timestamps_seconds": [2, 4, 6, 8, 10, 12, 14, 16, 18],
-        "sample_selection_methods": ["scene_change"] * 9,
-        "sample_frame_counts": [30] * 9,
+        "sample_points_percent": [10, 20, 30, 40, 50, 60, 70, 80, 90],
+        "sample_point_timestamps_seconds": [12, 24, 36, 48, 60, 72, 84, 96, 108],
+        "sample_timestamps_seconds": [11.5, 23.5, 35.5, 47.5, 59.5, 71.5, 83.5, 95.5, 107.5],
+        "sample_selection_methods": ["timeline_percentage_centered"] * 9,
+        "sample_frame_counts": sample_counts,
         "sample_actual_durations_seconds": [1.0] * 9,
+        "sample_actual_frame_rates": ["30/1"] * 9,
         "preview_duration_seconds": 9.0,
         "preview_frame_count": 270,
+        "preview_frame_rate": "30/1",
         "source_frame_rate": "30/1",
         "source_r_frame_rate": "30/1",
     }
@@ -1673,7 +1690,7 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
 
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is True
 
-    # Exactly nine seconds is a full-video preview, not a nine-clip montage.
+    # Nine seconds or shorter must keep the complete source video.
     short_metadata = {
         "file_id": 8,
         "video_preview": "files/8/preview.mp4",
@@ -1684,24 +1701,95 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
             "preview_mode": "full_video",
             "preview_duration_seconds": 9.0,
             "preview_frame_count": 270,
+            "preview_frame_rate": "30/1",
+            "source_frame_rate": "30/1",
+            "source_r_frame_rate": "30/1",
             "sample_frame_counts": [270],
             "sample_actual_durations_seconds": [9.0],
+            "sample_actual_frame_rates": ["30/1"],
         },
     }
     probe_state.update(duration="9.0", frames="270", rate="30/1")
     assert backfill._valid_archived_video_preview(short_metadata, b"mp4-bytes") is True
 
-    # The actual MP4 probe, not its sidecar metadata, catches short previews.
-    probe_state["duration"] = "1.0"
-    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
-
-    # It also catches an old conversion that silently forced 24 FPS.
+    # A forced 24-FPS encode must fail when the source sample cadence is 30 FPS.
     probe_state.update(duration="9.0", frames="216", rate="24/1")
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
 
-    # Legacy metadata lacking the new contract is invalid even if an asset exists.
+    # The actual MP4 probe catches short previews even when sidecar metadata claims 9 s.
+    probe_state.update(duration="1.0", frames="30", rate="30/1")
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
+
+    # Wrong sample positions, wrong output dimensions, and old contracts are invalid.
+    probe_state.update(duration="9.0", frames="270", rate="30/1")
+    video_metadata["sample_timestamps_seconds"][0] = 2.0
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
+    video_metadata["sample_timestamps_seconds"][0] = 11.5
+    monkeypatch.setattr(metadata, "_run", lambda *_args, **_kwargs: type(
+        "Result", (), {"stdout": json.dumps({
+            "format": {"duration": "9.0"},
+            "streams": [{
+                "codec_type": "video", "width": 1920, "height": 1080,
+                "avg_frame_rate": "30/1", "r_frame_rate": "30/1",
+                "nb_read_frames": "270",
+            }],
+        }).encode()}
+    )())
+    assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
+
     legacy_record = {
         "video_preview": "files/7/preview.mp4",
         "video_metadata": {"duration_seconds": 120, "preview_mode": "sampled_montage"},
     }
     assert backfill._valid_archived_video_preview(legacy_record, b"mp4-bytes") is False
+
+
+def test_retry_thumbnail_and_text_validators_check_real_assets(tmp_path):
+    from io import BytesIO
+    from PIL import Image
+    from scripts.backfill_directory_metadata import (
+        _valid_archived_thumbnail,
+        _valid_archived_text_preview,
+    )
+
+    image_bytes = BytesIO()
+    Image.new("RGB", (360, 180), "red").save(image_bytes, format="WEBP")
+    image_payload = image_bytes.getvalue()
+    image_metadata = {
+        "image_metadata": {
+            "source_width": 1920, "source_height": 960,
+            "preview_width": 360, "preview_height": 180,
+        }
+    }
+    assert _valid_archived_thumbnail(image_payload, image_metadata) is True
+    assert _valid_archived_thumbnail(b"not-an-image", {}) is False
+
+    too_large = BytesIO()
+    Image.new("RGB", (MAX_THUMBNAIL_EDGE + 1, 100)).save(too_large, format="WEBP")
+    assert _valid_archived_thumbnail(too_large.getvalue(), {}) is False
+
+    valid_text = "line 1\nline 2\nline 3"
+    assert _valid_archived_text_preview(valid_text.encode(), {}) is True
+    assert _valid_archived_text_preview("\n".join(str(i) for i in range(13)).encode(), {}) is False
+    assert _valid_archived_text_preview(("x" * 4001).encode(), {}) is False
+    assert _valid_archived_text_preview(b"\xff", {}) is False
+
+
+@pytest.mark.asyncio
+async def test_normal_backfill_resumes_through_per_file_reconciliation(monkeypatch):
+    import scripts.backfill_directory_metadata as backfill
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def fake_retry(row, args):
+        calls.append((row["id"], args.force, args.retry))
+        return "unchanged"
+
+    monkeypatch.setattr(backfill, "_retry_directory", fake_retry)
+    result = await backfill._process_directory(
+        {"id": 30, "username": "tester"},
+        SimpleNamespace(force=False, retry=False),
+    )
+    assert result == "unchanged"
+    assert calls == [(30, False, False)]
