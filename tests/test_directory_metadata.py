@@ -244,10 +244,15 @@ def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metada
             if info.filename not in missing_members:
                 target_zip.writestr(info, source_zip.read(info.filename))
 
-    records, assets = _read_retry_archive(broken, 501, current_files)
+    rejections = {}
+    records, assets = _read_retry_archive(
+        broken, 501, current_files, rejections=rejections,
+    )
 
     assert set(records) == set(range(1, 9))
     assert set(current_files) - set(records) == {9, 10}
+    assert set(rejections) == {9, 10}
+    assert all("KeyError" in reason for reason in rejections.values())
     assert all(record["metadata"] in assets for record in records.values())
 
 
