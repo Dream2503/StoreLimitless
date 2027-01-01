@@ -914,6 +914,11 @@ def test_video_thumbnail_uses_sampled_frame_instead_of_remote_embedded_picture(m
     ]
     assert len(sample_commands) == 9
     assert all(command[command.index("-fps_mode") + 1] == "passthrough" for command in sample_commands)
+    assert all(
+        "tpad=stop_mode=clone:stop_duration=1"
+        in command[command.index("-vf") + 1]
+        for command in sample_commands
+    )
     concat_command = next(
         command for command in commands
         if command[0] == "ffmpeg" and "-f" in command and command[command.index("-f") + 1] == "concat"
@@ -971,6 +976,7 @@ def test_short_video_preview_encodes_the_entire_video_at_preview_resolution(monk
     assert "426" in video_commands[0][video_commands[0].index("-vf") + 1]
     assert "-r" not in video_commands[0]
     assert video_commands[0][video_commands[0].index("-fps_mode") + 1] == "passthrough"
+    assert "tpad=stop_mode=clone:stop_duration=1" not in video_commands[0][video_commands[0].index("-vf") + 1]
     assert record["video_metadata"]["preview_mode"] == "full_video"
     # A single full-length clip must be copied directly, not remuxed through
     # the concat demuxer, which can produce a truncated timeline.
