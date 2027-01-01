@@ -271,8 +271,6 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
     video_metadata = metadata_record.get("video_metadata")
     if not isinstance(video_metadata, dict):
         return False
-    if video_metadata.get("preview_contract_version") != VIDEO_PREVIEW_CONTRACT_VERSION:
-        return False
     if video_metadata.get("frame_rate_policy") != "source_passthrough_vfr":
         return False
     if (metadata_record.get("preview_warnings") or {}).get("video_preview"):
@@ -281,7 +279,16 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         return False
 
     try:
+        contract_version = int(video_metadata.get("preview_contract_version") or 0)
         source_duration = float(video_metadata.get("duration_seconds") or 0)
+        # Contract v2 already used the complete source video for short files.
+        # Preserve those after validating their actual MP4; v2 long montages used
+        # scene-shifted starts and cannot satisfy the exact centred-point contract.
+        if contract_version not in {2, VIDEO_PREVIEW_CONTRACT_VERSION}:
+            return False
+        if contract_version == 2 and source_duration > 9.0:
+            return False
+
         declared_duration = float(video_metadata.get("preview_duration_seconds") or 0)
         declared_frame_count = int(video_metadata.get("preview_frame_count") or 0)
         sample_counts = [int(value) for value in video_metadata.get("sample_frame_counts") or []]
@@ -343,14 +350,18 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
         else:
             if video_metadata.get("preview_mode") != "full_video":
                 return False
-            if len(sample_counts) != 1 or len(sample_durations) != 1 or len(sample_rates) != 1:
+            if len(sample_counts) != 1 or len(sample_durations) != 1:
+                return False
+            if contract_version >= 3 and len(sample_rates) != 1:
+                return False
+            if contract_version == 2 and sample_rates and len(sample_rates) != 1:
                 return False
             if abs(declared_duration - source_duration) > max(0.25, source_duration * 0.02):
                 return False
 
-        # Every independently encoded sample must retain its own decoded frame
-        # cadence. The final montage frame count must equal their sum; this
-        # catches forced-FPS conversion and dropped/duplicated frames.
+        # Every available independently encoded sample must retain its decoded
+        # frame cadence. Legacy short-video records predate per-sample rate fields;
+        # their actual MP4 cadence is checked below against the source metadata.
         for count, duration, rate in zip(sample_counts, sample_durations, sample_rates):
             parsed_rate = _rate_value(rate)
             if parsed_rate is None or duration <= 0:
