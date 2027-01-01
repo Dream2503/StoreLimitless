@@ -245,14 +245,17 @@ def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metada
                 target_zip.writestr(info, source_zip.read(info.filename))
 
     rejections = {}
+    sidecar_repairs = set()
     records, assets = _read_retry_archive(
         broken, 501, current_files, rejections=rejections,
+        sidecar_repairs=sidecar_repairs,
     )
 
     # A missing derived metadata.json sidecar is reconstructed from the
     # authoritative manifest. Valid preview assets are not regenerated.
     assert set(records) == set(range(1, 11))
     assert not rejections
+    assert sidecar_repairs == {9, 10}
     assert all(record["metadata"] in assets for record in records.values())
     for file_id in (9, 10):
         repaired_sidecar = json.loads(assets[records[file_id]["metadata"]])
@@ -290,9 +293,13 @@ def test_retry_archive_reader_repairs_renamed_file_sidecar_without_rebuilding_pr
             size=source.stat().st_size,
         )
     }
-    records, assets = _read_retry_archive(stale, 503, current_files)
+    sidecar_repairs = set()
+    records, assets = _read_retry_archive(
+        stale, 503, current_files, sidecar_repairs=sidecar_repairs,
+    )
 
     assert set(records) == {88}
+    assert sidecar_repairs == {88}
     assert records[88]["name"] == "current-name.txt"
     repaired_sidecar = json.loads(assets[records[88]["metadata"]])
     assert repaired_sidecar["name"] == "current-name.txt"
