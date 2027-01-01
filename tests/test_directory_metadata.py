@@ -260,6 +260,46 @@ def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metada
         assert repaired_sidecar["text_preview"] == records[file_id]["text_preview"]
 
 
+def test_retry_archive_reader_repairs_renamed_file_sidecar_without_rebuilding_preview(tmp_path):
+    import zipfile
+    from types import SimpleNamespace
+    from scripts.backfill_directory_metadata import _read_retry_archive
+
+    source = tmp_path / "current-name.txt"
+    source.write_text("this preview is still valid", encoding="utf-8")
+    archives, _ = build_directory_archives(
+        503, "/home/rename",
+        [({"id": 88, "name": source.name, "type": "text/plain", "size": source.stat().st_size}, source)],
+        tmp_path / "package",
+    )
+    manifest = read_archive_manifest(archives[0])
+    metadata_member = manifest["files"][0]["metadata"]
+    stale = tmp_path / "stale-sidecar.zip"
+    with zipfile.ZipFile(archives[0], "r") as source_zip, zipfile.ZipFile(stale, "w") as target_zip:
+        for info in source_zip.infolist():
+            payload = source_zip.read(info.filename)
+            if info.filename == metadata_member:
+                stale_record = json.loads(payload)
+                stale_record["name"] = "old-name.txt"
+                payload = json.dumps(stale_record).encode("utf-8")
+            target_zip.writestr(info, payload)
+
+    current_files = {
+        88: SimpleNamespace(
+            id=88, name="current-name.txt", type="text/plain",
+            size=source.stat().st_size,
+        )
+    }
+    records, assets = _read_retry_archive(stale, 503, current_files)
+
+    assert set(records) == {88}
+    assert records[88]["name"] == "current-name.txt"
+    repaired_sidecar = json.loads(assets[records[88]["metadata"]])
+    assert repaired_sidecar["name"] == "current-name.txt"
+    preview = assets[records[88]["text_preview"]]
+    assert preview.decode("utf-8") == "this preview is still valid"
+
+
 def test_retry_archive_reader_rejects_another_directory(tmp_path):
     from types import SimpleNamespace
     from scripts.backfill_directory_metadata import _read_retry_archive
