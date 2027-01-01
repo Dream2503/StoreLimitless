@@ -29,6 +29,32 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import os
+import shutil
+import subprocess
+import sys
+
+
+def _set_lowest_script_priority() -> None:
+    """Run this maintenance script at the lowest normal Linux CPU/I/O priority."""
+    if sys.platform != "linux":
+        return
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    ionice = shutil.which("ionice")
+    if ionice:
+        subprocess.run(
+            [ionice, "-c", "3", "-p", str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+_set_lowest_script_priority()
+
 try:
     import psycopg
     from psycopg.conninfo import make_conninfo
