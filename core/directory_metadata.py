@@ -43,8 +43,6 @@ _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = 0.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
 VIDEO_PREVIEW_CONTRACT_VERSION = 3
-VIDEO_SCENE_THRESHOLD = 0.28
-VIDEO_SCENE_WINDOW_SECONDS = 0.65
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
 
 
@@ -470,75 +468,6 @@ async def _validate_preview_stream_url(source_url: str) -> None:
 
 
 
-_SCENE_PTS_PATTERN = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
-
-
-def _select_scene_sample_times(
-    input_url: str, duration: float, anchor_times: list[float],
-) -> tuple[list[float], list[str]]:
-    """Prefer nearby scene boundaries while keeping nine non-overlapping samples.
-
-    Each search decodes only a small window around its timeline anchor. If a
-    window has no detected scene change or FFmpeg cannot inspect it, the
-    original anchor is retained. The function never changes frame rate.
-    """
-    selected: list[float] = []
-    methods: list[str] = []
-    total = len(anchor_times)
-    final_start = max(0.0, float(duration) - VIDEO_SAMPLE_SECONDS)
-
-    for index, anchor in enumerate(anchor_times):
-        remaining = total - index - 1
-        minimum = selected[-1] + VIDEO_SAMPLE_SECONDS if selected else 0.0
-        maximum = max(minimum, final_start - remaining * VIDEO_SAMPLE_SECONDS)
-        target = min(max(float(anchor), minimum), maximum)
-        low = max(minimum, target - VIDEO_SCENE_WINDOW_SECONDS)
-        high = min(maximum, target + VIDEO_SCENE_WINDOW_SECONDS)
-
-        candidates: list[float] = []
-        if high - low >= 0.08:
-            command = [
-                "ffmpeg", "-hide_banner", "-loglevel", "info",
-                "-ss", f"{low:.3f}", "-i", input_url,
-                "-t", f"{(high - low):.3f}",
-                "-vf", f"select='gt(scene,{VIDEO_SCENE_THRESHOLD:.2f})',showinfo",
-                "-an", "-f", "null", "-",
-            ]
-            try:
-                result = _run(command, timeout=45)
-                stderr = result.stderr or b""
-                if isinstance(stderr, bytes):
-                    stderr = stderr.decode("utf-8", "replace")
-                for raw_time in _SCENE_PTS_PATTERN.findall(str(stderr)):
-                    point = float(raw_time)
-                    # Depending on demuxer timestamp origin, showinfo may
-                    # report a window-relative or source-relative timestamp.
-                    absolute = point if low - 0.05 <= point <= high + 0.05 else low + point
-                    if low - 0.05 <= absolute <= high + 0.05:
-                        absolute = min(max(absolute, minimum), maximum)
-                        if not selected or absolute - selected[-1] >= VIDEO_SAMPLE_SECONDS - 0.001:
-                            candidates.append(absolute)
-            except Exception:
-                # Scene detection is a preference, not a reason to lose an
-                # otherwise valid one-second sample.
-                candidates = []
-
-        if candidates:
-            chosen = min(candidates, key=lambda value: abs(value - float(anchor)))
-            methods.append("scene_change")
-        else:
-            chosen = target
-            methods.append("timeline_fallback")
-
-        chosen = min(max(chosen, minimum), maximum)
-        chosen = round(chosen, 3)
-        if selected and chosen < selected[-1] + VIDEO_SAMPLE_SECONDS:
-            chosen = round(min(maximum, selected[-1] + VIDEO_SAMPLE_SECONDS), 3)
-        selected.append(chosen)
-
-    return selected, methods
-
-
 async def generate_range_video_preview(
     file, file_record: dict[str, Any], workspace: str | Path,
     *, source_url: str | None = None,
@@ -961,14 +890,6 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
     clips: list[Path] = []
     try:
         preview_mode, preview_segments = _preview_plan(duration)
-        if preview_mode == "sampled_montage":
-            anchors = [start for start, _ in preview_segments]
-            selected_times, _selection_methods = _select_scene_sample_times(
-                str(source), duration, anchors
-            )
-            preview_segments = [
-                (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in selected_times
-            ]
         for index, (start, clip_duration) in enumerate(preview_segments):
             output = clip_dir / f"{index:02d}.mp4"
             command = [
