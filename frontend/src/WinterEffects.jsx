@@ -30,8 +30,6 @@ export default function WinterEffects() {
         let height = 0;
         let pixelRatio = 1;
         let flakes = [];
-        let groundHeights = new Float32Array(0);
-        let groundScratch = new Float32Array(0);
         let frameId = 0;
         let lastFrameAt = 0;
         let lastSurfaceSyncAt = 0;
@@ -120,11 +118,11 @@ export default function WinterEffects() {
         };
 
         const syncFolderSurfaces = () => {
-            const elements = document.querySelectorAll("[data-winter-surface-key]");
+            const elements = document.querySelectorAll("[data-winter-surface-key], [data-winter-shelf]");
             const present = new Set();
 
             for (const element of elements) {
-                const key = element.getAttribute("data-winter-surface-key");
+                const key = element.getAttribute("data-winter-surface-key") || ("shelf:" + element.getAttribute("data-winter-shelf"));
                 if (!key) continue;
                 present.add(key);
 
@@ -132,6 +130,7 @@ export default function WinterEffects() {
                 if (!surface) {
                     const rect = element.getBoundingClientRect();
                     surface = createSurface(element, key, Math.max(1, rect.width));
+                    surface.kind = element.hasAttribute("data-winter-shelf") ? "shelf" : "folder";
                     surfaces.set(key, surface);
                 } else if (surface.element !== element) {
                     const previousElement = surface.element;
@@ -143,6 +142,7 @@ export default function WinterEffects() {
                     }
                     if (previousElement) resizeObserver?.unobserve(previousElement);
                     surface.element = element;
+                    surface.kind = element.hasAttribute("data-winter-shelf") ? "shelf" : "folder";
                     resizeObserver?.observe(element);
                 }
                 surface.lastSeenAt = performance.now();
@@ -199,8 +199,8 @@ export default function WinterEffects() {
         const spillSurfaceSnow = (surface, rect) => {
             if (!rect || surface.released) return;
             const heights = surface.heights;
-            const left = rect.left + 3;
-            const right = rect.right - Math.min(76, rect.width * 0.42);
+            const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+            const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
             const span = Math.max(1, right - left);
             const stride = Math.max(1, Math.floor(heights.length / 66));
             const horizontalKick = clamp(pointer.vx * 0.09, -2.4, 2.4);
@@ -223,8 +223,8 @@ export default function WinterEffects() {
 
             const fraction = clamp((speed - 1.5) * 0.025, 0.035, 0.22);
             const heights = surface.heights;
-            const left = rect.left + 3;
-            const right = rect.right - Math.min(76, rect.width * 0.42);
+            const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+            const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
             const span = Math.max(1, right - left);
             const stride = Math.max(1, Math.floor(heights.length / 18));
             const kickX = clamp(deltaX * 0.12, -2.8, 2.8);
@@ -315,11 +315,11 @@ export default function WinterEffects() {
         const collideFlakeWithFolders = (flake, previousY) => {
             for (const surface of surfaces.values()) {
                 const rect = surface.rect;
-                if (surface.released || !rect || rect.width < 90 || rect.height <= 0) continue;
+                if (surface.kind === "shelf" || surface.released || !rect || rect.width < 90 || rect.height <= 0) continue;
                 if (rect.bottom < -12 || rect.top > height + 8) continue;
 
-                const left = rect.left + 3;
-                const right = rect.right - Math.min(76, rect.width * 0.42);
+                const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+                const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
                 if (flake.x < left || flake.x > right) continue;
 
                 const ratio = (flake.x - left) / Math.max(1, right - left);
@@ -329,7 +329,43 @@ export default function WinterEffects() {
                 if (previousY + flake.radius <= top + 1
                     && flake.y + flake.radius >= top
                     && flake.y < rect.top + 4) {
-                    depositProfile(surface.heights, index, 2.65 + flake.radius * 0.62, 30);
+                    depositProfile(surface.heights, index, surface.kind === "shelf" ? 0.16 + flake.radius * 0.035 : 0.18 + flake.radius * 0.045, surface.kind === "shelf" ? 12 : 30);
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const collideFlakeWithShelf = (flake, previousY) => {
+            for (const surface of surfaces.values()) {
+                if (surface.kind !== "shelf" || surface.released || !surface.rect) continue;
+                const rect = surface.rect;
+                if (flake.x < rect.left || flake.x > rect.right) continue;
+                const ratio = (flake.x - rect.left) / Math.max(1, rect.width);
+                const index = clamp(Math.round(ratio * (surface.heights.length - 1)), 0, surface.heights.length - 1);
+                const top = rect.top - surface.heights[index];
+                if (previousY + flake.radius <= top + 1
+                    && flake.y + flake.radius >= top
+                    && flake.vy + flake.speed > 0) {
+                    depositProfile(surface.heights, index, 0.16 + flake.radius * 0.035, 12);
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const collideGrainWithShelf = grain => {
+            for (const surface of surfaces.values()) {
+                if (surface.kind !== "shelf" || surface.released || !surface.rect) continue;
+                const rect = surface.rect;
+                if (grain.x < rect.left || grain.x > rect.right) continue;
+                const ratio = (grain.x - rect.left) / Math.max(1, rect.width);
+                const index = clamp(Math.round(ratio * (surface.heights.length - 1)), 0, surface.heights.length - 1);
+                const top = rect.top - surface.heights[index];
+                if (grain.previousY + grain.radius <= top + 1
+                    && grain.y + grain.radius >= top
+                    && grain.vy >= 0) {
+                    depositProfile(surface.heights, index, grain.mass * 0.82, 12);
                     return true;
                 }
             }
@@ -339,11 +375,11 @@ export default function WinterEffects() {
         const collideGrainWithFolders = grain => {
             for (const surface of surfaces.values()) {
                 const rect = surface.rect;
-                if (surface.released || !rect || rect.width < 90 || rect.height <= 0) continue;
+                if (surface.kind === "shelf" || surface.released || !rect || rect.width < 90 || rect.height <= 0) continue;
                 if (rect.bottom < -12 || rect.top > height + 8) continue;
 
-                const left = rect.left + 3;
-                const right = rect.right - Math.min(76, rect.width * 0.42);
+                const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+                const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
                 if (grain.x < left || grain.x > right) continue;
 
                 const ratio = (grain.x - left) / Math.max(1, right - left);
@@ -353,30 +389,11 @@ export default function WinterEffects() {
                 if (grain.previousY + grain.radius <= top + 1
                     && grain.y + grain.radius >= top
                     && grain.vy >= 0) {
-                    depositProfile(surface.heights, index, grain.mass * 1.55, 30);
+                    depositProfile(surface.heights, index, grain.mass * 0.82, surface.kind === "shelf" ? 12 : 30);
                     return true;
                 }
             }
             return false;
-        };
-
-        const depositGround = (x, mass) => {
-            if (!groundHeights.length) return;
-            const index = clamp(Math.floor((x / Math.max(1, width)) * groundHeights.length), 0, groundHeights.length - 1);
-            depositProfile(groundHeights, index, mass, 9);
-        };
-
-        const relaxGround = delta => {
-            const current = groundHeights;
-            const next = groundScratch;
-            const amount = 0.009 * delta;
-            for (let index = 0; index < current.length; index += 1) {
-                const left = current[Math.max(0, index - 1)];
-                const right = current[Math.min(current.length - 1, index + 1)];
-                next[index] = clamp(current[index] + ((left + right) * 0.5 - current[index]) * amount, 0, 9);
-            }
-            groundHeights = next;
-            groundScratch = current;
         };
 
         const drawSnowProfile = (context, heights, left, right, baseline, maximumHeight, alpha = 1) => {
@@ -425,17 +442,9 @@ export default function WinterEffects() {
             const rect = surface.rect;
             if (surface.released || !rect || rect.width < 90 || rect.height <= 0) return;
             if (rect.bottom < -12 || rect.top > height + 8) return;
-            const left = rect.left + 3;
-            const right = rect.right - Math.min(76, rect.width * 0.42);
+            const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
+            const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
             drawSnowProfile(surfaceContext, surface.heights, left, right, rect.top, 30);
-        };
-
-        const drawGround = () => {
-            if (!groundHeights.length) return;
-            let maximum = 0;
-            for (const value of groundHeights) maximum = Math.max(maximum, value);
-            if (maximum < 0.35) return;
-            drawSnowProfile(surfaceContext, groundHeights, 0, width, height, 9, 0.84);
         };
 
         const drawSnowGrains = () => {
@@ -459,17 +468,7 @@ export default function WinterEffects() {
                 grain.x += grain.vx * delta;
                 grain.y += grain.vy * delta;
 
-                if (collideGrainWithFolders(grain)) {
-                    snowGrains.splice(index, 1);
-                    continue;
-                }
-
-                const groundIndex = clamp(Math.floor((grain.x / Math.max(1, width)) * groundHeights.length), 0, groundHeights.length - 1);
-                const groundTop = height - groundHeights[groundIndex];
-                if (grain.previousY + grain.radius <= groundTop + 1
-                    && grain.y + grain.radius >= groundTop
-                    && grain.vy >= 0) {
-                    depositGround(grain.x, grain.mass * 0.72);
+                if (collideGrainWithFolders(grain) || collideGrainWithShelf(grain)) {
                     snowGrains.splice(index, 1);
                     continue;
                 }
@@ -506,20 +505,12 @@ export default function WinterEffects() {
                     + Math.sin(timestamp * flake.frequency + flake.phase) * flake.drift * 0.055 * delta;
                 flake.y += (flake.speed + flake.vy) * delta;
 
-                if (collideFlakeWithFolders(flake, previousY)) {
+                if (collideFlakeWithFolders(flake, previousY) || collideFlakeWithShelf(flake, previousY)) {
                     Object.assign(flake, createFlake(-flake.radius));
                     continue;
                 }
 
-                const groundIndex = clamp(Math.floor((flake.x / Math.max(1, width)) * groundHeights.length), 0, groundHeights.length - 1);
-                const groundTop = height - groundHeights[groundIndex];
-                if (previousY + flake.radius <= groundTop + 1
-                    && flake.y + flake.radius >= groundTop) {
-                    depositGround(flake.x, 0.12 + flake.radius * 0.05);
-                    Object.assign(flake, createFlake(-flake.radius));
-                    continue;
-                }
-
+                // Flakes below the marked shelf/viewport simply disappear.
                 if (flake.y - flake.radius > height) Object.assign(flake, createFlake(-flake.radius));
                 if (flake.x < -5) flake.x = width + 4;
                 else if (flake.x > width + 5) flake.x = -4;
@@ -533,8 +524,6 @@ export default function WinterEffects() {
         };
 
         const resizeAll = () => {
-            const oldGround = groundHeights;
-            const oldLength = oldGround.length;
             width = Math.max(1, window.innerWidth);
             height = Math.max(1, window.innerHeight);
             pixelRatio = Math.min(window.devicePixelRatio || 1, width <= 700 ? 1.25 : 1.5);
@@ -544,18 +533,6 @@ export default function WinterEffects() {
             resizeCanvas(surfaceCanvas, surfaceContext);
             flakes = Array.from({length: getFlakeCount()}, () => createFlake());
 
-            const nextLength = clamp(Math.ceil(width / 5), 48, 360);
-            groundHeights = new Float32Array(nextLength);
-            groundScratch = new Float32Array(nextLength);
-            if (oldLength) {
-                for (let index = 0; index < nextLength; index += 1) {
-                    const position = (index / Math.max(1, nextLength - 1)) * (oldLength - 1);
-                    const left = Math.floor(position);
-                    const right = Math.min(oldLength - 1, left + 1);
-                    const mix = position - left;
-                    groundHeights[index] = oldGround[left] * (1 - mix) + oldGround[right] * mix;
-                }
-            }
             surfacesDirty = true;
         };
 
@@ -578,8 +555,6 @@ export default function WinterEffects() {
                 relaxProfile(surface, delta);
                 drawSurface(surface);
             }
-            relaxGround(delta);
-            drawGround();
             drawSnowGrains();
         };
 
