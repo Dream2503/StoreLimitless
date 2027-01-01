@@ -630,16 +630,20 @@ async def generate_range_video_preview(
                                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
                             )
                             if preview_mode == "sampled_montage":
-                                # A VFR one-second interval can contain one fewer
-                                # source frame when its boundaries fall between frames.
-                                # Hold only its last frame to fill the remaining time;
-                                # do not change the source cadence or force an FPS.
-                                sample_filter += ",tpad=stop_mode=clone:stop_duration=1"
+                                # Input-side -t makes the one-second range terminate
+                                # the decoder cleanly. tpad then receives EOF and can
+                                # clone the last source frame if VFR timestamps leave a
+                                # short tail; trim keeps exactly one second. This avoids
+                                # stopping output before the padding filter can run.
+                                sample_filter += ",tpad=stop_mode=clone:stop_duration=1,trim=duration=1"
                             command = [
                                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                "-ss", f"{timestamp:.3f}", "-seekable", "1",
-                                "-rw_timeout", "15000000", "-i", input_url,
-                                "-t", f"{clip_duration:.6f}", "-map", video_stream_selector, "-an", "-sn",
+                                "-ss", f"{timestamp:.3f}",
+                                *(["-t", f"{clip_duration:.6f}"] if preview_mode == "sampled_montage" else []),
+                                "-seekable", "1", "-rw_timeout", "15000000",
+                                "-i", input_url,
+                                *(["-t", f"{clip_duration:.6f}"] if preview_mode == "full_video" else []),
+                                "-map", video_stream_selector, "-an", "-sn",
                                 "-vf", sample_filter,
                                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                                 "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "1", str(clip),
@@ -908,10 +912,13 @@ def _video_montage(source: Path, destination: Path, duration: float) -> bool:
                 f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
             )
             if preview_mode == "sampled_montage":
-                sample_filter += ",tpad=stop_mode=clone:stop_duration=1"
+                sample_filter += ",tpad=stop_mode=clone:stop_duration=1,trim=duration=1"
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{clip_duration:.6f}",
+                "-ss", f"{start:.3f}",
+                *(["-t", f"{clip_duration:.6f}"] if preview_mode == "sampled_montage" else []),
+                "-i", str(source),
+                *(["-t", f"{clip_duration:.6f}"] if preview_mode == "full_video" else []),
                 "-an", "-vf", sample_filter,
                 "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
