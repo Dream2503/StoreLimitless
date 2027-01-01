@@ -343,9 +343,9 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
                 for actual, expected in zip(point_timestamps, expected_points)
             ):
                 return False
-            if any(abs(value - 1.0) > 0.05 for value in sample_durations):
+            if any(abs(value - 1.0) > 0.02 for value in sample_durations):
                 return False
-            if abs(declared_duration - 9.0) > 0.15:
+            if abs(declared_duration - 9.0) > 0.05:
                 return False
         else:
             if video_metadata.get("preview_mode") != "full_video":
@@ -399,7 +399,7 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
             return False
 
         if source_duration > 9.0:
-            if abs(actual_duration - 9.0) > 0.15:
+            if abs(actual_duration - 9.0) > 0.05:
                 return False
         elif abs(actual_duration - source_duration) > max(0.25, source_duration * 0.02):
             return False
