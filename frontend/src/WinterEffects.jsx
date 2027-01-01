@@ -184,7 +184,7 @@ export default function WinterEffects() {
 
                 // Leave the far-right action-button area completely clear.
                 const left = rect.left + 3;
-                const right = rect.right - Math.min(72, rect.width * 0.24);
+                const right = rect.right - Math.min(76, rect.width * 0.42);
                 if (particle.x < left || particle.x > right) continue;
 
                 const ratio = (particle.x - left) / Math.max(1, right - left);
@@ -207,7 +207,7 @@ export default function WinterEffects() {
             if (rect.bottom < -12 || rect.top > height + 8) return;
 
             const left = rect.left + 3;
-            const right = rect.right - Math.min(72, rect.width * 0.24);
+            const right = rect.right - Math.min(76, rect.width * 0.42);
             const span = right - left;
             if (span < 30) return;
 
