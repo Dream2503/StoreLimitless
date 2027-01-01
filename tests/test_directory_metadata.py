@@ -1762,6 +1762,7 @@ def test_retry_video_validator_checks_current_and_legacy_contracts(monkeypatch):
     # V2 long-video archives used scene-aware/timeline-fallback starts and did
     # not contain V3's centred-point arrays or per-sample rate list. Preserve
     # them when their own recorded contract and actual MP4 still validate.
+    probe_state.update(duration="9.0", frames="540", rate="60/1")
     legacy_long = {
         "video_preview": "files/7/preview.mp4",
         "video_metadata": {
@@ -1774,15 +1775,23 @@ def test_retry_video_validator_checks_current_and_legacy_contracts(monkeypatch):
             "failed_samples": [],
             "sample_timestamps_seconds": [12, 24, 36, 48, 60, 72, 84, 96, 108],
             "sample_selection_methods": ["timeline_fallback"] * 9,
-            "sample_frame_counts": [30] * 9,
+            "sample_frame_counts": [60] * 9,
             "sample_actual_durations_seconds": [1.0] * 9,
             "preview_duration_seconds": 9.0,
-            "preview_frame_count": 270,
-            "preview_frame_rate": "30/1",
-            "source_frame_rate": "30/1",
-            "source_r_frame_rate": "30/1",
+            "preview_frame_count": 540,
+            "preview_frame_rate": "60/1",
+            "source_frame_rate": "60/1",
+            "source_r_frame_rate": "60/1",
         },
     }
+    assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is True
+
+    # V2's frame counts can verify cadence for constant-rate sources even
+    # though V2 did not record an explicit per-sample frame-rate array.
+    legacy_counts = legacy_long["video_metadata"]["sample_frame_counts"]
+    legacy_counts[0], legacy_counts[1] = 24, 96
+    assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is False
+    legacy_counts[0], legacy_counts[1] = 60, 60
     assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is True
 
     scene_aware_long = legacy_long["video_metadata"]
@@ -1793,7 +1802,7 @@ def test_retry_video_validator_checks_current_and_legacy_contracts(monkeypatch):
     assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is True
 
     # The compatibility path still rejects a genuinely truncated old montage.
-    probe_state.update(duration="8.833", frames="270", rate="30/1")
+    probe_state.update(duration="8.833", frames="540", rate="60/1")
     assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is False
     probe_state.update(duration="9.0", frames="270", rate="30/1")
 
