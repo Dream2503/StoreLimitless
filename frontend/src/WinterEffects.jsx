@@ -179,21 +179,30 @@ export default function WinterEffects() {
             vx: velocityX + randomBetween(-0.42, 0.42),
             vy: velocityY + randomBetween(0.05, 0.35),
             radius: 0.68 + Math.min(1.15, mass * 0.15) + Math.random() * 0.22,
-            mass: clamp(mass, 0.08, 1.65),
+            mass: Math.max(0, mass),
             opacity: randomBetween(0.68, 0.96),
             wobble: Math.random() * Math.PI * 2,
         });
 
-        const depositProfile = (heights, position, amount, maximum = 30) => {
+        const depositProfile = (heights, position, amount) => {
+            if (!heights.length || amount <= 0) return;
             const centre = clamp(Math.round(position), 0, heights.length - 1);
             const spread = [
                 [-5, 0.06], [-4, 0.13], [-3, 0.26], [-2, 0.48], [-1, 0.76],
                 [0, 1], [1, 0.76], [2, 0.48], [3, 0.26], [4, 0.13], [5, 0.06],
             ];
+
+            let totalWeight = 0;
+            for (const [offset, weight] of spread) {
+                const index = centre + offset;
+                if (index >= 0 && index < heights.length) totalWeight += weight;
+            }
+            if (totalWeight <= 0) return;
+
             for (const [offset, weight] of spread) {
                 const index = centre + offset;
                 if (index < 0 || index >= heights.length) continue;
-                heights[index] = Math.min(maximum, heights[index] + amount * weight);
+                heights[index] += amount * (weight / totalWeight);
             }
         };
 
@@ -203,17 +212,16 @@ export default function WinterEffects() {
             const left = surface.kind === "shelf" ? rect.left : rect.left + 2;
             const right = surface.kind === "shelf" ? rect.right : rect.right - 2;
             const span = Math.max(1, right - left);
-            const stride = Math.max(1, Math.floor(heights.length / 66));
             const horizontalKick = clamp(pointer.vx * 0.09, -2.4, 2.4);
             const verticalKick = clamp(Math.max(0, pointer.vy) * 0.035, 0, 1.8);
 
-            for (let index = 0; index < heights.length; index += stride) {
+            for (let index = 0; index < heights.length; index += 1) {
                 const mass = heights[index];
-                if (mass < 0.16) continue;
+                if (mass <= 0.02) continue;
                 const x = left + (index / Math.max(1, heights.length - 1)) * span;
                 const y = rect.top - mass * 0.75 - 0.5;
-                addGrain(makeSnowGrain(x, y, Math.min(1.65, mass * 0.22 + 0.24), horizontalKick, verticalKick));
-                heights[index] = Math.max(0, mass * 0.04);
+                addGrain(makeSnowGrain(x, y, mass, horizontalKick, verticalKick));
+                heights[index] = 0;
             }
             surface.released = true;
         };
@@ -236,7 +244,7 @@ export default function WinterEffects() {
                 if (mass < 0.055) continue;
                 const x = left + (index / Math.max(1, heights.length - 1)) * span;
                 const y = rect.top - heights[index] * 0.75;
-                addGrain(makeSnowGrain(x, y, Math.min(1.4, mass), kickX, kickY));
+                addGrain(makeSnowGrain(x, y, mass, kickX, kickY));
                 heights[index] = Math.max(0, heights[index] - mass);
             }
         };
@@ -330,7 +338,7 @@ export default function WinterEffects() {
                 if (previousY + flake.radius <= top + 1
                     && flake.y + flake.radius >= top
                     && flake.y < rect.top + 4) {
-                    depositProfile(surface.heights, index, surface.kind === "shelf" ? 0.16 + flake.radius * 0.035 : 0.18 + flake.radius * 0.045, surface.kind === "shelf" ? 12 : 30);
+                    depositProfile(surface.heights, index, surface.kind === "shelf" ? 0.16 + flake.radius * 0.035 : 0.18 + flake.radius * 0.045);
                     return true;
                 }
             }
@@ -348,7 +356,7 @@ export default function WinterEffects() {
                 if (previousY + flake.radius <= top + 1
                     && flake.y + flake.radius >= top
                     && flake.vy + flake.speed > 0) {
-                    depositProfile(surface.heights, index, 0.16 + flake.radius * 0.035, 12);
+                    depositProfile(surface.heights, index, 0.16 + flake.radius * 0.035);
                     return true;
                 }
             }
@@ -366,7 +374,7 @@ export default function WinterEffects() {
                 if (grain.previousY + grain.radius <= top + 1
                     && grain.y + grain.radius >= top
                     && grain.vy >= 0) {
-                    depositProfile(surface.heights, index, grain.mass * 0.82, 12);
+                    depositProfile(surface.heights, index, grain.mass);
                     return true;
                 }
             }
@@ -390,7 +398,7 @@ export default function WinterEffects() {
                 if (grain.previousY + grain.radius <= top + 1
                     && grain.y + grain.radius >= top
                     && grain.vy >= 0) {
-                    depositProfile(surface.heights, index, grain.mass * 0.82, surface.kind === "shelf" ? 12 : 30);
+                    depositProfile(surface.heights, index, grain.mass);
                     return true;
                 }
             }
@@ -400,13 +408,15 @@ export default function WinterEffects() {
         const brushSnowSurfaces = () => {
             if (!pointer.brushSegments.length) return;
 
-            // A soft round brush clears only the snow mound under the cursor.
+            // A soft round brush removes a shallow layer of powder under the
+            // cursor. Each removed unit is transferred to one moving grain.
             const brushRadius = window.innerWidth <= 700 ? 21 : 27;
             const segments = pointer.brushSegments.splice(0, 24);
             let emittedGrains = 0;
             const grainBudget = window.innerWidth <= 700 ? 10 : 22;
 
             for (const surface of surfaces.values()) {
+                if (emittedGrains >= grainBudget) break;
                 if (surface.released || !surface.rect || !surface.element) continue;
                 const rect = surface.rect;
                 if (rect.bottom < -brushRadius || rect.top > height + brushRadius) continue;
@@ -423,11 +433,11 @@ export default function WinterEffects() {
                     const dy = segment.y2 - segment.y1;
                     const lengthSquared = dx * dx + dy * dy;
                     if (lengthSquared < 2.5) continue;
+
                     const length = Math.sqrt(lengthSquared);
                     const directionX = dx / length;
                     const directionY = dy / length;
                     const speed = clamp(length / 9, 0.55, 2.2);
-
                     const minX = Math.max(left, Math.min(segment.x1, segment.x2) - brushRadius);
                     const maxX = Math.min(right, Math.max(segment.x1, segment.x2) + brushRadius);
                     if (maxX <= minX) continue;
@@ -436,44 +446,37 @@ export default function WinterEffects() {
                     const finalIndex = clamp(Math.ceil(((maxX - left) / span) * last), 0, last);
 
                     for (let index = firstIndex; index <= finalIndex; index += 1) {
+                        if (emittedGrains >= grainBudget) break;
                         const snowHeight = heights[index];
                         if (snowHeight < 0.18) continue;
 
                         const x = left + (index / last) * span;
                         const y = rect.top - snowHeight;
-                        const t = lengthSquared > 0
-                            ? clamp(((x - segment.x1) * dx + (y - segment.y1) * dy) / lengthSquared, 0, 1)
-                            : 0;
+                        const t = clamp(((x - segment.x1) * dx + (y - segment.y1) * dy) / lengthSquared, 0, 1);
                         const nearestX = segment.x1 + dx * t;
                         const nearestY = segment.y1 + dy * t;
                         const distance = Math.hypot(x - nearestX, y - nearestY);
                         if (distance >= brushRadius) continue;
 
                         const influence = 1 - distance / brushRadius;
-                        // A pass removes only a little powder, so the user can
-                        // brush repeatedly and reveal the card gradually.
                         const removed = Math.min(
                             snowHeight,
                             (0.12 + influence * 0.56) * speed,
                         );
                         if (removed < 0.12) continue;
-                        heights[index] = Math.max(0, snowHeight - removed);
 
-                        // A few nearby profile cells are combined into each
-                        // grain. This looks like powder scattering without
-                        // spawning an excessive number of particles.
-                        if ((index % 3 === 0 || removed > 0.72) && emittedGrains < grainBudget) {
-                            const kick = 0.9 + influence * 2.0;
-                            const grain = makeSnowGrain(
-                                x,
-                                y,
-                                clamp(removed * 1.25, 0.12, 1.65),
-                                directionX * kick + randomBetween(-0.45, 0.45),
-                                -0.45 - influence * 1.2 + randomBetween(-0.35, 0.3) + directionY * 0.35,
-                            );
-                            addGrain(grain);
-                            emittedGrains += 1;
-                        }
+                        // Transfer mass one-to-one: never carve a cell unless a
+                        // corresponding grain is emitted with exactly that mass.
+                        heights[index] = Math.max(0, snowHeight - removed);
+                        const kick = 0.9 + influence * 2.0;
+                        addGrain(makeSnowGrain(
+                            x,
+                            y,
+                            removed,
+                            directionX * kick + randomBetween(-0.45, 0.45),
+                            -0.45 - influence * 1.2 + randomBetween(-0.35, 0.3) + directionY * 0.35,
+                        ));
+                        emittedGrains += 1;
                     }
                 }
             }
@@ -506,7 +509,8 @@ export default function WinterEffects() {
             context.quadraticCurveTo(previousX, previousY, right, previousY);
             context.lineTo(right, baseline);
             context.closePath();
-            const gradient = context.createLinearGradient(0, baseline - maximumHeight, 0, baseline + 3);
+            const renderedHeight = Math.max(maximumHeight, accumulatedHeight);
+            const gradient = context.createLinearGradient(0, baseline - renderedHeight, 0, baseline + 3);
             gradient.addColorStop(0, "rgba(255, 255, 255, 0.98)");
             gradient.addColorStop(0.52, "rgba(248, 251, 254, 0.97)");
             gradient.addColorStop(1, "rgba(225, 237, 246, 0.94)");
