@@ -249,11 +249,15 @@ def test_retry_archive_reader_preserves_valid_entries_and_detects_missing_metada
         broken, 501, current_files, rejections=rejections,
     )
 
-    assert set(records) == set(range(1, 9))
-    assert set(current_files) - set(records) == {9, 10}
-    assert set(rejections) == {9, 10}
-    assert all("KeyError" in reason for reason in rejections.values())
+    # A missing derived metadata.json sidecar is reconstructed from the
+    # authoritative manifest. Valid preview assets are not regenerated.
+    assert set(records) == set(range(1, 11))
+    assert not rejections
     assert all(record["metadata"] in assets for record in records.values())
+    for file_id in (9, 10):
+        repaired_sidecar = json.loads(assets[records[file_id]["metadata"]])
+        assert repaired_sidecar["file_id"] == file_id
+        assert repaired_sidecar["text_preview"] == records[file_id]["text_preview"]
 
 
 def test_retry_archive_reader_rejects_another_directory(tmp_path):
