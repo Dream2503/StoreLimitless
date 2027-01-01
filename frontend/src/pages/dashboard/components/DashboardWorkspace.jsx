@@ -670,7 +670,7 @@ export default function DashboardWorkspace(props) {
                             </div>
                         </div>
 
-                        {fileViewMode === "grid" && <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                        {fileViewMode === "grid" && <div data-winter-shelf="files" className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                             {filteredFiles.map((file) => {
                                 const fileIcon = getFileIcon(file.name);
                                 const icon = fileIcon.icon;
@@ -797,6 +797,7 @@ export default function DashboardWorkspace(props) {
                         </div>}
                         {fileViewMode === "list" && <div
                             ref={fileListScrollRef}
+                            data-winter-shelf="files"
                             className="min-w-0 overflow-x-auto rounded-lg border border-[#2e2e2e] bg-[#1c1c1c]"
                             style={{overflowAnchor: "none"}}
                             onWheel={(event) => {
