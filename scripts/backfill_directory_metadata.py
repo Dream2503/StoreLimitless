@@ -439,6 +439,7 @@ def _read_retry_archive(
     current_files: dict[int, object],
     *,
     rejections: dict[int, str] | None = None,
+    sidecar_repairs: set[int] | None = None,
 ) -> tuple[dict[int, dict], dict[str, bytes]]:
     """Preserve valid preview assets; repair a stale sidecar without regenerating them.
 
@@ -581,6 +582,8 @@ def _read_retry_archive(
                     metadata_payload = json.dumps(
                         record, ensure_ascii=False, separators=(",", ":")
                     ).encode("utf-8")
+                    if sidecar_repairs is not None:
+                        sidecar_repairs.add(file_id)
                 record_assets[metadata_member] = metadata_payload
 
                 if file_id in records:
@@ -717,6 +720,7 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
     archive_errors: list[str] = []
     duplicate_ids: set[int] = set()
     rejections: dict[int, str] = {}
+    sidecar_repairs: set[int] = set()
 
     with tempfile.TemporaryDirectory(prefix=f"sl-dir-retry-{directory_id}-") as temporary:
         root = Path(temporary)
@@ -728,7 +732,7 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
                 zip_path = await download_archive_shard(archive, existing_root)
                 shard_records, shard_assets = await asyncio.to_thread(
                     _read_retry_archive, zip_path, directory_id, current_files,
-                    rejections=rejections,
+                    rejections=rejections, sidecar_repairs=sidecar_repairs,
                 )
                 for file_id, record in shard_records.items():
                     if file_id in records or file_id in duplicate_ids:
@@ -762,7 +766,8 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
             and bool(current_metadata.get("archives"))
         )
         repair_needed = bool(
-            missing_files or archive_errors or duplicate_ids or not metadata_ready
+            missing_files or archive_errors or duplicate_ids
+            or sidecar_repairs or not metadata_ready
         )
         if not repair_needed:
             print(json.dumps({
@@ -776,6 +781,7 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
             "files_checked": len(expected_ids), "files_valid": len(records),
             "files_missing": len(missing_files), "archive_errors": len(archive_errors),
             "duplicates": len(duplicate_ids),
+            "metadata_sidecars_repaired": len(sidecar_repairs),
         }, separators=(",", ":")), flush=True)
 
         total_directories = len(direct_folders)
@@ -818,7 +824,9 @@ async def _retry_directory(row, args: argparse.Namespace) -> str:
         summary = {
             "directory_id": directory_id, "username": username,
             "path": str(directory.path), "files": len(records),
-            "files_repaired": len(missing_files), "shards": len(archive_paths),
+            "files_repaired": len(missing_files),
+            "metadata_sidecars_repaired": len(sidecar_repairs),
+            "shards": len(archive_paths),
             "bytes": sum(path.stat().st_size for path in archive_paths),
             "dry_run": bool(args.dry_run),
         }
