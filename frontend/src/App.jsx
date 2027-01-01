@@ -11,6 +11,7 @@ import UploadTrayPage from "./pages/dashboard/components/UploadTrayPage.jsx";
 import ClipboardPage from "./pages/dashboard/components/ClipboardPage.jsx";
 import {AUTH_SESSION_END_EVENT, AUTH_SESSION_START_EVENT, getToken} from "./pages/dashboard/utils.js";
 import {ThemeProvider} from "./ThemeContext.jsx";
+import WinterEffects from "./WinterEffects.jsx";
 import {installTopEdgeRefresh, finishReloadIndicator} from "./pullToRefresh.js";
 import {androidBackAction, historyIndex, previewReturnAction} from "./androidBackNavigation.js";
 import {dismissTopModal, installModalBack, syncModalBackHistory} from "./useModalBack.js";
@@ -222,6 +223,7 @@ function App() {
     }, []);
 
     return (<ThemeProvider>
+        <WinterEffects/>
         <BrowserRouter>
             <PersistentRoutePages/>
         </BrowserRouter>
