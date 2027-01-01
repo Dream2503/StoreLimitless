@@ -42,7 +42,7 @@ _DIRECTORY_PREVIEW_REFRESH_PENDING: set[tuple[str, int]] = set()
 _DIRECTORY_PREVIEW_LAST_REFRESH_STARTED_AT = 0.0
 VIDEO_WIDTH = 426
 VIDEO_HEIGHT = 240
-VIDEO_PREVIEW_CONTRACT_VERSION = 2
+VIDEO_PREVIEW_CONTRACT_VERSION = 3
 VIDEO_SCENE_THRESHOLD = 0.28
 VIDEO_SCENE_WINDOW_SECONDS = 0.65
 BYTE_RANGE_PATTERN = re.compile(r"bytes=(\d+)-(\d*)")
@@ -141,15 +141,14 @@ def _stream_summary(stream: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sample_times(duration: float) -> list[float]:
-    """Return one-second clip start times at 10%-90% of the video duration."""
+    """Return starts for one-second clips centred on the 10%-90% timeline points."""
     if duration <= 0:
         return []
-    # A video shorter than one second cannot provide nine distinct one-second
-    # samples. Produce one sample from its beginning instead of nine duplicates.
     if duration <= VIDEO_SAMPLE_SECONDS:
         return [0.0]
+    final_start = max(0.0, float(duration) - VIDEO_SAMPLE_SECONDS)
     return [
-        min(max(0.0, duration * fraction), max(0.0, duration - VIDEO_SAMPLE_SECONDS))
+        min(max(0.0, float(duration) * fraction - VIDEO_SAMPLE_SECONDS / 2), final_start)
         for fraction in VIDEO_SAMPLE_FRACTIONS
     ]
 
@@ -638,10 +637,14 @@ async def generate_range_video_preview(
                     preview_mode, preview_segments = _preview_plan(duration)
                     record["video_metadata"]["preview_mode"] = preview_mode
                     if preview_mode == "sampled_montage":
-                        anchor_times = [start for start, _ in preview_segments]
-                        selected_times, selection_methods = await asyncio.to_thread(
-                            _select_scene_sample_times, input_url, duration, anchor_times
-                        )
+                        # Each clip is centred on the exact 10%, 20%, ..., 90%
+                        # timeline point. Samples may overlap slightly for sources
+                        # between 9 and 10 seconds; that is intentional and does
+                        # not change the one-second duration of any sample.
+                        sample_points = [
+                            duration * fraction for fraction in VIDEO_SAMPLE_FRACTIONS
+                        ]
+                        selected_times = _sample_times(duration)
                         preview_segments = [
                             (timestamp, VIDEO_SAMPLE_SECONDS) for timestamp in selected_times
                         ]
@@ -649,11 +652,17 @@ async def generate_range_video_preview(
                             raise RuntimeError(
                                 f"Expected exactly 9 one-second sample positions; got {len(preview_segments)}"
                             )
+                        record["video_metadata"]["sample_points_percent"] = [
+                            int(round(fraction * 100)) for fraction in VIDEO_SAMPLE_FRACTIONS
+                        ]
+                        record["video_metadata"]["sample_point_timestamps_seconds"] = sample_points
                         record["video_metadata"]["sample_timestamps_seconds"] = selected_times
                         record["video_metadata"]["sample_durations_seconds"] = [
                             VIDEO_SAMPLE_SECONDS
                         ] * 9
-                        record["video_metadata"]["sample_selection_methods"] = selection_methods
+                        record["video_metadata"]["sample_selection_methods"] = [
+                            "timeline_percentage_centered"
+                        ] * 9
                     if preview_mode == "full_video":
                         report("short_video_preview_started", duration_seconds=round(duration, 3))
                     else:
@@ -665,6 +674,7 @@ async def generate_range_video_preview(
                     completed_samples = 0
                     sample_frame_counts: list[int] = [0] * len(preview_segments)
                     sample_actual_durations: list[float] = [0.0] * len(preview_segments)
+                    sample_actual_frame_rates: list[str | None] = [None] * len(preview_segments)
 
                     failed_samples: list[tuple[int, float, float, str]] = []
 
@@ -734,6 +744,10 @@ async def generate_range_video_preview(
                                         )
                                     sample_frame_counts[index] = frame_count
                                     sample_actual_durations[index] = encoded_duration
+                                    sample_actual_frame_rates[index] = (
+                                        video_streams[0].get("avg_frame_rate")
+                                        or video_streams[0].get("r_frame_rate")
+                                    )
                                 except Exception as validation_error:
                                     clip.unlink(missing_ok=True)
                                     if not retry:
@@ -823,6 +837,7 @@ async def generate_range_video_preview(
                     record["video_metadata"]["sample_actual_durations_seconds"] = [
                         round(value, 6) for value in sample_actual_durations
                     ]
+                    record["video_metadata"]["sample_actual_frame_rates"] = sample_actual_frame_rates
                     if failed_samples:
                         record.setdefault("preview_warnings", {})["video_preview"] = "partial_montage"
                         report(
@@ -1041,16 +1056,35 @@ def _video_thumbnail(source: Path, destination: Path, duration: float) -> bool:
         return False
 
 
-def _image_preview(source: Path, destination: Path) -> bool:
+def _image_preview(source: Path, destination: Path) -> dict[str, int] | None:
+    """Create a visually faithful, aspect-ratio-preserving WebP thumbnail."""
     try:
         from PIL import Image, ImageOps
-        with Image.open(source) as image:
-            image = ImageOps.exif_transpose(image).convert("RGB")
-            image.thumbnail((MAX_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE), Image.Resampling.LANCZOS)
-            image.save(destination, "WEBP", quality=74, method=4)
-        return destination.exists()
+        with Image.open(source) as original:
+            image = ImageOps.exif_transpose(original)
+            source_width, source_height = image.size
+            has_alpha = (
+                image.mode in {"RGBA", "LA"}
+                or "transparency" in getattr(image, "info", {})
+            )
+            image = image.convert("RGBA" if has_alpha else "RGB")
+            image.thumbnail(
+                (MAX_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE),
+                Image.Resampling.LANCZOS,
+            )
+            preview_width, preview_height = image.size
+            image.save(destination, "WEBP", quality=82, method=4)
+        if not destination.is_file() or destination.stat().st_size <= 0:
+            return None
+        return {
+            "source_width": int(source_width),
+            "source_height": int(source_height),
+            "preview_width": int(preview_width),
+            "preview_height": int(preview_height),
+        }
     except Exception:
-        return False
+        destination.unlink(missing_ok=True)
+        return None
 
 
 def _pdf_preview(source: Path, destination: Path) -> bool:
@@ -1110,16 +1144,25 @@ def _powerpoint_preview(source: Path, destination: Path) -> bool:
             return False
 
 
-def _text_preview(source: Path, destination: Path) -> bool:
+def _text_preview(source: Path, destination: Path) -> dict[str, int] | None:
+    """Keep a small, readable text excerpt with a strict line/character bound."""
     try:
         with source.open("rb") as stream:
             raw = stream.read(MAX_TEXT_BYTES)
-        text = raw.decode("utf-8-sig", "replace")
-        lines = text.splitlines()[:12]
-        destination.write_text("\n".join(lines)[:4000], encoding="utf-8")
-        return True
+        decoded = raw.decode("utf-8-sig", "replace")
+        lines = decoded.splitlines()[:12]
+        preview_text = "\n".join(lines)[:4000]
+        if not preview_text:
+            preview_text = "(Empty text file)"
+        destination.write_text(preview_text, encoding="utf-8")
+        return {
+            "preview_lines": len(preview_text.splitlines()),
+            "preview_characters": len(preview_text),
+            "source_bytes_read": len(raw),
+        }
     except Exception:
-        return False
+        destination.unlink(missing_ok=True)
+        return None
 
 
 def _kind(name: str, mime: str) -> str:
@@ -1209,26 +1252,34 @@ def _generate_one(source: Path, file_record: dict[str, Any], output_dir: Path) -
     }
     if kind == "image":
         target = root / "thumbnail.webp"
-        if _image_preview(source, target):
+        image_metadata = _image_preview(source, target)
+        if image_metadata:
             record["thumbnail"] = target.relative_to(output_dir).as_posix()
+            record["image_metadata"] = image_metadata
+        else:
+            record["preview_warnings"] = {"thumbnail": "image_decode_or_resize_failed"}
     elif kind == "pdf":
         target = root / "first_page.webp"
         if _pdf_preview(source, target):
             record["thumbnail"] = target.relative_to(output_dir).as_posix()
+            record["document_preview"] = {"kind": "pdf", "page": 1}
         else:
             record["preview_warnings"] = {"thumbnail": "pdf_render_failed_or_missing_renderer"}
     elif kind == "presentation":
         target = root / "first_slide.webp"
         if _powerpoint_preview(source, target):
             record["thumbnail"] = target.relative_to(output_dir).as_posix()
+            record["document_preview"] = {"kind": "presentation", "slide": 1}
         else:
             record["preview_warnings"] = {
                 "thumbnail": "presentation_render_failed_or_libreoffice_missing"
             }
     elif kind == "text":
         target = root / "text_preview.txt"
-        if _text_preview(source, target):
+        text_metadata = _text_preview(source, target)
+        if text_metadata:
             record["text_preview"] = target.relative_to(output_dir).as_posix()
+            record["text_preview_metadata"] = text_metadata
     elif kind == "video":
         record["video_metadata"] = _probe(source)
         duration = float(record["video_metadata"].get("duration_seconds") or 0)
