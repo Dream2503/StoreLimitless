@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Demote this script and all child processes on Linux. nice 19 is the
+# lowest normal CPU priority; ionice idle class (3) is the lowest I/O class.
+if [[ "$(uname -s)" == "Linux" ]]; then
+    if command -v renice >/dev/null 2>&1; then
+        renice -n 19 -p "$" >/dev/null 2>&1 || true
+    fi
+    if command -v ionice >/dev/null 2>&1; then
+        ionice -c 3 -p "$" >/dev/null 2>&1 || true
+    fi
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
