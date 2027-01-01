@@ -1759,6 +1759,42 @@ def test_retry_video_validator_checks_current_and_legacy_contracts(monkeypatch):
 
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is True
 
+    # Unversioned V1 range previews did not store a contract version or
+    # per-sample counts. Preserve them only when the archived MP4 proves the
+    # source was constant-rate and its cadence was not changed by the old
+    # 24-FPS montage join.
+    legacy_v1_24 = {
+        "video_preview": "files/6/preview.mp4",
+        "video_metadata": {
+            "duration_seconds": 120.0,
+            "preview_mode": "sampled_montage",
+            "requested_samples": 9,
+            "completed_samples": 9,
+            "failed_samples": [],
+            "video": [{"avg_frame_rate": "24/1", "r_frame_rate": "24/1"}],
+        },
+    }
+    probe_state.update(duration="9.0", frames="216", rate="24/1")
+    assert backfill._valid_archived_video_preview(legacy_v1_24, b"mp4-bytes") is True
+
+    legacy_v1_60_source = {
+        "video_preview": "files/6/preview.mp4",
+        "video_metadata": {
+            "duration_seconds": 120.0,
+            "preview_mode": "sampled_montage",
+            "requested_samples": 9,
+            "completed_samples": 9,
+            "failed_samples": [],
+            "video": [{"avg_frame_rate": "60/1", "r_frame_rate": "60/1"}],
+        },
+    }
+    v1_reason = backfill._legacy_v1_video_preview_rejection_reason(
+        legacy_v1_60_source, b"mp4-bytes",
+    )
+    assert "24.000 FPS" in v1_reason
+    assert "60.000 FPS" in v1_reason
+    assert backfill._valid_archived_video_preview(legacy_v1_60_source, b"mp4-bytes") is False
+
     # V2 long-video archives used scene-aware/timeline-fallback starts and did
     # not contain V3's centred-point arrays or per-sample rate list. Preserve
     # them when their own recorded contract and actual MP4 still validate.
