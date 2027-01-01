@@ -1710,7 +1710,7 @@ def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monk
 
 
 
-def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monkeypatch):
+def test_retry_video_validator_checks_current_and_legacy_contracts(monkeypatch):
     import scripts.backfill_directory_metadata as backfill
     import core.directory_metadata as metadata
 
@@ -1758,6 +1758,44 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
     }
 
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is True
+
+    # V2 long-video archives used scene-aware/timeline-fallback starts and did
+    # not contain V3's centred-point arrays or per-sample rate list. Preserve
+    # them when their own recorded contract and actual MP4 still validate.
+    legacy_long = {
+        "video_preview": "files/7/preview.mp4",
+        "video_metadata": {
+            "preview_contract_version": 2,
+            "frame_rate_policy": "source_passthrough_vfr",
+            "duration_seconds": 120.0,
+            "preview_mode": "sampled_montage",
+            "requested_samples": 9,
+            "completed_samples": 9,
+            "failed_samples": [],
+            "sample_timestamps_seconds": [12, 24, 36, 48, 60, 72, 84, 96, 108],
+            "sample_selection_methods": ["timeline_fallback"] * 9,
+            "sample_frame_counts": [30] * 9,
+            "sample_actual_durations_seconds": [1.0] * 9,
+            "preview_duration_seconds": 9.0,
+            "preview_frame_count": 270,
+            "preview_frame_rate": "30/1",
+            "source_frame_rate": "30/1",
+            "source_r_frame_rate": "30/1",
+        },
+    }
+    assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is True
+
+    scene_aware_long = legacy_long["video_metadata"]
+    scene_aware_long["sample_timestamps_seconds"] = [
+        12.2, 24.2, 36.2, 48.2, 60.2, 72.2, 84.2, 96.2, 108.2,
+    ]
+    scene_aware_long["sample_selection_methods"] = ["scene_change"] * 9
+    assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is True
+
+    # The compatibility path still rejects a genuinely truncated old montage.
+    probe_state.update(duration="8.833", frames="270", rate="30/1")
+    assert backfill._valid_archived_video_preview(legacy_long, b"mp4-bytes") is False
+    probe_state.update(duration="9.0", frames="270", rate="30/1")
 
     # Nine seconds or shorter must keep the complete source video.
     short_metadata = {
@@ -1809,7 +1847,7 @@ def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monke
     probe_state.update(duration="1.0", frames="30", rate="30/1")
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
 
-    # Wrong sample positions, wrong output dimensions, and old contracts are invalid.
+    # Wrong v3 sample positions and wrong output dimensions remain invalid.
     probe_state.update(duration="9.0", frames="270", rate="30/1")
     video_metadata["sample_timestamps_seconds"][0] = 2.0
     assert backfill._valid_archived_video_preview(record, b"mp4-bytes") is False
