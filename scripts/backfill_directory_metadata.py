@@ -296,6 +296,138 @@ def _valid_legacy_v2_sample_positions(
     return True
 
 
+def _legacy_v1_video_preview_rejection_reason(
+    metadata_record: dict, preview_payload: bytes,
+) -> str | None:
+    """Validate unversioned range-preview archives using their original evidence.
+
+    The early Discord-range generator did not write a contract version or
+    per-sample frame stats. It did write sample completion counts and source
+    stream metadata. Its long montage join forced 24 FPS, so it is reusable
+    only when the source itself was constant 24 FPS and the actual archived
+    preview still has that cadence.
+    """
+    from core.directory_metadata import _run
+
+    video_metadata = metadata_record.get("video_metadata")
+    if not isinstance(video_metadata, dict):
+        return "legacy V1 preview has no video metadata"
+    warning = (metadata_record.get("preview_warnings") or {}).get("video_preview")
+    if warning:
+        return f"legacy V1 preview has a recorded generation warning: {warning}"
+    if metadata_record.get("video_preview") is None or not preview_payload:
+        return "legacy V1 preview asset is missing"
+
+    try:
+        source_duration = float(video_metadata.get("duration_seconds") or 0)
+        if source_duration <= 0:
+            return "legacy V1 preview has no valid source duration"
+
+        source_streams = video_metadata.get("video") or []
+        source_stream = next(
+            (
+                item for item in source_streams
+                if isinstance(item, dict)
+                and int((item.get("disposition") or {}).get("attached_pic") or 0) != 1
+            ),
+            None,
+        )
+        if not source_stream:
+            return "legacy V1 preview has no recorded playable source video stream"
+
+        source_average_rate = _rate_value(source_stream.get("avg_frame_rate"))
+        source_nominal_rate = _rate_value(source_stream.get("r_frame_rate"))
+        if source_average_rate is None or source_nominal_rate is None:
+            return "legacy V1 preview has no recorded source frame rate"
+        if abs(source_average_rate - source_nominal_rate) > max(
+            0.05, source_average_rate * 0.01
+        ):
+            return (
+                "legacy V1 preview cannot prove source-frame cadence for a VFR source; "
+                "regeneration is required"
+            )
+
+        preview_mode = video_metadata.get("preview_mode")
+        requested = int(video_metadata.get("requested_samples") or 0)
+        completed = int(video_metadata.get("completed_samples") or 0)
+        failed = video_metadata.get("failed_samples") or []
+        if source_duration > 9.0:
+            if preview_mode != "sampled_montage":
+                return "legacy V1 long-video preview is not a sampled montage"
+            if requested != 9 or completed != 9 or failed:
+                return (
+                    "legacy V1 montage does not record nine successful samples "
+                    "(requested=9, completed=9, failed=0); regeneration is required"
+                )
+            expected_duration = 9.0
+        else:
+            if preview_mode != "full_video":
+                return "legacy V1 short-video preview is not a full-video preview"
+            if requested != 1 or completed != 1 or failed:
+                return (
+                    "legacy V1 short-video preview does not record one complete source clip; "
+                    "regeneration is required"
+                )
+            expected_duration = source_duration
+
+        if shutil.which("ffprobe") is None:
+            return "ffprobe is unavailable to verify the legacy V1 video preview"
+        with tempfile.TemporaryDirectory(prefix="sl-retry-v1-video-check-") as temporary:
+            preview_path = Path(temporary) / "preview.mp4"
+            preview_path.write_bytes(preview_payload)
+            result = _run([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_read_frames:format=duration",
+                "-of", "json", str(preview_path),
+            ], timeout=45)
+            data = json.loads(result.stdout.decode("utf-8", "replace"))
+
+        streams = data.get("streams") or []
+        if not streams:
+            return "legacy V1 preview MP4 contains no video stream"
+        stream = streams[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        if (width, height) != (VIDEO_WIDTH, VIDEO_HEIGHT):
+            return (
+                f"legacy V1 preview dimensions are {width}x{height}; "
+                f"expected reduced {VIDEO_WIDTH}x{VIDEO_HEIGHT}"
+            )
+
+        actual_duration = float((data.get("format") or {}).get("duration") or 0)
+        actual_frame_count = int(stream.get("nb_read_frames") or 0)
+        tolerance = 0.15 if source_duration > 9.0 else max(0.25, source_duration * 0.02)
+        if actual_duration <= 0 or abs(actual_duration - expected_duration) > tolerance:
+            return (
+                f"legacy V1 preview duration is {actual_duration:.3f}s; "
+                f"expected {expected_duration:.3f}s"
+            )
+        if actual_frame_count <= 0:
+            return "legacy V1 preview MP4 contains no counted frames"
+
+        actual_rate = _rate_value(stream.get("avg_frame_rate"))
+        measured_rate = actual_frame_count / actual_duration
+        if actual_rate is None:
+            return "legacy V1 preview MP4 has no measurable frame rate"
+        rate_tolerance = max(0.75, source_average_rate * 0.05)
+        if abs(actual_rate - source_average_rate) > rate_tolerance:
+            return (
+                f"legacy V1 preview is {actual_rate:.3f} FPS but its source is "
+                f"{source_average_rate:.3f} FPS; the old V1 montage join forced 24 FPS. "
+                "Regeneration is required to preserve source cadence"
+            )
+        if abs(measured_rate - source_average_rate) > rate_tolerance:
+            return (
+                f"legacy V1 preview contains {measured_rate:.3f} decoded FPS but its source "
+                f"is {source_average_rate:.3f} FPS; regeneration is required"
+            )
+        return None
+    except Exception as error:
+        return f"could not validate legacy V1 preview: {type(error).__name__}: {str(error)[:240]}"
+
+
 def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes) -> bool:
     """Validate each archived MP4 using the exact schema that produced its sidecar."""
     from core.directory_metadata import _run
@@ -303,6 +435,12 @@ def _valid_archived_video_preview(metadata_record: dict, preview_payload: bytes)
     video_metadata = metadata_record.get("video_metadata")
     if not isinstance(video_metadata, dict):
         return False
+    try:
+        initial_contract_version = int(video_metadata.get("preview_contract_version") or 0)
+    except (TypeError, ValueError):
+        return False
+    if initial_contract_version == 0:
+        return _legacy_v1_video_preview_rejection_reason(metadata_record, preview_payload) is None
     if video_metadata.get("frame_rate_policy") != "source_passthrough_vfr":
         return False
     if (metadata_record.get("preview_warnings") or {}).get("video_preview"):
@@ -601,11 +739,22 @@ def _read_retry_archive(
 
                 if kind == "video":
                     video_member = _safe_member(record.get("video_preview") or "")
-                    preview_payload = record_assets.get(video_member)
-                    if not _valid_archived_video_preview(record, preview_payload or b""):
+                    preview_payload = record_assets.get(video_member) or b""
+                    video_metadata = record.get("video_metadata") or {}
+                    try:
+                        contract_version = int(video_metadata.get("preview_contract_version") or 0)
+                    except (TypeError, ValueError):
+                        contract_version = -1
+                    if contract_version == 0:
+                        legacy_reason = _legacy_v1_video_preview_rejection_reason(
+                            record, preview_payload,
+                        )
+                        if legacy_reason:
+                            raise ValueError(legacy_reason)
+                    elif not _valid_archived_video_preview(record, preview_payload):
                         raise ValueError(
-                            "video preview fails the nine-point / one-second / nine-second / "
-                            "reduced-dimension / source-frame-cadence contract"
+                            f"V{contract_version} video preview fails its nine-point / "
+                            "one-second / nine-second / reduced-dimension / source-cadence contract"
                         )
 
                 # Repair the derived metadata sidecar independently. Older
