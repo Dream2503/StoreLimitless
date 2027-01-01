@@ -819,10 +819,6 @@ def _run_video_thumbnail_preview_test(
     monkeypatch.setattr(metadata, "DiscordRangeVideoSource", fake_range_source)
     monkeypatch.setattr(metadata, "_run", fake_run)
     monkeypatch.setattr(metadata, "_sample_times", lambda _duration: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
-    monkeypatch.setattr(
-        metadata, "_select_scene_sample_times",
-        lambda _url, _duration, anchors: (list(anchors), ["timeline_fallback"] * len(anchors)),
-    )
     async def fake_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
@@ -1599,46 +1595,6 @@ def test_manual_recompute_skips_existing_previews_and_counts_only_new_files(monk
     assert any(item["stage"] == "file_complete" and item["processed"] == 2 and item["skipped"] == 1 for item in progress)
     assert progress[-1]["stage"] == "complete"
 
-
-
-def test_scene_selection_prefers_distinct_scene_changes_and_falls_back_safely(monkeypatch):
-    import core.directory_metadata as metadata
-
-    calls = []
-
-    def fake_run(command, *, timeout=45):
-        calls.append(command)
-        return type(
-            "Result", (),
-            {"stderr": b"frame:0 pts_time:0.250\\nframe:1 pts_time:0.600\\n"},
-        )()
-
-    monkeypatch.setattr(metadata, "_run", fake_run)
-    anchors = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]
-    selected, methods = metadata._select_scene_sample_times(
-        "http://127.0.0.1:45678/source.mp4", 20.0, anchors,
-    )
-
-    assert len(calls) == 9
-    assert len(selected) == 9
-    assert all(method == "scene_change" for method in methods)
-    assert all(selected[index + 1] - selected[index] >= 1.0 for index in range(8))
-    assert all(0 <= value <= 19 for value in selected)
-    assert all("-r" not in command for command in calls)
-
-
-def test_scene_selection_falls_back_to_timeline_when_no_scene_is_detected(monkeypatch):
-    import core.directory_metadata as metadata
-
-    monkeypatch.setattr(
-        metadata, "_run",
-        lambda *_args, **_kwargs: type("Result", (), {"stderr": b""})(),
-    )
-    anchors = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]
-    selected, methods = metadata._select_scene_sample_times("source", 20.0, anchors)
-
-    assert selected == anchors
-    assert methods == ["timeline_fallback"] * 9
 
 
 def test_retry_video_validator_rejects_legacy_short_or_forced_fps_montages(monkeypatch):
