@@ -440,7 +440,12 @@ def _read_retry_archive(
     *,
     rejections: dict[int, str] | None = None,
 ) -> tuple[dict[int, dict], dict[str, bytes]]:
-    """Read only current-file entries whose metadata and actual preview assets are valid."""
+    """Preserve valid preview assets; repair a stale sidecar without regenerating them.
+
+    The ZIP manifest is the authoritative index for a file record. The separate
+    per-file metadata.json is a derived sidecar and must not invalidate an
+    otherwise-good thumbnail, text excerpt, or video preview.
+    """
     from core.directory_archive_manager import _safe_member
 
     manifest = read_archive_manifest(archive_path)
@@ -456,6 +461,7 @@ def _read_retry_archive(
                 current = current_files.get(file_id)
                 if file_id <= 0 or current is None:
                     continue
+
                 expected_name = str(getattr(current, "name", "") or "")
                 expected_type = str(getattr(current, "type", "") or "")
                 expected_size = max(0, int(getattr(current, "size", 0) or 0))
@@ -473,22 +479,10 @@ def _read_retry_archive(
                     raise ValueError(
                         f"preview kind mismatch: archive={kind or 'missing'} current={expected_kind}"
                     )
-
-                metadata_member = _safe_member(record.get("metadata") or "")
-                metadata_info = zipped.getinfo(metadata_member)
-                if metadata_info.file_size <= 0 or metadata_info.file_size > MAX_PREVIEW_ASSET_BYTES:
-                    raise ValueError("metadata JSON asset has an invalid size")
-                metadata_record = json.loads(zipped.read(metadata_info))
-                if (
-                    not isinstance(metadata_record, dict)
-                    or int(metadata_record.get("file_id") or 0) != file_id
-                    or str(metadata_record.get("name") or "") != expected_name
-                    or str(metadata_record.get("type") or "") != expected_type
-                    or int(metadata_record.get("size") or 0) != expected_size
-                    or str(metadata_record.get("kind") or "").casefold() != expected_kind
-                    or metadata_record.get("preview_error")
-                ):
-                    raise ValueError("per-file metadata JSON is missing, stale, or reports a preview error")
+                if record.get("preview_error"):
+                    raise ValueError(
+                        f"source processing previously failed: {record.get('preview_error')}"
+                    )
 
                 required_assets = {
                     "video": ("thumbnail", "video_preview"),
@@ -498,17 +492,22 @@ def _read_retry_archive(
                     "text": ("text_preview",),
                 }.get(kind, ())
                 record_assets: dict[str, bytes] = {}
-                for key in ("metadata", "thumbnail", "text_preview", "video_preview"):
+                for key in ("thumbnail", "text_preview", "video_preview"):
                     member = record.get(key)
-                    metadata_member_value = metadata_record.get(key)
-                    if key != "metadata" and member != metadata_member_value:
-                        raise ValueError(f"{key} path differs between manifest and per-file metadata")
                     if not member:
                         if key in required_assets:
                             raise ValueError(f"missing required {key} asset")
                         continue
                     safe = _safe_member(member)
-                    info = zipped.getinfo(safe)
+                    try:
+                        info = zipped.getinfo(safe)
+                    except KeyError:
+                        if key in required_assets:
+                            raise ValueError(f"required {key} member is missing from the ZIP")
+                        # Optional stale references are harmless once removed
+                        # from the authoritative record and rebuilt sidecar.
+                        record.pop(key, None)
+                        continue
                     if info.file_size <= 0 or info.file_size > MAX_PREVIEW_ASSET_BYTES:
                         raise ValueError(f"{key} asset has an invalid size")
                     payload = zipped.read(info)
@@ -516,42 +515,77 @@ def _read_retry_archive(
                         raise ValueError(f"{key} asset is empty")
                     record_assets[safe] = payload
 
-                metadata_path = _safe_member(record.get("metadata") or "")
-                if metadata_path not in record_assets:
-                    raise ValueError("metadata JSON payload is missing")
-
                 if kind in {"image", "pdf", "presentation", "video"}:
                     thumbnail_member = _safe_member(record.get("thumbnail") or "")
                     thumbnail_payload = record_assets.get(thumbnail_member)
-                    if not _valid_archived_thumbnail(thumbnail_payload or b"", metadata_record):
+                    if not _valid_archived_thumbnail(thumbnail_payload or b"", record):
                         raise ValueError("thumbnail is not a valid reduced-dimension WebP image")
                 elif kind == "text":
                     text_member = _safe_member(record.get("text_preview") or "")
                     text_payload = record_assets.get(text_member)
-                    if not _valid_archived_text_preview(text_payload or b"", metadata_record):
+                    if not _valid_archived_text_preview(text_payload or b"", record):
                         raise ValueError("text preview is unreadable or exceeds 12 lines / 4000 characters")
 
                 if kind == "pdf":
-                    document_preview = metadata_record.get("document_preview")
+                    document_preview = record.get("document_preview")
                     if isinstance(document_preview, dict) and int(document_preview.get("page") or 0) != 1:
                         raise ValueError("PDF thumbnail is not declared as the first page")
                 elif kind == "presentation":
-                    document_preview = metadata_record.get("document_preview")
+                    document_preview = record.get("document_preview")
                     if isinstance(document_preview, dict) and int(document_preview.get("slide") or 0) != 1:
                         raise ValueError("PowerPoint thumbnail is not declared as the first slide")
-
-                if file_id in records:
-                    records.pop(file_id, None)
-                    raise ValueError("duplicate file ID appears more than once in this archive shard")
 
                 if kind == "video":
                     video_member = _safe_member(record.get("video_preview") or "")
                     preview_payload = record_assets.get(video_member)
-                    if not _valid_archived_video_preview(metadata_record, preview_payload or b""):
+                    if not _valid_archived_video_preview(record, preview_payload or b""):
                         raise ValueError(
                             "video preview fails the nine-point / one-second / nine-second / "
                             "reduced-dimension / source-frame-cadence contract"
                         )
+
+                # Repair the derived metadata sidecar independently. Older
+                # archives may have a missing, corrupt, or stale per-file JSON
+                # even though their manifest and actual preview assets are good.
+                metadata_relative = record.get("metadata")
+                try:
+                    metadata_member = _safe_member(metadata_relative or "")
+                except Exception:
+                    metadata_member = f"files/{file_id}/metadata.json"
+                metadata_payload = None
+                try:
+                    info = zipped.getinfo(metadata_member)
+                    if 0 < info.file_size <= MAX_PREVIEW_ASSET_BYTES:
+                        candidate = zipped.read(info)
+                        candidate_record = json.loads(candidate)
+                        sidecar_matches = (
+                            isinstance(candidate_record, dict)
+                            and int(candidate_record.get("file_id") or 0) == file_id
+                            and str(candidate_record.get("name") or "") == expected_name
+                            and str(candidate_record.get("type") or "") == expected_type
+                            and int(candidate_record.get("size") or 0) == expected_size
+                            and str(candidate_record.get("kind") or "").casefold() == expected_kind
+                            and not candidate_record.get("preview_error")
+                            and all(
+                                candidate_record.get(key) == record.get(key)
+                                for key in ("thumbnail", "text_preview", "video_preview")
+                            )
+                        )
+                        if sidecar_matches:
+                            metadata_payload = candidate
+                except Exception:
+                    metadata_payload = None
+
+                record["metadata"] = metadata_member
+                if metadata_payload is None:
+                    metadata_payload = json.dumps(
+                        record, ensure_ascii=False, separators=(",", ":")
+                    ).encode("utf-8")
+                record_assets[metadata_member] = metadata_payload
+
+                if file_id in records:
+                    records.pop(file_id, None)
+                    raise ValueError("duplicate file ID appears more than once in this archive shard")
                 records[file_id] = record
                 assets.update(record_assets)
             except Exception as error:
